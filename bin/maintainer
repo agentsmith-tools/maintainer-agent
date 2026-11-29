@@ -868,6 +868,11 @@ def cmd_gc(dry: bool) -> None:
     erase the evidence of a post is not a retention policy.
     """
     days = _tunable_int("RETENTION_DAYS")
+    # 0 reads as "keep forever" to most tools, and a negative value puts the cutoff
+    # in the future. Either would delete every log and draft, the run in progress included.
+    if days < 1:
+        raise SystemExit(f"maintainer: RETENTION_DAYS must be at least 1, got {days}. "
+                         f"Fix MAINTAINER_RETENTION_DAYS or RETENTION_DAYS in profile.env.")
     cutoff = datetime.now().timestamp() - days * 86400
     freed, kept, n = 0, 0, 0
     for base in (LOGS, DRAFTS):

@@ -1154,6 +1154,13 @@ MX_TREE="$root" python3 -B "$suite_root/tests/test_file_issue_stderr.py" >/dev/n
     && ok "file-issue puts gh's stderr line, its exit code and the empty-stderr fallback in the failure message" \
     || bad "file-issue drops gh's error when gh issue create fails (tests/test_file_issue_stderr.py)"
 
+echo "== gc refuses RETENTION_DAYS below 1 and deletes nothing when it does =="
+# A python file under tests/ runs only when a case names it, so this line is the
+# only thing that keeps tests/test_gc_retention_range.py in the gate.
+MX_TREE="$root" python3 -B "$suite_root/tests/test_gc_retention_range.py" >/dev/null 2>&1 \
+    && ok "gc exits non-zero, names RETENTION_DAYS, and keeps a fresh log for 0 and -3" \
+    || bad "gc accepts RETENTION_DAYS below 1, or deletes a fresh log (tests/test_gc_retention_range.py)"
+
 echo "== the characterization suite is a gate suite that only a named verify runs =="
 # tests/run-tests.sh does not run the cases that pin the orchestrator, the
 # backends, the classifier, the installers, the doctor and the repo tool. Under
