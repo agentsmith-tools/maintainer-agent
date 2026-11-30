@@ -78,8 +78,11 @@ An approved pull request that is only BEHIND its base is brought up to date with
 branch" button, and the next run, or this one once the checks are green, merges
 it. `update` refuses a Dependabot pull request (use `maintainer deps rebase`), a
 conflict, a head with no receipt and a fork whose author has not allowed
-maintainer edits (exit 3: say in the report that the author must press Update
-branch), and it never approves.
+maintainer edits, and it never approves. Exit 3 has two causes, and the message
+names which: "the author must press Update branch" (say so in the report), or
+"another actor holds the merge window" (name the holder and leave the pull
+request for a later run, because the window frees itself). `merge` exits 3 for
+the second cause too.
 
 If a command refuses, report the refusal. Do not work around it.
 

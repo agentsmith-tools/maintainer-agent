@@ -245,6 +245,17 @@ for wp in _template magent sysknife; do
         || bad "$wp: review.md does not state the order of the merge steps"
 done
 
+# `update` and `merge` exit 3 for a held merge window as well as for a fork whose
+# author has not allowed maintainer edits (#315). A prompt that reads exit 3 only
+# as the second would send a run to tell an author to press a button for a pull
+# request that is waiting on another actor.
+for wp in _template sysknife; do
+    f="$root/profiles/$wp/prompts/review.md"
+    grep -qF 'another actor holds the merge window' "$f" && grep -qF 'the author must press Update' "$f" \
+        && ok "$wp: the prompt gives exit 3 two causes, the author's refusal and a held merge window" \
+        || bad "$wp: review.md does not name both causes of exit 3 (the author's refusal and a held merge window)"
+done
+
 echo "== the doctrine reaches a run, not just a reader =="
 # Assembled, not inspected. The doctrine lives in lib/preamble-core.md and the
 # profile contributes only its site header, so grepping either file alone would

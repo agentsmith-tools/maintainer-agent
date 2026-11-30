@@ -25,6 +25,8 @@ middle digit.
   `maintainer status` lists it. The Rust `Helper` trait carries the same three calls. Two interactive sessions
   share the holder `interactive` until issue 194 gap 2 is fixed, so the window separates a timer run from an
   interactive session, not two terminals, and a web-UI merge or bare `gh pr merge` bypasses it.
+  `update` already exited 3 for a fork whose author has not allowed maintainer edits; the template and sysknife review
+  prompts now tell a run that exit 3 has two causes, and what to report for each.
 - **A profile for dllm-labs/mojo-dllm.** `profiles/mojo-dllm/` runs the `review` and `issues`
   tasks against a checkout the profile owns, with the settings of the sysknife profile
   (`POST` on, Dependabot minor bumps routed to `verify`). It has no verify suite, so it never

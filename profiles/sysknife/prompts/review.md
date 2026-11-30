@@ -114,8 +114,12 @@ removed.
    are green, and the next run merges it. If the approval was dismissed by the
    update, say so in the report; re-post it only if `git diff` (three-dot) of the
    verified head against the new head shows no production or workflow change. Exit 3
-   means the pull request is a fork whose author has not allowed maintainer edits:
-   say in the report that the author must press Update branch.
+   has two causes, and the message names which. "the author must press Update
+   branch" means the pull request is a fork whose author has not allowed maintainer
+   edits: say that in the report. "another actor holds the merge window" means an
+   interactive session or another run is updating or merging: name the holder in the
+   report and leave the pull request for a later run, because the window frees itself.
+   `merge` exits 3 for the same reason.
 
 4. **Merge**: `maintainer-merge merge <pr>`, once the checks are green.
 
