@@ -152,6 +152,77 @@ bad = {c: decide(c) for c, w in want.items() if decide(c) != w}
 sys.exit(1 if bad else 0)
 PYEOF2
 done
+echo "== the deny wall keeps the deployment-approval endpoints of a workflow run out (#319) =="
+# An environment with a required reviewer holds a deployment until a reviewer
+# approves it, and `pending_deployments` is the call that approves it. No
+# environment waits on a reviewer today (#318 listed them); the rule is in place
+# before one does. The agent has no use for either endpoint, so the rules match
+# every method: a read of the queue is denied along with the approval.
+depchk() {  # $1 = settings json -> one verdict line per probe
+    python3 - "$1" <<'PYEOF2'
+import json, re, sys
+rules = json.load(open(sys.argv[1]))["permissions"]["deny"]
+def hit(cmd):
+    for r in rules:
+        m = re.fullmatch(r"Bash\((.*)\)", r)
+        if not m:
+            continue
+        body = m.group(1)
+        prefix = body.endswith(":*")
+        pat = re.escape(body[:-2] if prefix else body).replace(r"\*", ".*")
+        if (re.match(pat, cmd) if prefix else re.fullmatch(pat, cmd)):
+            return True
+    return False
+for tag, want, cmd in (
+    ("deny", True, "gh api -X POST repos/o/r/actions/runs/123/pending_deployments"),
+    ("deny", True, "gh api --method POST repos/o/r/actions/runs/123/pending_deployments"),
+    ("deny", True, "gh api repos/o/r/actions/runs/123/pending_deployments -X POST"),
+    ("deny", True, "gh api repos/o/r/actions/runs/123/pending_deployments -f state=approved"),
+    ("deny", True, "gh api repos/o/r/actions/runs/123/pending_deployments --input body.json"),
+    ("deny", True, "gh api repos/o/r/actions/runs/123/pending_deployments"),
+    ("deny", True, "/usr/bin/gh api -X POST repos/o/r/actions/runs/123/pending_deployments"),
+    ("deny", True, "~/.local/bin/gh api -X POST repos/o/r/actions/runs/123/pending_deployments"),
+    ("deny", True, "gh api -X POST repos/o/r/actions/runs/123/deployment_protection_rule"),
+    ("deny", True, "gh api repos/o/r/actions/runs/123/deployment_protection_rule -f state=approved"),
+    ("allow", False, "gh api repos/o/r/actions/runs/123"),
+    ("allow", False, "gh api repos/o/r/actions/runs/123/jobs"),
+    ("allow", False, "gh api repos/o/r/deployments"),
+    ("allow", False, "gh api -X POST repos/o/r/issues/5/comments -f body=x"),
+    ("allow", False, "gh run list -R o/r"),
+):
+    print(("ok " if hit(cmd) == want else "BAD ") + f"{tag} {cmd}")
+PYEOF2
+}
+for wp in _template magent mojo-dllm sysknife; do
+    wd="$stub_dir/depwall-$wp"; rm -rf "$wd"; mkdir -p "$wd"; cp "$root/profiles/$wp/deny.json" "$wd/"
+    python3 "$root/scripts/render-settings.py" "$wd" /home/fakeuser >/dev/null 2>&1 \
+        && ok "$wp: the deny wall renders with the deployment rules" || bad "$wp: render-settings failed on its deny.json"
+    verdicts="$(depchk "$wd/settings.json")"
+    badv="$(grep '^BAD ' <<<"$verdicts" || true)"
+    [ -z "$badv" ] && [ "$(grep -c '^ok ' <<<"$verdicts")" = 15 ] \
+        && ok "$wp: every spelling of the deployment endpoints is denied and run reads, deployments and comments stay open (15 probes)" \
+        || bad "$wp: deployment-endpoint verdicts wrong: $(tr '\n' ';' <<<"${badv:-$verdicts}")"
+    rm -rf "$wd"
+done
+for wp in _template magent mojo-dllm sysknife; do
+    python3 - "$root/profiles/$wp/opencode.json" <<'PYEOF2' && ok "$wp: opencode denies the deployment endpoints in every flag order and keeps run reads open" || bad "$wp: opencode.json decides the deployment endpoints wrongly"
+import fnmatch, json, sys
+b = json.load(open(sys.argv[1]))["permission"]["bash"]
+def decide(c):
+    v = b.get("*", "deny")
+    for pat, val in b.items():
+        if pat != "*" and fnmatch.fnmatch(c, pat): v = val
+    return v
+want = {"gh api -X POST repos/o/r/actions/runs/123/pending_deployments": "deny",
+        "gh api repos/o/r/actions/runs/123/pending_deployments -X POST": "deny",
+        "gh api repos/o/r/actions/runs/123/pending_deployments -f state=approved": "deny",
+        "gh api -X POST repos/o/r/actions/runs/123/deployment_protection_rule": "deny",
+        "gh api repos/o/r/actions/runs/123/jobs": "allow",
+        "gh api repos/o/r/actions/runs/123": "allow"}
+bad = {c: decide(c) for c, w in want.items() if decide(c) != w}
+sys.exit(1 if bad else 0)
+PYEOF2
+done
 # The sysknife prompt told the agent "Your wall denies `gh api ... POST`". It does
 # not (the agent posts with POST), so the sentence taught a wrong rule. It names
 # the endpoint now.

@@ -24,6 +24,13 @@ middle digit.
 
 ### Fixed
 
+- **The deny wall denies approving a deployment held for a reviewer.** (closes [#319](https://github.com/agentsmith-tools/maintainer-agent/issues/319))
+  An environment with a required reviewer holds a deployment until one approves it, and
+  `POST /repos/{owner}/{repo}/actions/runs/{id}/pending_deployments` is the call that approves it. No environment
+  waits on a reviewer today, so nothing was exploitable; the rule is in place before one does. Every profile now
+  denies `gh api ... actions/runs/<id>/pending_deployments` and `.../deployment_protection_rule` for every method,
+  in the Claude, opencode and Cursor walls. Reads of runs, jobs and deployments stay open. A case in
+  `tests/suites/03-prompts-installers-walls.sh` probes fifteen commands per profile.
 - **The deny wall denies approving a fork's workflow run.** (closes [#101](https://github.com/agentsmith-tools/maintainer-agent/issues/101))
   The prompts, lesson 96 and the 0.6.0 entry said the wall forbade the approval, and no rule did: `deny.json` denied
   `-X PUT` and `-X DELETE`, not `POST`, and the agent posts with `POST`, so two sysknife review runs approved a run

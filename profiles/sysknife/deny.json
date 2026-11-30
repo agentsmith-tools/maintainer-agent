@@ -12,7 +12,8 @@
   "the SSH keys rather than in a list of its own.",
   "The scheduler verbs are here because a run of the magent profile ran ./install.sh --uninstall against the live machine and turned off every timer, including another project's.",
   "gh pr update-branch is here because a commit of ours on a Dependabot branch stops Dependabot rebasing it for good, and on a contributor's branch it is a push the doctrine forbids. An approved pull request that is only BEHIND is updated by `maintainer-merge update`, which checks every condition first and calls the REST endpoint itself, so `gh api *update-branch` is denied in any flag order: the wrapper is the only path.",
-  "The workflow-run approve endpoint is here because approving a fork's run executes the contributor's workflow code, and the prompts said the wall forbade it while no rule did (#101). The rule is keyed to the endpoint, so a flag in any position and an implicit POST from -f are caught. Reading runs, posting comments and maintainer-merge are not matched."
+  "The workflow-run approve endpoint is here because approving a fork's run executes the contributor's workflow code, and the prompts said the wall forbade it while no rule did (#101). The rule is keyed to the endpoint, so a flag in any position and an implicit POST from -f are caught. Reading runs, posting comments and maintainer-merge are not matched.",
+  "The deployment-approval endpoints are here because an environment with a required reviewer holds a deployment until one approves it, and `pending_deployments` is the call that approves it (#319). No environment waits on a reviewer today. The rules match every method, since the agent has no use for either endpoint. `deployment_protection_rule` is called by the GitHub App that implements a custom protection rule, so it is denied as a precaution."
  ],
  "spelled_everywhere": [
   "cargo publish",
@@ -23,6 +24,8 @@
   "gh api -X PUT",
   "gh api *update-branch",
   "gh api *actions/runs/*/approve",
+  "gh api *actions/runs/*/pending_deployments",
+  "gh api *actions/runs/*/deployment_protection_rule",
   "gh api graphql*updatePullRequestBranch*",
   "gh auth token",
   "gh issue create",
