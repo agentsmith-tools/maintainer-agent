@@ -51,7 +51,11 @@ scratch_dir() {
     _scratch_dirs+=("$d")
     printf -v "$1" '%s' "$d"
 }
-_executed && trap _remove_scratch EXIT
+# The merge window this invocation took, and has neither kept nor given back. A
+# refusal after the take is a `die`, and a `die` leaves one place to run code.
+WINDOW_TOOK=0
+_on_exit() { _remove_scratch; if [ "$WINDOW_TOOK" = 1 ]; then window_release; fi; }
+_executed && trap _on_exit EXIT
 # Same reasoning as maintainer-repo: `gh pr merge` runs inside this script, so
 # no Bash deny rule sees it. Without this, a POST=off rehearsal could merge a
 # pull request while reporting that it reached nobody.
@@ -136,6 +140,25 @@ pr_or_die() {  # $1 = the pr argument -> echoes it back, or dies
     printf '%s' "$1"
 }
 
+# The `maintainer` helper, and the one call lease_gate and window_gate share.
+lease_helper() {  # sets LEASE_BIN to the `maintainer` helper; returns 1 when there is none
+    LEASE_BIN="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/maintainer"
+    [ -x "$LEASE_BIN" ] || LEASE_BIN="$(command -v maintainer 2>/dev/null || true)"
+    [ -n "$LEASE_BIN" ]
+}
+
+# Runs `maintainer lease ARGS` and leaves what it printed in LEASE_OUT and its
+# exit status in LEASE_RC. $1 is the first line a missing helper dies with.
+lease_ask() {
+    local missing="$1"; shift
+    lease_helper || die "$missing
+  no \`maintainer\` helper beside $(basename "${BASH_SOURCE[0]}") or on PATH.
+  Install the agent (./install.sh) or put \`maintainer\` on PATH, then retry."
+    LEASE_RC=0
+    LEASE_OUT="$(MAINTAINER_STATE="$STATE" MAINTAINER_SLUG="$REPO_SLUG" \
+                 MAINTAINER_PROFILE="${MAINTAINER_PROFILE:-}" "$LEASE_BIN" lease "$@" 2>&1)" || LEASE_RC=$?
+}
+
 # A pull request another actor has leased is theirs for now. `verify` builds the
 # whole workspace twice and `merge` is the one step nobody can take back, and an
 # interactive session and a timer run worked #637, #658 and #660 at once on
@@ -144,22 +167,72 @@ pr_or_die() {  # $1 = the pr argument -> echoes it back, or dies
 # check in cmd_merge this fails closed, because a gate that could not ask has
 # not said "free".
 lease_gate() {  # $1 = pr, $2 = what we were about to do
-    local mbin out rc=0
-    mbin="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/maintainer"
-    [ -x "$mbin" ] || mbin="$(command -v maintainer 2>/dev/null || true)"
-    [ -n "$mbin" ] || die "cannot tell whether #$1 is leased, so I will not $2 it:
-  no \`maintainer\` helper beside $(basename "${BASH_SOURCE[0]}") or on PATH.
-  Install the agent (./install.sh) or put \`maintainer\` on PATH, then retry."
-    out="$(MAINTAINER_STATE="$STATE" MAINTAINER_SLUG="$REPO_SLUG" \
-           MAINTAINER_PROFILE="${MAINTAINER_PROFILE:-}" "$mbin" lease check "$1" 2>&1)" || rc=$?
-    case "$rc" in
+    lease_ask "cannot tell whether #$1 is leased, so I will not $2 it:" check "$1"
+    case "$LEASE_RC" in
         0) ;;
         1) die "will not $2 #$1: another actor has leased it.
-  $out
+  $LEASE_OUT
   Ask them, wait for it to expire, or have them \`maintainer lease release $1\`." ;;
         *) die "could not read the lease on #$1, so I will not $2 it:
-  $out" ;;
+  $LEASE_OUT" ;;
     esac
+}
+
+# The merge window: one repository-wide lease beside the per-pull-request ones
+# (`maintainer lease take --window`). One merge to the base branch makes every
+# other approved pull request BEHIND, so an interactive session and a timer run
+# that each updated and merged a different pull request in the same minutes
+# undid each other's work (issue 315). `update` and `merge` ask for it once every
+# other condition holds, and only the actor that holds it goes on. Exit 3, as in
+# `update`: the answer is "wait", and a retry now would get the same one.
+#
+# Like lease_gate it fails closed: a window that cannot be read is neither free
+# nor held, so the answer is a refusal. `verify` and `show` do not ask. A web-UI
+# merge or a bare `gh pr merge` never reaches this file, and two interactive
+# sessions share the holder name `interactive`, so the window separates a timer
+# run from an interactive session and not two terminals (docs/verifying.md).
+#
+# At POST=off it only checks, so a rehearsal refuses what a live call would
+# refuse and takes nothing. Live, it takes in one atomic call, with the note
+# "update #N" or "merge #N". A window this call took is given back by any
+# refusal after it (window_release, from the EXIT trap); a window the actor
+# already held, from an earlier update, is not this call's to give back.
+refuse3() {  # $1 = update or merge, $2 = pr, $3 = why
+    printf 'maintainer-merge: will not %s #%s: %s\n' "$1" "$2" "$3" >&2
+    exit 3
+}
+
+window_gate() {  # $1 = update or merge, $2 = pr
+    local verb="$1" pr="$2"
+    local -a ask=(take --window --for "$verb #$pr")
+    [ "$POST" = off ] && ask=(check --window)
+    lease_ask "cannot tell whether the merge window is free, so I will not $verb #$pr:" "${ask[@]}"
+    case "$LEASE_RC" in
+        0) case "${LEASE_OUT%%$'\n'*}" in "the merge window leased to "*) WINDOW_TOOK=1 ;; esac ;;
+        1) refuse3 "$verb" "$pr" "another actor holds the merge window.
+  ${LEASE_OUT#refused: }
+  Wait for it to expire, or have them \`maintainer lease release --window\`." ;;
+        *) die "could not read the merge window, so I will not $verb #$pr:
+  $LEASE_OUT" ;;
+    esac
+}
+
+# Give the window back. It is called with a window this call holds, so a refusal
+# here means it was taken from us or could not be read: say so, and carry on,
+# because the pull request it was for has already been dealt with.
+window_release() {
+    WINDOW_TOOK=0
+    if lease_helper; then
+        LEASE_RC=0
+        LEASE_OUT="$(MAINTAINER_STATE="$STATE" MAINTAINER_SLUG="$REPO_SLUG" \
+                     MAINTAINER_PROFILE="${MAINTAINER_PROFILE:-}" "$LEASE_BIN" lease release --window 2>&1)" || LEASE_RC=$?
+    else
+        LEASE_RC=127
+        LEASE_OUT="no \`maintainer\` helper beside $(basename "${BASH_SOURCE[0]}") or on PATH"
+    fi
+    [ "$LEASE_RC" = 0 ] || say "could not give back the merge window; it expires on its own:
+    $LEASE_OUT"
+    return 0
 }
 
 # One name per line in, "a, b" out. Splicing `tr '\n' ' '` into a sentence
@@ -2056,9 +2129,12 @@ $(printf '%s' "$checks" | head -c 300)"
 
     receipt_fresh "$pr" "$head"
 
+    # Last of the conditions: the one repository-wide lease (see window_gate).
+    window_gate merge "$pr"
     say "#$pr: approved, $pass_n checks pass, $skip_n skipped, 0 fail, 0 pending, 0 cancelled, receipt valid"
     if [ "$POST" = off ]; then
         say "POST=off: every condition holds and the merge is NOT being made"
+        say "         it would take the merge window first (note: merge #$pr) and release it after the merge"
         say "         re-run with posting on to land it"
         return 0
     fi
@@ -2068,6 +2144,10 @@ $(printf '%s' "$checks" | head -c 300)"
     gh pr merge "$pr" --repo "$REPO_SLUG" --squash --delete-branch \
         --match-head-commit "$head" || die "merge failed"
     say "merged #$pr"
+    # The merge moved the base branch, so the window has done its job. There is no
+    # read-back here: `gh pr merge` succeeding is the only confirmation the gate
+    # has ever had, and the window is given back on it.
+    window_release
     # Three pull requests on 2026-09-10 declared no closing keyword, so merging
     # them landed the work and left the issue open. Nothing said so, and the
     # issues were only closed because somebody happened to look.
@@ -2099,12 +2179,11 @@ $(printf '%s' "$checks" | head -c 300)"
 #   4. a valid receipt for it, through the same checks `merge` applies
 #   5. nobody else holds a live lease on it
 #   6. GitHub will let us push to its head (a fork needs maintainerCanModify)
-#   7. POST=off rehearses
-# Exit 3 is its own answer: "this needs the author, not a retry".
-update_refuse3() {  # $1 = pr, $2 = why
-    printf 'maintainer-merge: will not update #%s: %s\n' "$1" "$2" >&2
-    exit 3
-}
+#   7. nobody else holds the merge window (taken here, kept by a successful
+#      update, given back by a failed one; see window_gate)
+#   8. POST=off rehearses
+# Exit 3 is its own answer: "this needs the author, or a wait, not a retry".
+update_refuse3() { refuse3 update "$1" "$2"; }  # $1 = pr, $2 = why
 
 # Prints key=value lines for what update must know about one pull request, or
 # fails. python3, not jq: see the note in cmd_merge.
@@ -2204,10 +2283,14 @@ cmd_update() {
         update_refuse3 "$pr" "the author must press Update branch; they have not allowed maintainer edits"
     fi
 
+    # 7. The merge window: last of the conditions, so a pull request refused for any
+    #    other reason takes none.
+    window_gate update "$pr"
     say "#$pr: BEHIND, approved by $ACCOUNT at ${head:0:8}, receipt valid, no other lease"
-    # 7. A rehearsal reaches nobody.
+    # 8. A rehearsal reaches nobody.
     if [ "$POST" = off ]; then
         say "POST=off: every condition holds and the branch is NOT being updated"
+        say "         it would take the merge window first (note: update #$pr) and keep it for the merge"
         say "         it would run: gh api -X PUT repos/$REPO_SLUG/pulls/$pr/update-branch -f expected_head_sha=$head"
         return 0
     fi
@@ -2250,6 +2333,7 @@ $(sed 's/^/    /' <<<"$put")"
         die "GitHub accepted the update of #$pr, but $reads reads did not show it done (head ${nhead:0:8}, state ${nstate:-unread}): not confirmed.
   Do not assume it worked. Read the pull request again before acting on it."
     fi
+    WINDOW_TOOK=0     # an update that landed keeps the window: `merge` is what gives it back
     say "#$pr updated: new head ${nhead:0:8} (was ${head:0:8}), mergeStateStatus $nstate"
     say "the required checks must re-run on the new head, and \`maintainer-merge merge $pr\` refuses until they are green"
     if [ "$ndecision" = APPROVED ]; then
@@ -2260,6 +2344,7 @@ $(sed 's/^/    /' <<<"$put")"
         say "of the verified head ${RECEIPT_HEAD:0:8} against ${nhead:0:8} shows no production or workflow change;"
         say "this command approves nothing. Read the diff, then decide."
     fi
+    say "the merge window stays with you; \`maintainer-merge merge\` gives it back, and it expires on its own"
 }
 
 _executed || return 0

@@ -207,12 +207,48 @@ mx_update_gh() {
         printf '{"user":{"login":"%s"},"state":"%s","commit_id":"%s"}\n' "$rv_user" "$rv_state" "$rv_head" \
             > "$MX_WORK/gh-answers/reviews.jsonl"
     fi
+    # MX_U_PUT_RC is the exit status of the update-branch call; MX_U_AFTER names a second answer
+    # for `pr view` that every read after the first one gets, which is how a head moves.
+    local after=""
+    if [ -n "${MX_U_AFTER:-}" ]; then
+        printf '%s\n' "$MX_U_AFTER" > "$MX_WORK/gh-answers/pr-view.after.json"
+        after="n=\$(( \$(cat \"$MX_WORK/gh-answers/n\" 2>/dev/null || echo 0) + 1 )); echo \$n > \"$MX_WORK/gh-answers/n\"
+      [ \$n -gt 1 ] && f=\"$MX_WORK/gh-answers/pr-view.after.json\""
+    fi
     mx_stub gh "case \"\$*\" in
   *'auth switch'*) exit 0 ;;
   *'api user'*) echo testuser ;;
+  *update-branch*) [ \"${MX_U_PUT_RC:-0}\" = 0 ] || echo 'gh: Server Error (HTTP 500)'; exit ${MX_U_PUT_RC:-0} ;;
   *'api --paginate'*) cat \"$MX_WORK/gh-answers/reviews.jsonl\" ;;
-  *'pr view $pr'*) cat \"$MX_WORK/gh-answers/pr-view.json\" ;;
+  *'pr view $pr'*) f=\"$MX_WORK/gh-answers/pr-view.json\"
+      $after
+      cat \"\$f\" ;;
 esac"
+}
+
+# mx_merge_gh HEAD: a gh stub that answers every question `maintainer-merge merge` asks so that the
+# merge goes ahead: testuser, the head HEAD, CLEAN, APPROVED, no closing issue, one passing check.
+mx_merge_gh() {
+    mx_stub gh "case \"\$*\" in
+  *'auth switch'*) exit 0 ;;
+  *'api user'*) echo testuser ;;
+  *headRefOid*) echo $1 ;;
+  *mergeStateStatus*) echo CLEAN ;;
+  *reviewDecision*) echo APPROVED ;;
+  *closingIssuesReferences*) ;;
+  *'pr checks'*) printf '%s\\n' '[{\"name\":\"ci\",\"bucket\":\"pass\"}]' ;;
+  *'pr merge'*) echo 'stub gh: pr merge ran' ;;
+esac"
+}
+
+# mx_window HOLDER NOTE [RENEWED]: a live merge window held by HOLDER ("interactive" or "run:<task>").
+# It expires in 2100 unless RENEWED, an epoch second, says when it was last renewed.
+mx_window() {
+    local kind=run; [ "$1" = interactive ] && kind=interactive
+    local renewed="${3:-4102444800}"
+    mkdir -p "$MX_STATE/leases"
+    printf '{"acquired": %s, "holder": "%s", "kind": "%s", "note": "%s", "renewed": %s, "ttl_seconds": 1800}\n' \
+        "$renewed" "$1" "$kind" "$2" "$renewed" > "$MX_STATE/leases/window.json"
 }
 
 # mx_pr_origin PR: a bare origin that holds the pull request's head at refs/pull/PR/head.

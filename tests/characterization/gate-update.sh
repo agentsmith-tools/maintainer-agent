@@ -61,11 +61,13 @@ case_update_post_off() {
     cz_expect_stdout \
         "$(ready_line)" \
         "  POST=off: every condition holds and the branch is NOT being updated" \
+        "           it would take the merge window first (note: update #7) and keep it for the merge" \
         "           it would run: gh api -X PUT repos/o/r/pulls/7/update-branch -f expected_head_sha=$CZ_C0"
     cz_expect_stderr_empty
     cz_expect_gh_count "update-branch" 0
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
 }
-cz_case "update: POST=off prints the PUT it would run on stdout, exits 0 and makes no PUT" case_update_post_off
+cz_case "update: POST=off prints the window and the PUT it would take and run on stdout, exits 0, makes no PUT and takes no window" case_update_post_off
 
 case_update_put_argv() {
     update_ready BEHIND false false contrib
@@ -89,5 +91,174 @@ case_update_put_other_failure() {
     cz_expect_stderr_first "maintainer-merge: GitHub refused the update of #7, so nothing was updated:"
 }
 cz_case "update: any other PUT failure exits 1, not 3" case_update_put_other_failure
+
+# --- the merge window (issue 315) ------------------------------------------------------
+# One repository-wide lease beside the per-pull-request ones. `update` asks for it once its
+# other conditions hold and before the PUT: held by another actor is exit 3 (wait, not a
+# retry), a window that cannot be read is exit 1, and an update that fails gives back the
+# window this call took. A successful update keeps it, so the same actor's merge passes.
+
+WINDOW_EXPIRY='^  the merge window held by run:other \(run\), "merge #3"; expires in [0-9.]+[smhd]$'
+WINDOW_HINT='  Wait for it to expire, or have them `maintainer lease release --window`.'
+
+case_update_window_held() {
+    update_ready BEHIND false false contrib
+    cz_window run:other "merge #3"
+    cz_mm update 7
+    cz_expect_rc 3
+    cz_expect_stdout_empty
+    cz_expect_stderr_first "maintainer-merge: will not update #7: another actor holds the merge window."
+    cz_expect_matches stderr "$WINDOW_EXPIRY"
+    cz_expect_stderr_has "$WINDOW_HINT"
+    cz_check "stderr lines" "$(wc -l < "$CZ_CASE/stderr" | tr -d ' ')" 3
+    cz_expect_gh_count "update-branch" 0
+    cz_check "the holder's window is untouched" "$(cz_window_field "$CZ_STATE/leases/window.json" holder)" run:other
+}
+cz_case "update window: another actor's live window is exit 3 on stderr, naming holder, note and expiry, and no PUT is made" case_update_window_held
+
+case_update_window_unreadable() {
+    update_ready BEHIND false false contrib
+    mkdir -p "$CZ_STATE/leases"; printf 'not a lease\n' > "$CZ_STATE/leases/window.json"
+    cz_mm update 7
+    cz_expect_rc 1
+    cz_expect_stdout_empty
+    cz_expect_stderr_first "maintainer-merge: could not read the merge window, so I will not update #7:"
+    cz_expect_stderr_has "cannot be read as a lease, so the merge window is neither free nor held."
+    cz_expect_gh_count "update-branch" 0
+}
+cz_case "update window: a window that cannot be read is exit 1, never free, and no PUT is made" case_update_window_unreadable
+
+case_update_window_expired() {
+    update_ready BEHIND false false contrib
+    cz_window run:other "merge #3" 1000
+    cz_gh api-put "stub gh: accepted"
+    cz_gh_seq pr-view.headRefOid 1 "$(printf '{"headRefOid":"%s","mergeStateStatus":"BEHIND","reviewDecision":"APPROVED","author":{"login":"contrib"},"isCrossRepository":false,"maintainerCanModify":false}' "$CZ_C0")"
+    cz_gh_seq pr-view.headRefOid 2 "$(printf '{"headRefOid":"%s","mergeStateStatus":"BLOCKED","reviewDecision":"APPROVED","author":{"login":"contrib"},"isCrossRepository":false,"maintainerCanModify":false}' "${CZ_C0:0:39}f")"
+    cz_set MAINTAINER_UPDATE_READBACK_WAIT 0
+    cz_mm update 7
+    cz_expect_rc 0
+    cz_check "the expired window was taken over" "$(cz_window_field "$CZ_STATE/leases/window.json" holder)" interactive
+}
+cz_case "update window: an expired window is nobody's, and update takes it over" case_update_window_expired
+
+# The window is taken before the PUT and kept after a successful update. A stub that answers
+# the read-back with a new head shows both: the copy of the window taken at the PUT, and the
+# file left behind.
+case_update_window_taken_and_kept() {
+    update_ready BEHIND false false contrib
+    cz_gh api-put "stub gh: accepted"
+    local new="${CZ_C0:0:39}f"
+    cz_gh_seq pr-view.headRefOid 1 "$(printf '{"headRefOid":"%s","mergeStateStatus":"BEHIND","reviewDecision":"APPROVED","author":{"login":"contrib"},"isCrossRepository":false,"maintainerCanModify":false}' "$CZ_C0")"
+    cz_gh_seq pr-view.headRefOid 2 "$(printf '{"headRefOid":"%s","mergeStateStatus":"BLOCKED","reviewDecision":"APPROVED","author":{"login":"contrib"},"isCrossRepository":false,"maintainerCanModify":false}' "$new")"
+    cz_set MAINTAINER_UPDATE_READBACK_WAIT 0
+    cz_mm update 7
+    cz_expect_rc 0
+    cz_expect_stdout \
+        "$(ready_line)" \
+        "  #7 updated: new head ${new:0:8} (was ${CZ_C0:0:8}), mergeStateStatus BLOCKED" \
+        "  the required checks must re-run on the new head, and \`maintainer-merge merge 7\` refuses until they are green" \
+        "  reviewDecision is still APPROVED after the update" \
+        "  the merge window stays with you; \`maintainer-merge merge\` gives it back, and it expires on its own"
+    cz_expect_stderr_empty
+    cz_check "the window at the moment of the PUT: holder" "$(cz_window_field "$CZ_CASE/gh/window-at-put.json" holder)" interactive
+    cz_check "the window at the moment of the PUT: note" "$(cz_window_field "$CZ_CASE/gh/window-at-put.json" note)" "update #7"
+    cz_check "the window after the update: note" "$(cz_window_field "$CZ_STATE/leases/window.json" note)" "update #7"
+    cz_check "the window after the update: ttl" "$(cz_window_field "$CZ_STATE/leases/window.json" ttl_seconds)" 1800
+}
+cz_case "update window: a free window is taken before the PUT for MERGE_WINDOW_TTL_SECONDS, and a successful update keeps it" case_update_window_taken_and_kept
+
+case_update_window_put_fails() {
+    update_ready BEHIND false false contrib
+    cz_gh api-put "gh: Server Error (HTTP 500)" 1
+    cz_mm update 7
+    cz_expect_rc 1
+    cz_expect_stderr_first "maintainer-merge: GitHub refused the update of #7, so nothing was updated:"
+    cz_check "the window was held at the moment of the PUT" "$(cz_window_field "$CZ_CASE/gh/window-at-put.json" note)" "update #7"
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "update window: a refused PUT gives back the window this call took" case_update_window_put_fails
+
+case_update_window_put_403() {
+    update_ready BEHIND false false contrib
+    cz_gh api-put "gh: Resource not accessible by integration (HTTP 403)" 1
+    cz_mm update 7
+    cz_expect_rc 3
+    cz_expect_stderr_first "maintainer-merge: will not update #7: the author must press Update branch; GitHub did not let this account push to the head repository:"
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "update window: the exit 3 for the author gives back the window as well" case_update_window_put_403
+
+case_update_window_put_fails_already_ours() {
+    update_ready BEHIND false false contrib
+    cz_window interactive "update #3"
+    cz_gh api-put "gh: Server Error (HTTP 500)" 1
+    cz_mm update 7
+    cz_expect_rc 1
+    cz_check "a window the actor already held stays" "$(cz_window_field "$CZ_STATE/leases/window.json" holder)" interactive
+}
+cz_case "update window: a refused PUT does not give back a window the actor held from an earlier update" case_update_window_put_fails_already_ours
+
+case_update_window_not_confirmed() {
+    update_ready BEHIND false false contrib
+    cz_gh api-put "stub gh: accepted"
+    cz_set MAINTAINER_UPDATE_READBACK_READS 2
+    cz_set MAINTAINER_UPDATE_READBACK_WAIT 0
+    cz_mm update 7
+    cz_expect_rc 1
+    cz_expect_stderr_first "maintainer-merge: GitHub accepted the update of #7, but 2 reads did not show it done (head ${CZ_C0:0:8}, state BEHIND): not confirmed."
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "update window: an update the read-back cannot confirm gives back the window" case_update_window_not_confirmed
+
+case_update_window_post_off_held() {
+    update_ready BEHIND false false contrib
+    cz_window run:other "merge #3"
+    cz_set MAINTAINER_POST off
+    cz_mm update 7
+    cz_expect_rc 3
+    cz_expect_stdout_empty
+    cz_expect_stderr_first "maintainer-merge: will not update #7: another actor holds the merge window."
+}
+cz_case "update window: POST=off refuses what a live update would refuse, exit 3" case_update_window_post_off_held
+
+# A rehearsal on a window the actor already holds leaves it as it was: a take would renew it and
+# overwrite its note, and a free window that a rehearsal takes and gives back leaves no file to see.
+case_update_window_post_off_ours() {
+    update_ready BEHIND false false contrib
+    cz_window interactive "update #3"
+    cz_set MAINTAINER_POST off
+    cz_mm update 7
+    cz_expect_rc 0
+    cz_check "the actor's own window after a rehearsal: note" "$(cz_window_field "$CZ_STATE/leases/window.json" note)" "update #3"
+    cz_check "the actor's own window after a rehearsal: renewed" "$(cz_window_field "$CZ_STATE/leases/window.json" renewed)" 4102444800
+}
+cz_case "update window: a POST=off update leaves the window the actor already holds as it was" case_update_window_post_off_ours
+
+# Order: the window is asked after every other condition, so a pull request that is refused for
+# another reason says that, and takes no window.
+case_update_window_after_conditions() {
+    update_ready BEHIND true false contrib
+    cz_window run:other "merge #3"
+    cz_mm update 7
+    cz_expect_rc 3
+    cz_expect_stderr "maintainer-merge: will not update #7: the author must press Update branch; they have not allowed maintainer edits"
+}
+cz_case "update window: the author's refusal comes before the window, so it is what the held window hides" case_update_window_after_conditions
+
+case_update_window_not_taken_by_refusal() {
+    update_ready DIRTY false false contrib
+    cz_mm update 7
+    cz_expect_rc 1
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "update window: a pull request refused for another reason takes no window" case_update_window_not_taken_by_refusal
+
+case_update_window_nothing_to_update() {
+    update_ready CLEAN false false contrib
+    cz_mm update 7
+    cz_expect_rc 0
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "update window: a pull request with nothing to update takes no window" case_update_window_nothing_to_update
 
 cz_finish

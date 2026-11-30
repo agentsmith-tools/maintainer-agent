@@ -12,6 +12,19 @@ middle digit.
 
 ### Added
 
+- **A repository-wide merge window in `maintainer-merge`.** ([#315](https://github.com/agentsmith-tools/maintainer-agent/issues/315))
+  One merge makes every other approved pull request `BEHIND`, and an interactive session and a timer run
+  that each updated and merged a different pull request in the same minutes undid each other's work
+  (lacs-project/sysknife#875 is the same cascade at queue scale). `maintainer lease check|take|release --window`
+  is one reserved lease beside the per-pull-request ones, with their file format, mutex, expiry and
+  holder, and `MERGE_WINDOW_TTL_SECONDS` (1800) as its TTL. `update` and `merge` ask for it after every other
+  condition holds: another actor's live window exits 3 naming the holder, the note and the expiry, a window
+  that cannot be read exits 1, and a free one is taken with the note `update #N` or `merge #N`. A successful
+  `update` keeps it, `merge` releases it once `gh pr merge` succeeds, and a refusal or failure after the take
+  gives back a window that call took. `verify` and `show` never touch it, `POST=off` takes nothing, and
+  `maintainer status` lists it. The Rust `Helper` trait carries the same three calls. Two interactive sessions
+  share the holder `interactive` until issue 194 gap 2 is fixed, so the window separates a timer run from an
+  interactive session, not two terminals, and a web-UI merge or bare `gh pr merge` bypasses it.
 - **A profile for dllm-labs/mojo-dllm.** `profiles/mojo-dllm/` runs the `review` and `issues`
   tasks against a checkout the profile owns, with the settings of the sysknife profile
   (`POST` on, Dependabot minor bumps routed to `verify`). It has no verify suite, so it never

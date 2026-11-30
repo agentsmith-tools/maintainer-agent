@@ -134,11 +134,13 @@ case_post_off() {
     cz_expect_stdout \
         "$APPROVED_7" \
         "  POST=off: every condition holds and the merge is NOT being made" \
+        "           it would take the merge window first (note: merge #7) and release it after the merge" \
         "           re-run with posting on to land it"
     cz_expect_stderr_empty
     cz_expect_file "$CZ_RECEIPTS/7.json"
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
 }
-cz_case "POST=off: no gh pr merge, two rehearsal lines on stdout, exit 0, receipt kept" case_post_off
+cz_case "POST=off: no gh pr merge, three rehearsal lines on stdout (the window it would take among them), exit 0, receipt kept, no window taken" case_post_off
 
 # Pins current behaviour. identity() runs before any rehearsal check, so a
 # rehearsal still switches the global gh account.
@@ -316,5 +318,171 @@ case_identity_before_receipt() {
     cz_expect_refusal 1 "maintainer-merge: gh is authenticated as 'someone-else', not testuser"
 }
 cz_case "identity: is checked before the receipt is read (no receipt exists, the identity message wins)" case_identity_before_receipt
+
+# --- 8. the merge window (issue 315) -------------------------------------------
+
+# `merge` asks for the repository-wide window after every other condition holds. Another
+# actor's live window is exit 3 ("wait, not a retry": the first exit 3 of `merge`, which exits
+# 1 for every other refusal), a window that cannot be read is exit 1, the window is held while
+# gh pr merge runs, and it is given back after the merge. tests/characterization/gate-update.sh
+# holds the same cases for update.
+
+WINDOW_EXPIRY='^  the merge window held by run:other \(run\), "update #3"; expires in [0-9.]+[smhd]$'
+WINDOW_HINT='  Wait for it to expire, or have them `maintainer lease release --window`.'
+
+case_window_held() {
+    cz_merge_ready 7
+    cz_window run:other "update #3"
+    cz_mm merge 7
+    cz_expect_refusal 3 "maintainer-merge: will not merge #7: another actor holds the merge window."
+    cz_expect_matches stderr "$WINDOW_EXPIRY"
+    cz_expect_stderr_has "$WINDOW_HINT"
+    cz_check "stderr lines" "$(wc -l < "$CZ_CASE/stderr" | tr -d ' ')" 3
+    cz_expect_file "$CZ_RECEIPTS/7.json"
+    cz_check "the holder's window is untouched" "$(cz_window_field "$CZ_STATE/leases/window.json" holder)" run:other
+}
+cz_case "merge window: another actor's live window is exit 3 on stderr, naming holder, note and expiry, and nothing is merged" case_window_held
+
+case_window_held_dependency() {
+    cz_repo_basic
+    cz_pr_ref 7 "$CZ_C0"
+    cz_gh_baseline "$CZ_C0"
+    cz_receipt 7 "$CZ_C0" dependency
+    cz_window run:other "update #3"
+    cz_mm merge 7
+    cz_expect_rc 3
+    cz_expect_stdout_has "  the receipt is a DEPENDENCY receipt: nothing but dependency metadata"
+    cz_expect_stderr_first "maintainer-merge: will not merge #7: another actor holds the merge window."
+    cz_expect_gh_count "pr merge" 0
+    cz_expect_file "$CZ_RECEIPTS/7.json"
+}
+cz_case "merge window: a dependency receipt (a Dependabot bump) waits for the same window" case_window_held_dependency
+
+case_window_unreadable() {
+    cz_merge_ready 7
+    mkdir -p "$CZ_STATE/leases"; printf 'not a lease\n' > "$CZ_STATE/leases/window.json"
+    cz_mm merge 7
+    cz_expect_refusal 1 "maintainer-merge: could not read the merge window, so I will not merge #7:"
+    cz_expect_stderr_has "cannot be read as a lease, so the merge window is neither free nor held."
+    cz_expect_file "$CZ_RECEIPTS/7.json"
+}
+cz_case "merge window: a window that cannot be read is exit 1, never free, and nothing is merged" case_window_unreadable
+
+case_window_expired() {
+    cz_merge_ready 7
+    cz_window run:other "update #3" 1000
+    cz_mm merge 7
+    cz_expect_rc 0
+    cz_expect_gh_count "pr merge" 1
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "merge window: an expired window is nobody's, and the merge takes it over and gives it back" case_window_expired
+
+case_window_taken_and_released() {
+    cz_merge_ready 7
+    cz_mm merge 7
+    cz_expect_rc 0
+    cz_expect_stdout \
+        "$APPROVED_7" \
+        "stub gh: pr merge ran" \
+        "  merged #7" \
+        "  #7 closes no issue, so nothing was closed by this merge." \
+        "    If it resolves one, close it by hand and say which commit did it."
+    cz_check "the window at the moment of the merge: holder" "$(cz_window_field "$CZ_CASE/gh/window-at-merge.json" holder)" interactive
+    cz_check "the window at the moment of the merge: note" "$(cz_window_field "$CZ_CASE/gh/window-at-merge.json" note)" "merge #7"
+    cz_check "the window at the moment of the merge: ttl" "$(cz_window_field "$CZ_CASE/gh/window-at-merge.json" ttl_seconds)" 1800
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "merge window: it is held, for MERGE_WINDOW_TTL_SECONDS, when gh pr merge runs, and given back after the merge" case_window_taken_and_released
+
+case_window_ours() {
+    cz_merge_ready 7
+    cz_window interactive "update #3"
+    cz_mm merge 7
+    cz_expect_rc 0
+    cz_check "the actor's own window from its update: note at the merge" "$(cz_window_field "$CZ_CASE/gh/window-at-merge.json" note)" "merge #7"
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "merge window: the actor that took the window in its update merges, and releases it" case_window_ours
+
+case_window_merge_fails() {
+    cz_merge_ready 7
+    cz_gh pr-merge "gh: merge conflict" 1
+    cz_mm merge 7
+    cz_expect_rc 1
+    cz_expect_stderr "maintainer-merge: merge failed"
+    cz_check "the window was held at the moment of the merge" "$(cz_window_field "$CZ_CASE/gh/window-at-merge.json" note)" "merge #7"
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+    cz_expect_file "$CZ_RECEIPTS/7.json"
+}
+cz_case "merge window: a refused gh pr merge gives back the window this call took" case_window_merge_fails
+
+case_window_release_fails() {
+    cz_merge_ready 7
+    mkdir -p "$CZ_CASE/gh"
+    printf '{"acquired": 1, "holder": "run:other", "kind": "run", "note": "update #3", "renewed": 4102444800, "ttl_seconds": 1800}\n' \
+        > "$CZ_CASE/gh/steal-window"
+    cz_mm merge 7
+    cz_expect_rc 0
+    cz_expect_stderr_empty
+    cz_expect_stdout_has "  merged #7"
+    cz_expect_stdout_has "  could not give back the merge window; it expires on its own:"
+    cz_expect_stdout_has "    refused: the merge window held by run:other (run), \"update #3\"; expires in"
+    cz_check "the other actor's window is untouched" "$(cz_window_field "$CZ_STATE/leases/window.json" holder)" run:other
+    cz_expect_no_file "$CZ_RECEIPTS/7.json"
+}
+cz_case "merge window: a window that cannot be given back after the merge is said, and the merge stands" case_window_release_fails
+
+case_window_merge_fails_already_ours() {
+    cz_merge_ready 7
+    cz_window interactive "update #3"
+    cz_gh pr-merge "gh: merge conflict" 1
+    cz_mm merge 7
+    cz_expect_rc 1
+    cz_check "a window the actor already held stays" "$(cz_window_field "$CZ_STATE/leases/window.json" holder)" interactive
+}
+cz_case "merge window: a refused gh pr merge does not give back a window the actor held from its update" case_window_merge_fails_already_ours
+
+case_window_post_off_held() {
+    cz_merge_ready 7
+    cz_window run:other "update #3"
+    cz_set MAINTAINER_POST off
+    cz_mm merge 7
+    cz_expect_refusal 3 "maintainer-merge: will not merge #7: another actor holds the merge window."
+}
+cz_case "merge window: POST=off refuses what a live merge would refuse, exit 3" case_window_post_off_held
+
+# A rehearsal on a window the actor already holds leaves it as it was. A take would renew it and
+# overwrite its note, and a free window that a rehearsal takes and gives back leaves no file to see.
+case_window_post_off_ours() {
+    cz_merge_ready 7
+    cz_window interactive "update #3"
+    cz_set MAINTAINER_POST off
+    cz_mm merge 7
+    cz_expect_rc 0
+    cz_check "the actor's own window after a rehearsal: note" "$(cz_window_field "$CZ_STATE/leases/window.json" note)" "update #3"
+    cz_check "the actor's own window after a rehearsal: renewed" "$(cz_window_field "$CZ_STATE/leases/window.json" renewed)" 4102444800
+}
+cz_case "merge window: a POST=off merge leaves the window the actor already holds as it was" case_window_post_off_ours
+
+# Order: the window is asked after every other condition, so a pull request refused for
+# another reason says that, and takes no window.
+case_window_after_conditions() {
+    cz_merge_ready 7
+    cz_window run:other "update #3"
+    cz_gh pr-view.reviewDecision REVIEW_REQUIRED
+    cz_mm merge 7
+    cz_expect_refusal 1 "maintainer-merge: #7 reviewDecision is 'REVIEW_REQUIRED', not APPROVED"
+}
+cz_case "merge window: an unapproved pull request is refused for that, whoever holds the window" case_window_after_conditions
+
+case_window_not_taken_by_refusal() {
+    cz_merge_ready 7
+    cz_gh pr-checks '[{"name":"rust","bucket":"pending"}]' 8
+    cz_mm merge 7
+    cz_expect_refusal 1 "maintainer-merge: #7 has 1 pending check(s)"
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "merge window: a pull request refused for another reason takes no window" case_window_not_taken_by_refusal
 
 cz_finish

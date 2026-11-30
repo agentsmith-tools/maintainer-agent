@@ -154,6 +154,132 @@ sleep 1
 if kill -0 "$tk" 2>/dev/null; then ok "take waits while the lease mutex is held"; else bad "take did not wait for the mutex, so two takers can both win"; fi
 wait "$hold"; wait "$tk"; rc=$?
 [ "$rc" = 0 ] && [ -f "$lsd/leases/pr-900.json" ] && ok "and completes once the mutex is free" || bad "take never completed after the mutex was released (rc=$rc)"
+echo "== the merge window: one repository-wide lease beside the per-PR ones =="
+# An interactive session and a timer run updated and merged different pull requests in the
+# same minutes, and each merge made the other's approved pull requests BEHIND (issue 315).
+# `lease check|take|release --window` is one reserved key, stored in leases/window.json with
+# the same file format, mutex, expiry and holder as a PR lease. maintainer-merge asks it.
+win="$lsd/leases/window.json"; rm -f "$win"
+grep -q '^MERGE_WINDOW_TTL_SECONDS=1800$' "$root/lib/defaults.env" \
+    && ok "the merge window TTL has a declared default of 1800 s in lib/defaults.env" \
+    || bad "lib/defaults.env has no MERGE_WINDOW_TTL_SECONDS=1800, so the window would carry a number nobody chose"
+out="$(lease_as me check --window)"; rc=$?
+[ "$rc" = 0 ] && grep -q 'the merge window is free' <<<"$out" \
+    && ok "check --window on a window nobody holds: exit 0, free" || bad "a free window was not free (rc=$rc): $out"
+out="$(lease_as me take --window --for 'update #12')"; rc=$?
+[ "$rc" = 0 ] && [ -f "$win" ] && grep -q 'the merge window leased to interactive' <<<"$out" \
+    && ok "take --window writes leases/window.json and says who holds it" || bad "take --window wrote no window (rc=$rc): $out"
+[ "$(jget "$win" holder)" = interactive ] && [ "$(jget "$win" kind)" = interactive ] \
+    && [ "$(jget "$win" note)" = 'update #12' ] \
+    && ok "the window record names its holder, kind and note" || bad "window record fields wrong: $(cat "$win")"
+[ "$(jget "$win" ttl_seconds)" = "$(dget MERGE_WINDOW_TTL_SECONDS)" ] && [ "$(jget "$win" ttl_seconds)" = 1800 ] \
+    && ok "with no --ttl the window carries MERGE_WINDOW_TTL_SECONDS from lib/defaults.env" \
+    || bad "window ttl_seconds is '$(jget "$win" ttl_seconds)', not the default $(dget MERGE_WINDOW_TTL_SECONDS)"
+[ ! -e "$lsd/leases/pr-window.json" ] && ok "the window is its own file, not a pull request lease named window" \
+    || bad "the window was written as a PR lease"
+out="$(lease_as run check --window)"; rc=$?
+[ "$rc" = 1 ] && grep -q 'the merge window held by interactive' <<<"$out" && grep -q 'update #12' <<<"$out" && grep -qi 'expires in' <<<"$out" \
+    && ok "check --window from a run: exit 1, naming the holder, the note and the expiry" \
+    || bad "check --window on a window held by someone else (rc=$rc): $out"
+out="$(lease_as me check --window)"; rc=$?
+[ "$rc" = 0 ] && grep -q 'leased to you' <<<"$out" && ok "check --window by the holder is exit 0" || bad "the holder was refused its own window (rc=$rc): $out"
+out="$(lease_as run take --window --for 'merge #13')"; rc=$?
+[ "$rc" = 1 ] && grep -q 'interactive' <<<"$out" && [ "$(jget "$win" holder)" = interactive ] && [ "$(jget "$win" note)" = 'update #12' ] \
+    && ok "take --window is refused while another holder's window is live, and the file is untouched" \
+    || bad "a live window was taken over (rc=$rc): $out"
+out="$(lease_as me check 12)"; rc=$?
+[ "$rc" = 0 ] && grep -qi 'free' <<<"$out" && ok "a held window does not hold any pull request" || bad "the window blocked a pull request (rc=$rc): $out"
+# A PR lease must not hold the window either.
+lease_as run take 12 >/dev/null
+out="$(lease_as me check --window)"; rc=$?
+lease_as run release 12 >/dev/null
+[ "$rc" = 0 ] && ok "and a PR lease does not hold the window" || bad "a PR lease held the window (rc=$rc): $out"
+# Renewal by the holder: acquired stays, renewed moves, the note follows the last take.
+jset "$win" renewed "$(( $(date +%s) - 600 ))"
+a0="$(jget "$win" acquired)"
+out="$(lease_as me take --window --ttl 10m --for 'merge #12')"; rc=$?
+[ "$rc" = 0 ] && grep -q 'the merge window renewed to interactive' <<<"$out" && [ "$(jget "$win" acquired)" = "$a0" ] \
+    && [ "$(jget "$win" renewed)" -gt "$(( $(date +%s) - 60 ))" ] && [ "$(jget "$win" ttl_seconds)" = 600 ] \
+    && [ "$(jget "$win" note)" = 'merge #12' ] \
+    && ok "take --window again renews it (acquired kept, renewed moved, --ttl 10m is 600 s, the note follows)" \
+    || bad "window renewal wrong (rc=$rc): $out $(cat "$win")"
+# Release.
+out="$(lease_as run release --window)"; rc=$?
+[ "$rc" = 1 ] && [ -f "$win" ] && ok "release --window by a non-holder is refused and the window stays" \
+    || bad "a non-holder released the window (rc=$rc): $out"
+out="$(lease_as me release --window)"; rc=$?
+[ "$rc" = 0 ] && [ ! -e "$win" ] && grep -q 'the merge window released' <<<"$out" && ok "release --window by the holder removes it" \
+    || bad "release --window left the window (rc=$rc): $out"
+out="$(lease_as me release --window)"; rc=$?
+[ "$rc" = 0 ] && ok "releasing a window nobody holds is not an error" || bad "release --window of nothing failed (rc=$rc): $out"
+# MAINTAINER_MERGE_WINDOW_TTL_SECONDS beats the default, as every tunable does.
+out="$(MAINTAINER_MERGE_WINDOW_TTL_SECONDS=77 MAINTAINER_IN_RUN='' MAINTAINER_STATE="$lsd" MAINTAINER_SLUG=o/r MAINTAINER_REPO=/tmp \
+    MAINTAINER_ACCOUNT=t MAINTAINER_PROFILE=lease python3 "$root/bin/maintainer" lease take --window 2>&1)"
+[ "$(jget "$win" ttl_seconds)" = 77 ] && ok "MAINTAINER_MERGE_WINDOW_TTL_SECONDS beats the default" \
+    || bad "the env override did not reach the window: $out"
+lease_as me release --window >/dev/null
+# Expiry: a window past renewed + ttl_seconds is free to anyone, and the takeover is said aloud.
+printf '{"holder":"run:magent/review","kind":"run","note":"merge #9","acquired":%s,"renewed":%s,"ttl_seconds":1800}\n' \
+    "$(( $(date +%s) - 9000 ))" "$(( $(date +%s) - 7200 ))" > "$win"
+out="$(lease_as me check --window)"; rc=$?
+[ "$rc" = 0 ] && grep -qi 'expired' <<<"$out" && grep -q 'the merge window is free' <<<"$out" \
+    && ok "an expired window reads as free, and says it was expired" || bad "an expired window still blocked (rc=$rc): $out"
+out="$(lease_as me take --window --for 'update #14')"; rc=$?
+[ "$rc" = 0 ] && grep -qi 'took over the merge window' <<<"$out" && grep -q 'run:magent/review' <<<"$out" \
+    && [ "$(jget "$win" holder)" = interactive ] \
+    && ok "taking an expired window is allowed and names whose it was" || bad "expired window takeover (rc=$rc): $out"
+lease_as me release --window >/dev/null
+# A window exactly at its TTL is expired: renewed + ttl <= now.
+printf '{"holder":"run:magent/review","kind":"run","note":"edge","acquired":1,"renewed":%s,"ttl_seconds":100}\n' \
+    "$(( $(date +%s) - 100 ))" > "$win"
+out="$(lease_as me check --window)"; rc=$?
+[ "$rc" = 0 ] && ok "a window at exactly its TTL is expired" || bad "an expired-at-the-boundary window blocked (rc=$rc): $out"
+printf '{"holder":"run:magent/review","kind":"run","note":"edge","acquired":1,"renewed":%s,"ttl_seconds":100}\n' \
+    "$(( $(date +%s) - 20 ))" > "$win"
+out="$(lease_as me check --window)"; rc=$?
+[ "$rc" = 1 ] && ok "and a window with 80 s left still blocks" || bad "a live window did not block (rc=$rc): $out"
+rm -f "$win"
+# A file that cannot be read is neither free nor held.
+printf '{not json' > "$win"
+out="$(lease_as me check --window)"; rc=$?
+[ "$rc" = 2 ] && grep -q 'the merge window is neither free nor held' <<<"$out" \
+    && ok "an unreadable window is exit 2, never free" || bad "an unreadable window read as free or held (rc=$rc): $out"
+out="$(lease_as me take --window)"; rc=$?
+[ "$rc" != 0 ] && [ "$(cat "$win")" = '{not json' ] \
+    && ok "take --window will not overwrite a window it cannot read" || bad "take clobbered an unreadable window (rc=$rc)"
+out="$(lease_as me release --window)"; rc=$?
+[ "$rc" = 2 ] && [ "$(cat "$win")" = '{not json' ] \
+    && ok "and release --window will not delete one it cannot read" || bad "release removed an unreadable window (rc=$rc): $out"
+rm -f "$win"
+# --window is a mode, not a pull request: it takes no number, and a number takes no --window.
+for badargs in "check --window 12" "check 12 --window" "take --window 12" "release --window 12" "check --window --window" "take --window --ttl"; do
+    # shellcheck disable=SC2086  # word splitting is the point: each word is one argument
+    out="$(lease_as me $badargs)"; rc=$?
+    [ "$rc" != 0 ] && grep -q 'usage: maintainer lease' <<<"$out" && [ ! -e "$win" ] \
+        && ok "lease $badargs is a usage error" || bad "lease $badargs was accepted (rc=$rc): $out"
+done
+out="$(lease_as me take window)"; rc=$?
+[ "$rc" != 0 ] && grep -q 'not a pull request number' <<<"$out" && [ ! -e "$lsd/leases/pr-window.json" ] \
+    && ok "the word window is still not a pull request number" || bad "take window created a PR lease (rc=$rc): $out"
+for badttl in 0 -5 abc ''; do
+    out="$(lease_as me take --window --ttl "$badttl")"; rc=$?
+    [ "$rc" != 0 ] && [ ! -e "$win" ] && grep -q 'not a duration' <<<"$out" \
+        && ok "take --window refuses --ttl '$badttl'" || bad "take --window accepted --ttl '$badttl' (rc=$rc): $out"
+done
+# Two takes at once: exactly one wins.
+wins=0; rounds=0; allone=1
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    rm -f "$win"
+    lease_as me take --window >/dev/null & p1=$!
+    lease_as run take --window >/dev/null & p2=$!
+    wait "$p1"; r1=$?; wait "$p2"; r2=$?
+    rounds=$((rounds+1))
+    if { [ "$r1" = 0 ] && [ "$r2" != 0 ]; } || { [ "$r1" != 0 ] && [ "$r2" = 0 ]; }; then wins=$((wins+1)); else allone=0; fi
+done
+[ "$allone" = 1 ] && ok "two simultaneous window takes: exactly one wins, in all $rounds rounds" \
+    || bad "only $wins of $rounds window races had exactly one winner"
+rm -f "$win"
+
 echo "== the run lease: a pass says it is running, and the lock says whether that is true =="
 # run.sh already takes run.lock. Beside it, a file says WHICH run holds it, so an
 # interactive session can ask instead of running `ps`. The file is only a label:
@@ -228,6 +354,12 @@ out="$(lease_as me take 950 --for 'looking at it')"; rc=$?
     && ok "an interactive take during a live run warns with the run id and the abort hint, and still takes" \
     || bad "take during a live run (rc=$rc): $out"
 lease_as me release 950 >/dev/null
+# The warning says a run "may already be on this PR", which is not what a take of the merge window means.
+out="$(lease_as me take --window --for 'update #12')"; rc=$?
+[ "$rc" = 0 ] && [ -f "$rl/leases/window.json" ] && ! grep -q 'a run is live' <<<"$out" && ! grep -q 'maintainer abort' <<<"$out" \
+    && ok "an interactive take of the merge window during a live run takes it without the pull request warning" \
+    || bad "take --window during a live run (rc=$rc): $out"
+lease_as me release --window >/dev/null
 out="$(lease_as run take 951)"; rc=$?
 grep -q 'maintainer abort' <<<"$out" && bad "a run was told to abort itself" || ok "a take from inside a run does not print the abort hint"
 lease_as run release 951 >/dev/null
@@ -248,6 +380,24 @@ grep -q 'interactive' <<<"$l901" && grep -q 'fixing the retry' <<<"$l901" && gre
 grep -qi 'expired' <<<"$l902" && grep -qi 'ignored' <<<"$l902" && ! grep -qi 'expires in' <<<"$l902" \
     && ok "and marks an expired one as expired and ignored" || bad "the expired PR lease line: '$l902'"
 rm -f "$rl/leases/pr-901.json" "$rl/leases/pr-902.json" "$rl/leases/run.json"
+# The merge window in status: holder, note, renewed-ago and expires-in; expired and unreadable ones marked.
+printf '{"holder":"run:sk/review","kind":"run","note":"merge #12","acquired":%s,"renewed":%s,"ttl_seconds":1800}\n' \
+    "$(( $(date +%s) - 900 ))" "$(( $(date +%s) - 300 ))" > "$rl/leases/window.json"
+out="$(rlstatus)"; lw="$(grep -E '^ +window ' <<<"$out")"
+grep -q 'run:sk/review' <<<"$lw" && grep -q 'merge #12' <<<"$lw" && grep -Eq 'renewed [0-9]+m ago' <<<"$lw" && grep -Eq 'expires in [0-9]+m' <<<"$lw" \
+    && ok "status lists a live merge window with holder, note, renewed-ago and expires-in" || bad "the live window line: '$lw'"
+! grep -qi 'no pull request is leased' <<<"$out" && ok "and a held window is not described as nothing leased" || bad "status said nothing is leased beside a live window"
+printf '{"holder":"run:sk/review","kind":"run","note":"old","acquired":1,"renewed":%s,"ttl_seconds":1800}\n' \
+    "$(( $(date +%s) - 10800 ))" > "$rl/leases/window.json"
+out="$(rlstatus)"; lw="$(grep -E '^ +window ' <<<"$out")"
+grep -qi 'expired' <<<"$lw" && grep -qi 'ignored' <<<"$lw" && ! grep -qi 'expires in' <<<"$lw" \
+    && ok "status marks an expired merge window as expired and ignored" || bad "the expired window line: '$lw'"
+printf '{junk' > "$rl/leases/window.json"
+out="$(rlstatus)"; lw="$(grep -E '^ +window ' <<<"$out")"
+grep -q 'UNREADABLE' <<<"$lw" && ok "status marks an unreadable merge window, and does not crash on it" || bad "the unreadable window line: '$lw'"
+rm -f "$rl/leases/window.json"
+out="$(rlstatus)"
+! grep -qE '^ +window ' <<<"$out" && ok "with no window file there is no window line" || bad "status listed a window nobody holds: $out"
 
 # run.sh itself: the lease exists while the pass runs and the lock is held, and is gone after.
 lk="$stub_dir/runlease"; rm -rf "$lk"; mkdir -p "$lk/.local/bin" "$lk/bin" "$lk/state/state" "$lk/state/runs"
@@ -420,6 +570,268 @@ out="$(env -u MAINTAINER_PROFILE -u MAINTAINER_STATE -u MAINTAINER_STATE_DIR HOM
 out="$(env -u MAINTAINER_PROFILE HOME="$two" MAINTAINER_STATE="$lsd" python3 "$root/bin/maintainer" status 2>&1)"; rc=$?
 [ "$rc" != 0 ] && grep -q 'profiles are deployed' <<<"$out" \
     && ok "naming a state directory excuses only the lease verbs, not status" || bad "status guessed a profile (rc=$rc): $out"
+echo "== update and merge take the merge window, and yield to the actor that holds it =="
+# One merge to main makes every other approved pull request BEHIND (issue 315), so an
+# interactive session and a timer run that update and merge in the same minutes undo each
+# other's work and each spend a CI round. `update` takes the repository-wide window once its
+# other conditions hold, `merge` takes it and gives it back, and a second actor is told to wait
+# (exit 3), naming the holder, what it is doing and when the window expires. A window that
+# cannot be read refuses. The window is advisory coordination between two actors that share
+# one host; the cases below drive the real gate against a data-driven gh and a real helper.
+wn="$stub_dir/window"; rm -rf "$wn"; mkdir -p "$wn/bin" "$wn/d" "$wn/state"
+wn_repo="$wn/repo"; git init -q -b main "$wn_repo"
+mkdir -p "$wn_repo/crates/x/src"; echo 'fn main() {}' > "$wn_repo/crates/x/src/lib.rs"
+git -C "$wn_repo" add -A >/dev/null
+git -C "$wn_repo" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm base
+wn_head="$(git -C "$wn_repo" rev-parse HEAD)"
+git -C "$wn_repo" remote add origin "$wn_repo"
+wn_new="a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"      # what the head becomes after an update
+cat > "$wn/bin/gh" <<'GHEOF'
+#!/usr/bin/env bash
+# A data-driven gh. Every answer is a file under $WN_DIR; a call it has no file for exits 99,
+# loudly. `pr merge` records whether the merge window existed at the moment of the merge.
+D="${WN_DIR:?}"
+printf '%s\n' "$*" >> "$D/calls"
+field=""; prev=""
+for a in "$@"; do [ "$prev" = "--json" ] && field="${a%%,*}"; prev="$a"; done
+case "$*" in
+  *"auth switch"*) exit 0 ;;
+  *"api user"*) echo testuser; exit 0 ;;
+  *update-branch*)
+      if [ -f "$D/put-rc" ]; then cat "$D/put-out"; exit "$(cat "$D/put-rc")"; fi
+      : > "$D/put-done"; echo '{"message":"Updating pull request branch."}'; exit 0 ;;
+  *"/reviews"*) cat "$D/reviews"; exit 0 ;;
+  *"pr checks"*) cat "$D/checks"; exit 0 ;;
+  *"pr merge"*)
+      cp "${WN_STATE:?}/leases/window.json" "$D/window-at-merge.json" 2>/dev/null
+      if [ -f "$D/merge-rc" ]; then echo "gh: merge conflict"; exit "$(cat "$D/merge-rc")"; fi
+      echo "stub gh: pr merge ran"; exit 0 ;;
+  *"pr view"*)
+      case "$*" in
+        *--jq*) cat "$D/f.$field" ;;
+        *) if [ -f "$D/put-done" ]; then cat "$D/after.json"; else cat "$D/pr.json"; fi ;;
+      esac
+      exit 0 ;;
+  *) echo "stub gh: unplanned call: $*" >&2; exit 99 ;;
+esac
+GHEOF
+chmod +x "$wn/bin/gh"; bash -n "$wn/bin/gh" || bad "the window gh stub does not parse"
+wn_pr_json() {  # $1 state, $2 decision, $3 author, $4 head
+    printf '{"headRefOid":"%s","mergeStateStatus":"%s","reviewDecision":"%s","author":{"login":"%s","is_bot":false},"isCrossRepository":false,"maintainerCanModify":false,"state":"OPEN"}\n' \
+        "$4" "$1" "$2" "$3"
+}
+wn_receipt() {  # $1 = pr, $2 = head, $3 = kind: a signed receipt, sealed by the gate's own function
+    mkdir -p "$wn/state/receipts"
+    python3 - "$wn/state/receipts/$1.json" "$1" "$2" "$3" <<'PYEOF2'
+import json, sys
+out, pr, head, kind = sys.argv[1:5]
+json.dump({"pr": int(pr), "head": head, "kind": kind, "suite": "shell", "proof": "window fixture",
+           "recorded_at": "2026-01-01T00:00:00+00:00", "recorded_by": "fixture"}, open(out, "w"), indent=2)
+PYEOF2
+    bash -c '. "$1"; receipt_seal "$2"' _ "$mgl" "$wn/state/receipts/$1.json" >/dev/null 2>&1 \
+        || bad "could not seal the receipt fixture for #$1"
+}
+wn_pr() {  # $1 = pr: a pull request that updates and merges, at the head its receipt was earned at
+    git -C "$wn_repo" update-ref "refs/pull/$1/head" "$wn_head"
+    wn_receipt "$1" "$wn_head" "${2:-observed}"
+}
+wn_reset() {  # no window, no receipts, and a pull request that is BEHIND, approved, green and mergeable
+    rm -rf "$wn/d" "$wn/state"; mkdir -p "$wn/d" "$wn/state"
+    wn_pr_json BEHIND APPROVED contrib "$wn_head" > "$wn/d/pr.json"
+    wn_pr_json BLOCKED APPROVED contrib "$wn_new" > "$wn/d/after.json"
+    printf '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"%s"}\n' "$wn_head" > "$wn/d/reviews"
+    printf '%s\n' "$wn_head" > "$wn/d/f.headRefOid"; echo CLEAN > "$wn/d/f.mergeStateStatus"
+    echo APPROVED > "$wn/d/f.reviewDecision"; : > "$wn/d/f.closingIssuesReferences"
+    echo '[{"name":"rust","bucket":"pass"}]' > "$wn/d/checks"
+    : > "$wn/d/calls"
+    local n; for n in 7 8 9; do wn_pr "$n"; done
+}
+wn_env() {  # $1 = who (me | run); the environment of an actor, then the command
+    local who="$1"; shift; local inrun=""; [ "$who" = run ] && inrun="magent/review"
+    env PATH="$wn/bin:$PATH" WN_DIR="$wn/d" WN_STATE="$wn/state" MAINTAINER_IN_RUN="$inrun" MAINTAINER_STATE="$wn/state" \
+        MAINTAINER_ACCOUNT=testuser MAINTAINER_SLUG=o/r MAINTAINER_REPO="$wn_repo" MAINTAINER_PROFILE=lease \
+        PROD_GLOBS="crates/*/src/*" MAINTAINER_UPDATE_READBACK_WAIT=0 MAINTAINER_UPDATE_READBACK_READS=3 \
+        timeout 60 "$@" 2>&1
+}
+wn_gate()  { local who="$1"; shift; wn_env "$who" bash "$mgl" "$@"; }
+wn_lease() { local who="$1"; shift; wn_env "$who" python3 "$root/bin/maintainer" lease "$@"; }
+wn_calls() { grep -c -- "$1" "$wn/d/calls" || true; }
+wn_win="$wn/state/leases/window.json"
+wn_expect() {  # $1 label, $2 want rc, $3 grep pattern in the output, $4 update-branch calls, $5 gh pr merge calls
+    [ "$rc" = "$2" ] || { bad "$1: exit $rc, wanted $2: $(tr '\n' ' ' <<<"$out" | cut -c1-240)"; return; }
+    if [ -n "$3" ] && ! grep -qE -- "$3" <<<"$out"; then bad "$1: output lacks '$3': $(tr '\n' ' ' <<<"$out" | cut -c1-240)"; return; fi
+    [ "$(wn_calls update-branch)" = "$4" ] || { bad "$1: $(wn_calls update-branch) update-branch call(s), wanted $4"; return; }
+    [ "$(wn_calls 'pr merge')" = "$5" ] || { bad "$1: $(wn_calls 'pr merge') merge call(s), wanted $5"; return; }
+    ok "$1"
+}
+
+# --- update: another actor holds the window ---------------------------------------------
+wn_reset
+out="$(wn_lease me take --window --for 'merge #3')"; rc=$?
+[ "$rc" = 0 ] && [ -f "$wn_win" ] && ok "positive control: the interactive actor holds the window" || bad "the control take failed (rc=$rc): $out"
+out="$(wn_gate run update 7)"; rc=$?
+wn_expect "update by another actor while the window is held: exit 3, no PUT" 3 'will not update #7: another actor holds the merge window' 0 0
+grep -q 'interactive' <<<"$out" && grep -q 'merge #3' <<<"$out" && grep -Eq 'expires in (2[89]|30)m' <<<"$out" \
+    && grep -q 'maintainer lease release --window' <<<"$out" \
+    && ok "and it names the holder, what it is doing, the expiry and how to release it" \
+    || bad "the window refusal does not name holder, note and expiry: $(tr '\n' ' ' <<<"$out" | cut -c1-240)"
+[ "$(jget "$wn_win" holder)" = interactive ] && [ "$(jget "$wn_win" note)" = 'merge #3' ] \
+    && ok "a refused update leaves the holder's window as it was" || bad "a refused update changed the window: $(cat "$wn_win")"
+out="$(wn_gate me update 7)"; rc=$?
+wn_expect "the holder itself is not in the way of its own update" 0 'new head' 1 0
+# --- update: free window, taken after the conditions hold and kept for the merge ------------
+wn_reset
+out="$(wn_gate me update 7)"; rc=$?
+wn_expect "update with a free window succeeds" 0 'new head' 1 0
+[ "$(jget "$wn_win" holder)" = interactive ] && [ "$(jget "$wn_win" note)" = 'update #7' ] \
+    && [ "$(jget "$wn_win" ttl_seconds)" = "$(dget MERGE_WINDOW_TTL_SECONDS)" ] \
+    && ok "a successful update keeps the window, noted 'update #7', for MERGE_WINDOW_TTL_SECONDS" \
+    || bad "the window after a successful update: $(cat "$wn_win" 2>&1)"
+grep -qi 'merge window' <<<"$out" && ok "and it says the window stays with the actor" || bad "update says nothing of the window it keeps: $(tr '\n' ' ' <<<"$out" | cut -c1-240)"
+# The stub's "after the PUT" answer is global; #8 is a different pull request and is still BEHIND.
+: > "$wn/d/calls"; rm -f "$wn/d/put-done"
+out="$(wn_gate run update 8)"; rc=$?
+wn_expect "a second actor's update is refused while the first update's window is live" 3 'update #7' 0 0
+# --- update: a failed update does not hold the window ---------------------------------------
+wn_reset; echo 1 > "$wn/d/put-rc"; echo 'gh: Server Error (HTTP 500)' > "$wn/d/put-out"
+out="$(wn_gate me update 7)"; rc=$?
+wn_expect "a PUT that GitHub refuses exits 1" 1 'GitHub refused the update' 1 0
+[ ! -e "$wn_win" ] && ok "and the window this call took is released, so a failed update holds nobody up" || bad "a failed PUT left the window: $(cat "$wn_win")"
+wn_reset; echo 1 > "$wn/d/put-rc"; printf '%s\n' 'gh: Resource not accessible by integration (HTTP 403)' > "$wn/d/put-out"
+out="$(wn_gate me update 7)"; rc=$?
+wn_expect "a 403 on the PUT exits 3 for the author" 3 'the author must press Update branch' 1 0
+[ ! -e "$wn_win" ] && ok "and that refusal releases the window too" || bad "a 403 left the window: $(cat "$wn_win")"
+wn_reset; echo 1 > "$wn/d/put-rc"; printf '%s\n' "gh: Validation Failed: expected head sha didn't match (HTTP 422)" > "$wn/d/put-out"
+out="$(wn_gate me update 7)"; rc=$?
+wn_expect "a head that moved under the PUT exits 1" 1 'moved after I read it' 1 0
+[ ! -e "$wn_win" ] && ok "and the window is released" || bad "a moved head left the window: $(cat "$wn_win")"
+wn_reset; wn_pr_json BEHIND APPROVED contrib "$wn_head" > "$wn/d/after.json"
+out="$(wn_gate me update 7)"; rc=$?
+wn_expect "a read-back that never shows the head move is not confirmed" 1 'not confirmed' 1 0
+[ ! -e "$wn_win" ] && ok "and the window is released: an update nobody can confirm holds nobody up" || bad "an unconfirmed update left the window: $(cat "$wn_win")"
+# What an earlier successful update took is not this call's to give back.
+wn_reset; wn_lease me take --window --for 'update #8' >/dev/null
+echo 1 > "$wn/d/put-rc"; echo 'gh: Server Error (HTTP 500)' > "$wn/d/put-out"
+out="$(wn_gate me update 7)"; rc=$?
+[ "$rc" = 1 ] && [ -f "$wn_win" ] && [ "$(jget "$wn_win" holder)" = interactive ] \
+    && ok "a failed update does not release a window the actor already held from an earlier update" \
+    || bad "a failed update gave back a window it had not taken (rc=$rc): $(cat "$wn_win" 2>&1)"
+# --- update: expired, unreadable, rehearsal, and every other refusal comes first ---------------
+wn_reset; mkdir -p "$wn/state/leases"
+printf '{"holder":"run:magent/review","kind":"run","note":"merge #3","acquired":1,"renewed":%s,"ttl_seconds":1800}\n' \
+    "$(( $(date +%s) - 4000 ))" > "$wn_win"
+out="$(wn_gate me update 7)"; rc=$?
+wn_expect "an expired window is nobody's: update goes ahead" 0 'new head' 1 0
+[ "$(jget "$wn_win" holder)" = interactive ] && ok "and takes it over" || bad "the expired window was not taken over: $(cat "$wn_win")"
+wn_reset; mkdir -p "$wn/state/leases"; printf '{junk' > "$wn_win"
+out="$(wn_gate me update 7)"; rc=$?
+wn_expect "an unreadable window refuses, with no PUT" 1 'could not read the merge window, so I will not update #7' 0 0
+[ "$(cat "$wn_win")" = '{junk' ] && ok "and leaves the file for a person" || bad "update overwrote an unreadable window"
+wn_reset
+out="$(MAINTAINER_POST=off wn_gate me update 7)"; rc=$?
+wn_expect "POST=off with a free window: exit 0, nothing changed" 0 'POST=off' 0 0
+grep -q 'merge window' <<<"$out" && grep -q 'update #7' <<<"$out" && ok "the rehearsal prints the window it would take" || bad "the rehearsal does not name the window: $(tr '\n' ' ' <<<"$out" | cut -c1-240)"
+[ ! -e "$wn_win" ] && ok "and takes nothing" || bad "a rehearsal took the window: $(cat "$wn_win")"
+wn_reset; wn_lease me take --window --for 'merge #3' >/dev/null
+out="$(MAINTAINER_POST=off wn_gate run update 7)"; rc=$?
+wn_expect "a rehearsal refuses what a live update would refuse: exit 3" 3 'another actor holds the merge window' 0 0
+wn_reset; wn_lease me take --window --for 'merge #3' >/dev/null
+printf '' > "$wn/d/reviews"
+out="$(wn_gate run update 7)"; rc=$?
+wn_expect "the window is asked after the other conditions: an unapproved pull request is refused for that" 1 'has no standing approval' 0 0
+wn_reset
+printf '' > "$wn/d/reviews"
+out="$(wn_gate me update 7)"; rc=$?
+[ "$rc" = 1 ] && [ ! -e "$wn_win" ] && ok "a pull request refused for another reason takes no window" || bad "a refused update took the window (rc=$rc): $(cat "$wn_win" 2>&1)"
+wn_reset; wn_pr_json BEHIND APPROVED contrib "$wn_head" | sed 's/"isCrossRepository":false/"isCrossRepository":true/' > "$wn/d/pr.json"
+wn_lease me take --window --for 'merge #3' >/dev/null
+out="$(wn_gate run update 7)"; rc=$?
+wn_expect "a fork that forbids maintainer edits is the author's, whoever holds the window" 3 'the author must press Update branch; they have not allowed maintainer edits' 0 0
+wn_reset; wn_pr_json CLEAN APPROVED contrib "$wn_head" > "$wn/d/pr.json"
+out="$(wn_gate me update 7)"; rc=$?
+[ "$rc" = 0 ] && grep -q 'nothing to update' <<<"$out" && [ ! -e "$wn_win" ] \
+    && ok "an update with nothing to do takes no window" || bad "a no-op update took the window (rc=$rc): $(cat "$wn_win" 2>&1)"
+# --- merge: another actor holds the window ----------------------------------------------------
+wn_reset; wn_lease me take --window --for 'update #3' >/dev/null
+out="$(wn_gate run merge 8)"; rc=$?
+wn_expect "merge by another actor while the window is held: exit 3, no gh pr merge" 3 'will not merge #8: another actor holds the merge window' 0 0
+grep -q 'interactive' <<<"$out" && grep -q 'update #3' <<<"$out" && grep -Eq 'expires in (2[89]|30)m' <<<"$out" \
+    && ok "and it names the holder, what it is doing and the expiry" \
+    || bad "the merge refusal does not name holder, note and expiry: $(tr '\n' ' ' <<<"$out" | cut -c1-240)"
+[ -f "$wn/state/receipts/8.json" ] && [ "$(jget "$wn_win" holder)" = interactive ] \
+    && ok "a refused merge keeps the receipt and leaves the window as it was" || bad "a refused merge changed the state"
+wn_reset; wn_lease me take --window --for 'update #3' >/dev/null
+wn_receipt 8 "$wn_head" dependency
+out="$(wn_gate run merge 8)"; rc=$?
+wn_expect "a Dependabot bump merges through the same verb, so it waits for the same window" 3 'another actor holds the merge window' 0 0
+# --- merge: free window, taken before the merge and released after it -----------------------------
+wn_reset
+out="$(wn_gate me merge 8)"; rc=$?
+wn_expect "merge with a free window goes ahead" 0 'merged #8' 0 1
+[ "$(jget "$wn/d/window-at-merge.json" holder)" = interactive ] && [ "$(jget "$wn/d/window-at-merge.json" note)" = 'merge #8' ] \
+    && ok "the window was held, noted 'merge #8', at the moment gh pr merge ran" \
+    || bad "no window existed when the merge ran: $(cat "$wn/d/window-at-merge.json" 2>&1)"
+[ ! -e "$wn_win" ] && ok "and the merge releases it after the merge" || bad "the merge left the window: $(cat "$wn_win")"
+# The sequence the issue asks for: A updates, B is held off, A merges, B proceeds.
+wn_reset
+out="$(wn_gate me update 7)"; rc=$?
+: > "$wn/d/calls"
+out="$(wn_gate run merge 8)"; rc=$?
+wn_expect "B's merge waits for A's update" 3 'update #7' 0 0
+out="$(wn_gate me merge 9)"; rc=$?
+wn_expect "A's own merge passes, with the window A took in its update" 0 'merged #9' 0 1
+[ "$(jget "$wn/d/window-at-merge.json" note)" = 'merge #9' ] && [ ! -e "$wn_win" ] \
+    && ok "and it releases the window after the merge" || bad "A's merge left the window: $(cat "$wn_win" 2>&1)"
+out="$(wn_gate run merge 8)"; rc=$?
+wn_expect "B proceeds once A has merged" 0 'merged #8' 0 2
+[ ! -e "$wn_win" ] && ok "and B releases it too" || bad "B left the window: $(cat "$wn_win")"
+# A merge that fails does not hold the window.
+wn_reset; echo 1 > "$wn/d/merge-rc"
+out="$(wn_gate me merge 8)"; rc=$?
+wn_expect "a gh pr merge that fails exits 1" 1 'merge failed' 0 1
+[ ! -e "$wn_win" ] && ok "and the window this call took is released" || bad "a failed merge left the window: $(cat "$wn_win")"
+wn_reset; echo 1 > "$wn/d/merge-rc"; wn_lease me take --window --for 'update #7' >/dev/null
+out="$(wn_gate me merge 8)"; rc=$?
+[ "$rc" = 1 ] && [ -f "$wn_win" ] && ok "a failed merge keeps a window the actor already held from its update" || bad "a failed merge gave back a window it had not taken (rc=$rc)"
+# --- merge: expired, unreadable, rehearsal, and every other refusal comes first -------------------
+wn_reset; mkdir -p "$wn/state/leases"
+printf '{"holder":"run:magent/review","kind":"run","note":"update #3","acquired":1,"renewed":%s,"ttl_seconds":1800}\n' \
+    "$(( $(date +%s) - 4000 ))" > "$wn_win"
+out="$(wn_gate me merge 8)"; rc=$?
+wn_expect "an expired window is nobody's: merge goes ahead" 0 'merged #8' 0 1
+[ ! -e "$wn_win" ] && ok "and nothing is left behind" || bad "the expired window was left: $(cat "$wn_win")"
+wn_reset; mkdir -p "$wn/state/leases"; printf '{junk' > "$wn_win"
+out="$(wn_gate me merge 8)"; rc=$?
+wn_expect "an unreadable window refuses the merge, with no gh pr merge" 1 'could not read the merge window, so I will not merge #8' 0 0
+[ "$(cat "$wn_win")" = '{junk' ] && [ -f "$wn/state/receipts/8.json" ] && ok "and leaves the file and the receipt" || bad "the unreadable-window merge changed the state"
+wn_reset
+out="$(MAINTAINER_POST=off wn_gate me merge 8)"; rc=$?
+wn_expect "POST=off with a free window: exit 0, no gh pr merge" 0 'POST=off' 0 0
+grep -q 'merge window' <<<"$out" && grep -q 'merge #8' <<<"$out" && ok "the rehearsal prints the window it would take" || bad "the merge rehearsal does not name the window: $(tr '\n' ' ' <<<"$out" | cut -c1-240)"
+[ ! -e "$wn_win" ] && [ -f "$wn/state/receipts/8.json" ] && ok "and takes nothing" || bad "a merge rehearsal took the window or used the receipt"
+wn_reset; wn_lease me take --window --for 'update #3' >/dev/null
+out="$(MAINTAINER_POST=off wn_gate run merge 8)"; rc=$?
+wn_expect "a rehearsal refuses what a live merge would refuse: exit 3" 3 'another actor holds the merge window' 0 0
+wn_reset; wn_lease me take --window --for 'update #3' >/dev/null; echo REVIEW_REQUIRED > "$wn/d/f.reviewDecision"
+out="$(wn_gate run merge 8)"; rc=$?
+wn_expect "the window is asked after the other conditions: an unapproved pull request is refused for that" 1 'not APPROVED' 0 0
+wn_reset; echo REVIEW_REQUIRED > "$wn/d/f.reviewDecision"
+out="$(wn_gate me merge 8)"; rc=$?
+[ "$rc" = 1 ] && [ ! -e "$wn_win" ] && ok "a merge refused for another reason takes no window" || bad "a refused merge took the window (rc=$rc): $(cat "$wn_win" 2>&1)"
+wn_reset; echo '[{"name":"rust","bucket":"pending"}]' > "$wn/d/checks"
+out="$(wn_gate me merge 8)"; rc=$?
+[ "$rc" = 1 ] && [ ! -e "$wn_win" ] && ok "and so does a merge with checks still pending" || bad "a pending-checks merge took the window (rc=$rc): $(cat "$wn_win" 2>&1)"
+# --- verify and show never touch the window ---------------------------------------------------------
+wn_reset; wn_lease me take --window --for 'update #3' >/dev/null; wn_sum="$(sha256sum < "$wn_win")"
+out="$(wn_gate run show 8)"; rc=$?
+[ "$rc" = 0 ] && [ "$(sha256sum < "$wn_win")" = "$wn_sum" ] && ! grep -qi 'merge window' <<<"$out" \
+    && ok "show reads a receipt while another actor holds the window, and never asks about it" || bad "show touched the window (rc=$rc): $out"
+out="$(wn_gate run verify 8 "$wn_head" t 's/a/b/')"; rc=$?
+[ "$rc" != 3 ] && [ "$(sha256sum < "$wn_win")" = "$wn_sum" ] && ! grep -qi 'merge window' <<<"$out" \
+    && ok "verify does not ask for the window either: it is not the step that moves the base branch" \
+    || bad "verify asked about the window (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-240)"
+rm -rf "$wn"
+
 echo "== maintainer reviewed: what this account already said at the current head =="
 # On 2026-10-25 a run found "#658 already reviewed at this head by vladimirrott" and could not tell
 # whose review it was. `reviewed` answers from GitHub alone: the reviews and inline comments by the

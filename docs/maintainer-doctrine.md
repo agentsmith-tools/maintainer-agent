@@ -157,6 +157,12 @@ leased PR, saying so in its report. `maintainer-merge` refuses `verify` and
 while a run is live gets a warning with the run id and the `maintainer abort`
 hint, and takes it anyway: a person is not made to wait for a timer.
 
+One lease belongs to no pull request. The merge window, `maintainer lease take --window`, is
+held by whoever is updating a branch or merging, because one merge makes every other approved
+pull request `BEHIND` and two actors doing it in the same minutes undo each other. `maintainer-merge
+update` and `merge` take it after their other conditions hold and exit 3 naming the holder when
+another actor has it; [Verifying](verifying.md#the-merge-window) has the rules.
+
 Three properties keep this honest. A lease expires, so a session that died
 cannot block a PR for longer than its TTL. Liveness of the run itself is asked
 of `run.lock`, never of a pid or a process name, so a file left by a killed run

@@ -136,7 +136,22 @@ if [ -z "$key" ] || { [ ! -e "$d/$key.out" ] && [ ! -e "$d/$key.rc" ]; }; then
     echo "stub gh: unplanned call: $*" >&2
     exit 99
 fi
-[ -e "$d/$key.out" ] && cat "$d/$key.out"
+# The merge window as it stood when gh was asked to change something: a case that must show the
+# window is taken BEFORE the PUT or the merge, and not after it, reads these two copies.
+case "$key" in
+    pr-merge)
+        cp "${CZ_CASE_DIR}/state/leases/window.json" "$d/window-at-merge.json" 2>/dev/null
+        # A case that wants another actor to hold the window by the time the merge is over writes it here.
+        [ -e "$d/steal-window" ] && cp "$d/steal-window" "${CZ_CASE_DIR}/state/leases/window.json"
+        ;;
+    api-put)  cp "${CZ_CASE_DIR}/state/leases/window.json" "$d/window-at-put.json" 2>/dev/null ;;
+esac
+# A call that is answered differently each time it is made (the read-back of an update) has one
+# file per call, KEY.out.1, KEY.out.2, ...; the last one answers every call after it.
+n=$(( $(cat "$d/$key.count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/$key.count"
+f="$d/$key.out"
+while [ "$n" -gt 0 ]; do [ -e "$d/$key.out.$n" ] && { f="$d/$key.out.$n"; break; }; n=$((n - 1)); done
+[ -e "$f" ] && cat "$f"
 [ -e "$d/$key.err" ] && cat "$d/$key.err" >&2
 rc=0; [ -e "$d/$key.rc" ] && rc="$(cat "$d/$key.rc")"
 exit "$rc"
@@ -201,6 +216,12 @@ cz_mm() {
 cz_gh() {
     if [ -n "$2" ]; then printf '%s\n' "$2" > "$CZ_CASE/gh/$1.out"; else : > "$CZ_CASE/gh/$1.out"; fi
     printf '%s' "${3:-0}" > "$CZ_CASE/gh/$1.rc"
+}
+
+# cz_gh_seq KEY N TEXT: what the stub prints for the Nth call of KEY (1 is the first). Calls past
+# the last N repeat the last answer, and a call with no file of its own gets cz_gh's.
+cz_gh_seq() {
+    if [ -n "$3" ]; then printf '%s\n' "$3" > "$CZ_CASE/gh/$1.out.$2"; else : > "$CZ_CASE/gh/$1.out.$2"; fi
 }
 
 # cz_gh_baseline HEAD: a pull request that merges: approved, clean, one passing
@@ -280,6 +301,26 @@ cz_lease() {
     mkdir -p "$CZ_STATE/leases"
     printf '{"acquired": 4102444800, "holder": "%s", "kind": "run", "note": "", "pr": %s, "renewed": 4102444800, "ttl_seconds": 3600}\n' \
         "$2" "$1" > "$CZ_STATE/leases/pr-$1.json"
+}
+
+# cz_window HOLDER NOTE [RENEWED]: a live merge window held by HOLDER, which is "interactive" or
+# "run:<task>". It expires in 2100 unless RENEWED, an epoch second, says when it was last renewed.
+cz_window() {
+    local kind=run; [ "$1" = interactive ] && kind=interactive
+    local renewed="${3:-4102444800}"
+    mkdir -p "$CZ_STATE/leases"
+    printf '{"acquired": %s, "holder": "%s", "kind": "%s", "note": "%s", "renewed": %s, "ttl_seconds": 1800}\n' \
+        "$renewed" "$1" "$kind" "$2" "$renewed" > "$CZ_STATE/leases/window.json"
+}
+
+# cz_window_field FILE FIELD: one field of a window file, empty when the file or the field is absent.
+cz_window_field() {
+    python3 -I -c 'import json,sys
+try:
+    v = json.load(open(sys.argv[1])).get(sys.argv[2])
+except (OSError, ValueError):
+    v = None
+print("" if v is None else v)' "$1" "$2"
 }
 
 # --- receipts -----------------------------------------------------------------

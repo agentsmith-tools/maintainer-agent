@@ -2656,7 +2656,16 @@ def cmd_file_issue(args: list[str]) -> None:
 # filesystem: a timer run and an interactive session share one host and one
 # GitHub account, so a file is enough. There is no daemon, no heartbeat and no
 # label. The incidents are docs/lessons.md 8, 80 and 2026-10-25.
+#
+# One reserved key, WINDOW, is the repository-wide merge window: whoever holds it is
+# the only actor `maintainer-merge` lets update a branch or merge. One merge makes
+# every other approved pull request BEHIND, so two actors that each updated and
+# merged a different pull request in the same minutes undid each other's work
+# (issue 315). It lives in leases/window.json, with the file format, the mutex, the
+# expiry and the holder of a pull request lease. It is not a number, so
+# _lease_pr still refuses it as a pull request.
 LEASES = ROOT / "leases"
+WINDOW = "window"
 _DURATION = re.compile(r"^([1-9][0-9]*)([smhd]?)$")
 _UNIT = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 
@@ -2700,7 +2709,12 @@ class _LeaseMutex:
 
 
 def _lease_path(pr: str) -> Path:
-    return LEASES / f"pr-{pr}.json"
+    return LEASES / ("window.json" if pr == WINDOW else f"pr-{pr}.json")
+
+
+def _lease_name(pr: str) -> str:
+    """What a message calls a lease: #12 for a pull request, the merge window for the window."""
+    return "the merge window" if pr == WINDOW else f"#{pr}"
 
 
 class _LeaseUnreadable(Exception):
@@ -2724,8 +2738,8 @@ def _lease_read(pr: str) -> dict | None:
             d[k]
         d["renewed"], d["ttl_seconds"] = int(d["renewed"]), int(d["ttl_seconds"])
     except (ValueError, KeyError, TypeError):
-        raise _LeaseUnreadable(f"maintainer lease: {f} cannot be read as a lease, so #{pr} is "
-                               f"neither free nor held.\n"
+        raise _LeaseUnreadable(f"maintainer lease: {f} cannot be read as a lease, so "
+                               f"{_lease_name(pr)} is neither free nor held.\n"
                                f"                  Look at it, then remove it if it is junk.")
     return d
 
@@ -2761,7 +2775,7 @@ def _lease_describe(pr: str, d: dict, now: float) -> str:
     note = f', "{d["note"]}"' if d.get("note") else ""
     left = _lease_expires(d) - now
     when = f"expires in {_ago(left)}" if left > 0 else f"expired {_ago(-left)} ago"
-    return f"#{pr} held by {d['holder']} ({d['kind']}){note}; {when}"
+    return f"{_lease_name(pr)} held by {d['holder']} ({d['kind']}){note}; {when}"
 
 
 def cmd_lease(args: list[str]) -> None:
@@ -2778,6 +2792,11 @@ def _lease_main(args: list[str]) -> None:
     if not args or args[0] not in ("take", "release", "check"):
         raise _Usage
     verb, rest = args[0], args[1:]
+    if rest.count("--window") > 1:
+        raise _Usage
+    if "--window" in rest:
+        # A mode, not a pull request: it takes no number, and a number takes no --window.
+        raise SystemExit(_lease_window(verb, [a for a in rest if a != "--window"]))
     if verb == "check":
         if len(rest) != 1:
             raise _Usage
@@ -2805,18 +2824,37 @@ def _lease_main(args: list[str]) -> None:
     raise SystemExit(_lease_release(prs))
 
 
+def _lease_window(verb: str, rest: list[str]) -> int:
+    """`lease check|take|release --window [--ttl D] [--for TEXT]`: the one repository-wide lease."""
+    if verb == "check" or verb == "release":
+        if rest:
+            raise _Usage
+        return _lease_check(WINDOW) if verb == "check" else _lease_release([WINDOW])
+    ttl, note, i = None, "", 0
+    while i < len(rest):
+        if rest[i] not in ("--ttl", "--for") or i + 1 >= len(rest):
+            raise _Usage
+        if rest[i] == "--ttl":
+            ttl = _lease_seconds(rest[i + 1])
+        else:
+            note = rest[i + 1]
+        i += 2
+    return _lease_take([WINDOW], ttl if ttl is not None else _tunable_int("MERGE_WINDOW_TTL_SECONDS"), note)
+
+
 def _lease_check(pr: str) -> int:
     _, me = _lease_actor()
     now = datetime.now().timestamp()
+    name = _lease_name(pr)
     d = _lease_read(pr)
     if d is None:
-        print(f"#{pr} is free")
+        print(f"{name} is free")
         return 0
     if _lease_expired(d, now):
-        print(f"#{pr} is free ({_lease_describe(pr, d, now)}, so it is ignored)")
+        print(f"{name} is free ({_lease_describe(pr, d, now)}, so it is ignored)")
         return 0
     if d["holder"] == me:
-        print(f"#{pr} is leased to you: {_lease_describe(pr, d, now)}")
+        print(f"{name} is leased to you: {_lease_describe(pr, d, now)}")
         return 0
     print(_lease_describe(pr, d, now))
     return 1
@@ -2844,17 +2882,19 @@ def _lease_take(prs: list[str], ttl: int, note: str) -> int:
         for pr in prs:
             d = _lease_read(pr)
             mine = d is not None and d["holder"] == me
-            _lease_write(pr, {
-                "pr": int(pr), "holder": me, "kind": kind,
-                "note": note or (d.get("note", "") if mine else ""),
-                "acquired": d["acquired"] if mine else now,
-                "renewed": now, "ttl_seconds": ttl})
-            print(f"#{pr} {'renewed' if mine else 'leased'} to {me} for {_ago(ttl)}")
+            rec = {"holder": me, "kind": kind,
+                   "note": note or (d.get("note", "") if mine else ""),
+                   "acquired": d["acquired"] if mine else now,
+                   "renewed": now, "ttl_seconds": ttl}
+            if pr != WINDOW:
+                rec["pr"] = int(pr)
+            _lease_write(pr, rec)
+            print(f"{_lease_name(pr)} {'renewed' if mine else 'leased'} to {me} for {_ago(ttl)}")
         for pr, d in took:
-            print(f"took over #{pr} from {d['holder']}, whose lease had expired "
+            print(f"took over {_lease_name(pr)} from {d['holder']}, whose lease had expired "
                   f"{_ago(now - _lease_expires(d))} ago")
-    if kind == "interactive":
-        _warn_live_run()
+    if kind == "interactive" and WINDOW not in prs:
+        _warn_live_run()          # its words are about a pull request; the window has none
     return 0
 
 
@@ -2866,13 +2906,13 @@ def _lease_release(prs: list[str]) -> int:
         for pr in prs:
             d = _lease_read(pr)
             if d is None:
-                print(f"#{pr} had no lease")
+                print(f"{_lease_name(pr)} had no lease")
             elif d["holder"] != me and not _lease_expired(d, now):
                 print(f"refused: {_lease_describe(pr, d, now)}")
                 rc = 1
             else:
                 _lease_path(pr).unlink(missing_ok=True)
-                print(f"#{pr} released")
+                print(f"{_lease_name(pr)} released")
     return rc
 
 
@@ -2964,12 +3004,18 @@ def _lease_status_lines(now: float) -> list[str]:
         out.append(f"  run     stale: leases/run.json names {what}, but run.lock is free, so it is ignored")
     else:
         out.append("  run     idle: no run holds the lock")
-    for f in sorted(LEASES.glob("pr-*.json"), key=lambda p: int(p.stem[3:]) if p.stem[3:].isdigit() else 0):
-        pr = f.stem[3:]
+    # The merge window first: it is the one lease every merge and update asks.
+    for key, label in [(WINDOW, f"  {'window':<7} ")] + [
+            (f.stem[3:], f"  #{f.stem[3:]:<6} ") for f in sorted(
+                LEASES.glob("pr-*.json"), key=lambda p: int(p.stem[3:]) if p.stem[3:].isdigit() else 0)]:
         try:
-            lease = _lease_read(pr)
+            lease = _lease_read(key)
         except _LeaseUnreadable:
-            out.append(f"  #{pr:<6} UNREADABLE lease file; `check` refuses it and it blocks nobody")
+            if key == WINDOW:
+                out.append(f"{label}UNREADABLE lease file; maintainer-merge refuses to update or merge "
+                           f"until you look at it and remove it")
+            else:
+                out.append(f"{label}UNREADABLE lease file; `check` refuses it and it blocks nobody")
             continue
         if lease is None:
             continue
@@ -2977,9 +3023,9 @@ def _lease_status_lines(now: float) -> list[str]:
         head = f" @{str(lease['head_sha'])[:8]}" if lease.get("head_sha") else ""
         left = _lease_expires(lease) - now
         if left <= 0:
-            out.append(f"  #{pr:<6} {lease['holder']}{note}{head}  EXPIRED {_ago(-left)} ago, ignored")
+            out.append(f"{label}{lease['holder']}{note}{head}  EXPIRED {_ago(-left)} ago, ignored")
         else:
-            out.append(f"  #{pr:<6} {lease['holder']}{note}{head}  renewed {_ago(now - lease['renewed'])} ago, "
+            out.append(f"{label}{lease['holder']}{note}{head}  renewed {_ago(now - lease['renewed'])} ago, "
                        f"expires in {_ago(left)}")
     if len(out) == 2 and state == "idle":
         out.append("  no pull request is leased")
@@ -3880,7 +3926,8 @@ COMMANDS = {
                       cmd_file_issue),
     "gc": Cmd("gc [--dry-run]", "prune logs and drafts past RETENTION_DAYS",
               lambda a: cmd_gc("--dry-run" in a)),
-    "lease": Cmd("lease take <pr>... [--ttl D] [--for TEXT] | release <pr>... | check <pr>",
+    "lease": Cmd("lease take <pr>... [--ttl D] [--for TEXT] | release <pr>... | check <pr>"
+                 " | take|release|check --window",
                  "say who is working a pull request, until when; a run yields to a lease",
                  cmd_lease, 2),
     "reviewed": Cmd("reviewed <pr>", "what this account already said at the PR's current head, and its lease",

@@ -106,3 +106,38 @@ head it checked, then reads the pull request back until the head has moved and t
 state is neither `BEHIND` nor `UNKNOWN`. The update starts the required checks
 again; `merge` refuses until they pass. A fork whose author has not allowed
 maintainer edits exits 3, and the author presses the button.
+
+## The merge window
+
+One merge to the base branch makes every other approved pull request `BEHIND`. An
+interactive session and a timer run that each updated and merged a different pull
+request in the same minutes therefore undid each other's work (issue 315). The merge
+window is one lease for the whole repository, beside the per-pull-request leases:
+whoever holds it is the only actor `update` and `merge` let go on.
+
+```sh
+maintainer lease check   --window
+maintainer lease take    --window [--ttl DURATION] [--for NOTE]
+maintainer lease release --window
+```
+
+It is stored in `leases/window.json` with the file format, the mutex, the expiry and
+the holder of a pull request lease, and `--ttl` defaults to `MERGE_WINDOW_TTL_SECONDS`
+(1800). `update` and `merge` ask for it after every other condition holds and before
+they write anything. Held by another actor, they exit 3 and name the holder, the note
+(`update #12` or `merge #12`) and when it expires. A window nobody holds, an expired one
+or one the actor already holds is taken with the note `update #N` or `merge #N`. A window
+that cannot be read refuses with exit 1, because a window that could not be read is neither
+free nor held.
+
+A successful `update` keeps the window, so the `merge` that follows passes it; `merge`
+releases it once `gh pr merge` succeeds. A refusal, a failed `gh pr merge`, a refused PUT
+or a read-back that cannot confirm the update gives back a window that call took, and
+leaves one the actor held from an earlier call. At `POST=off` both verbs check the window and
+print what they would take. `verify` and `show` never touch it.
+
+Two limits. Two interactive sessions share the holder name `interactive` until the
+lease holder carries a per-session id (issue 194, gap 2), so the window separates a timer
+run from an interactive session and does not separate two terminals. And a merge made in the
+GitHub web UI, or with a bare `gh pr merge`, never reaches `maintainer-merge`, so it
+bypasses the window.
