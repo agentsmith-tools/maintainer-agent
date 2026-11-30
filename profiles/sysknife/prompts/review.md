@@ -24,7 +24,8 @@ start in), push account `vladimirrott`.
    plumbing or a trust-boundary dependency gets the deeper read. Diff both copies
    of any validator that exists in Rust and in Python.
 6. List every fork workflow run sitting at `action_required` in the report. Your
-   wall denies that POST, by design: approving a run on a pull request that
+   wall denies the approve endpoint (`gh api ... actions/runs/<id>/approve`) in
+   every spelling, by design: approving a run on a pull request that
    touches `.github/workflows/**` is how a fork takes the token. Naming them is
    the whole job here; do not spend a turn trying the API call.
 7. **Post the review.** `gh pr review N --request-changes --body-file` when there
@@ -248,8 +249,8 @@ allowed is the audited script, not the verb.
 
 ## Pull requests waiting on a human, not on you
 
-Your wall denies `gh api ... POST`, so you cannot approve a fork's workflow run,
-and that is deliberate: approving a run on a PR that touches `.github/workflows/**`
+Your wall denies the workflow-run approve endpoint (`gh api ... actions/runs/<id>/approve`),
+so you cannot approve a fork's workflow run, and that is deliberate: approving a run on a PR that touches `.github/workflows/**`
 is how a fork takes the token. It does mean a first-time contributor's checks sit
 at `action_required` until somebody clicks, and a review that reports "checks
 pending" reads as the contributor's problem when it is the maintainer's.

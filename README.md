@@ -154,9 +154,9 @@ there stops Dependabot rebasing it; `gh pr update-branch` is in the deny wall, a
 Stated precisely, because a vague claim here is worse than none.
 
 **1. The backend deny list, and precisely what it is worth.** Under the Claude
-backend, `--settings` carries **<!-- fig:denied_verbs -->40<!-- /fig --> denied verbs**: `git push`, `git tag`,
+backend, `--settings` carries **<!-- fig:denied_verbs -->41<!-- /fig --> denied verbs**: `git push`, `git tag`,
 `gh pr merge`, `gh release`, `cargo publish`, `npm publish`, `gh workflow run`,
-`gh repo delete`, `gh issue create` (issue creation goes through the deduplicating `maintainer file-issue`), `gh pr update-branch` (a Dependabot branch is rebased by asking Dependabot), `curl`, `wget`, and reads of `~/.ssh`, `~/.config/gh`,
+`gh repo delete`, `gh issue create` (issue creation goes through the deduplicating `maintainer file-issue`), `gh pr update-branch` (a Dependabot branch is rebased by asking Dependabot), `gh api` to a workflow run's approve endpoint (approving a fork's run executes its workflow code), `curl`, `wget`, and reads of `~/.ssh`, `~/.config/gh`,
 `~/.aws`, `~/.gnupg`, `~/.netrc` and credentials files, among the rest.
 Rehearsal adds every GitHub write verb on top. `tests/run-tests.sh` pins them
 for **every** profile and is mutation-proved: delete a verb from any profile's

@@ -88,6 +88,81 @@ sys.exit(1 if bad else 0)
 PYEOF2
 done
 
+echo "== the deny wall keeps every raw spelling of the workflow-run approve endpoint out (#101) =="
+# Approving a fork's workflow run is a POST, and the wall never denied POST as a
+# whole (the agent posts comments with it). Three documents said the wall forbade
+# the approval and no rule did. The rule is keyed to the endpoint, not to the
+# method, so a flag in any position or an implicit POST from `-f` is caught too.
+approvechk() {  # $1 = settings json -> one verdict line per probe
+    python3 - "$1" <<'PYEOF2'
+import json, re, sys
+rules = json.load(open(sys.argv[1]))["permissions"]["deny"]
+def hit(cmd):
+    for r in rules:
+        m = re.fullmatch(r"Bash\((.*)\)", r)
+        if not m:
+            continue
+        body = m.group(1)
+        prefix = body.endswith(":*")
+        pat = re.escape(body[:-2] if prefix else body).replace(r"\*", ".*")
+        if (re.match(pat, cmd) if prefix else re.fullmatch(pat, cmd)):
+            return True
+    return False
+for tag, want, cmd in (
+    ("deny", True, "gh api -X POST repos/o/r/actions/runs/123/approve"),
+    ("deny", True, "gh api --method POST repos/o/r/actions/runs/123/approve"),
+    ("deny", True, "gh api repos/o/r/actions/runs/123/approve -X POST"),
+    ("deny", True, "gh api repos/o/r/actions/runs/123/approve -f x=1"),
+    ("deny", True, "/usr/bin/gh api -X POST repos/o/r/actions/runs/123/approve"),
+    ("deny", True, "~/.local/bin/gh api -X POST repos/o/r/actions/runs/123/approve"),
+    ("allow", False, "gh api repos/o/r/actions/runs/123"),
+    ("allow", False, "gh api repos/o/r/actions/runs?head_sha=abc&status=action_required"),
+    ("allow", False, "gh api -X POST repos/o/r/issues/5/comments -f body=x"),
+    ("allow", False, "gh run list -R o/r"),
+    ("allow", False, "maintainer-merge approve-runs 31 0123456789abcdef0123456789abcdef01234567"),
+):
+    print(("ok " if hit(cmd) == want else "BAD ") + f"{tag} {cmd}")
+PYEOF2
+}
+for wp in _template magent mojo-dllm sysknife; do
+    wd="$stub_dir/apprwall-$wp"; rm -rf "$wd"; mkdir -p "$wd"; cp "$root/profiles/$wp/deny.json" "$wd/"
+    python3 "$root/scripts/render-settings.py" "$wd" /home/fakeuser >/dev/null 2>&1 \
+        && ok "$wp: the deny wall renders" || bad "$wp: render-settings failed on its deny.json"
+    verdicts="$(approvechk "$wd/settings.json")"
+    badv="$(grep '^BAD ' <<<"$verdicts" || true)"
+    [ -z "$badv" ] && [ "$(grep -c '^ok ' <<<"$verdicts")" = 11 ] \
+        && ok "$wp: every raw spelling of the approve endpoint is denied and reads, comments and the wrapper stay open (11 probes)" \
+        || bad "$wp: approve-endpoint verdicts wrong: $(tr '\n' ';' <<<"${badv:-$verdicts}")"
+    rm -rf "$wd"
+done
+for wp in _template magent mojo-dllm sysknife; do
+    python3 - "$root/profiles/$wp/opencode.json" <<'PYEOF2' && ok "$wp: opencode denies the approve endpoint in every flag order and keeps run reads open" || bad "$wp: opencode.json decides the approve endpoint wrongly"
+import fnmatch, json, sys
+b = json.load(open(sys.argv[1]))["permission"]["bash"]
+def decide(c):
+    v = b.get("*", "deny")
+    for pat, val in b.items():
+        if pat != "*" and fnmatch.fnmatch(c, pat): v = val
+    return v
+want = {"gh api -X POST repos/o/r/actions/runs/123/approve": "deny",
+        "gh api repos/o/r/actions/runs/123/approve -X POST": "deny",
+        "gh api repos/o/r/actions/runs/123/approve -f x=1": "deny",
+        "gh api repos/o/r/actions/runs/123": "allow"}
+bad = {c: decide(c) for c, w in want.items() if decide(c) != w}
+sys.exit(1 if bad else 0)
+PYEOF2
+done
+# The sysknife prompt told the agent "Your wall denies `gh api ... POST`". It does
+# not (the agent posts with POST), so the sentence taught a wrong rule. It names
+# the endpoint now.
+f="$root/profiles/sysknife/prompts/review.md"
+grep -qF 'Your wall denies `gh api ... POST`' "$f" \
+    && bad "sysknife review.md still says the wall denies gh api POST as a whole" \
+    || ok "sysknife review.md no longer claims the wall denies gh api POST as a whole"
+[ "$(grep -c 'actions/runs/<id>/approve' "$f")" -ge 2 ] \
+    && ok "sysknife review.md names the approve endpoint in both passages" \
+    || bad "sysknife review.md does not name the approve endpoint where it says the wall denies it"
+
 echo "== the review prompts send an approved BEHIND pull request to maintainer-merge update =="
 for wp in _template magent sysknife; do
     f="$root/profiles/$wp/prompts/review.md"

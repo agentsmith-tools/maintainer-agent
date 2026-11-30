@@ -24,6 +24,14 @@ middle digit.
 
 ### Fixed
 
+- **The deny wall denies approving a fork's workflow run.** (closes [#101](https://github.com/agentsmith-tools/maintainer-agent/issues/101))
+  The prompts, lesson 96 and the 0.6.0 entry said the wall forbade the approval, and no rule did: `deny.json` denied
+  `-X PUT` and `-X DELETE`, not `POST`, and the agent posts with `POST`, so two sysknife review runs approved a run
+  and got `{}` back. Every profile now denies the endpoint itself, `gh api ... actions/runs/<id>/approve`, in any flag
+  order and with an implicit `POST` from `-f`, in the Claude, opencode and Cursor walls. Reading runs and posting
+  comments stay open. The sysknife review prompt named the wrong rule ("your wall denies `gh api ... POST`") and now
+  names the endpoint. A case in `tests/suites/03-prompts-installers-walls.sh` probes eleven commands per profile.
+
 - **`maintainer file-issue` shows why `gh issue create` failed.** ([#299](https://github.com/agentsmith-tools/maintainer-agent/pull/299))
   The failure message printed gh's stdout, which is empty when gh fails, so it ended at the colon. It now carries gh's exit
   code and stderr, and says so when stderr is empty. `tests/test_file_issue_stderr.py` had no suite case naming it, so CI
