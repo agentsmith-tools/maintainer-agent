@@ -11,7 +11,7 @@ use mx_gate::deps::{
 };
 use mx_gate::{
     Command, Exit, Helper, HelperMissing, HoldersFailure, IssueNumber, LeaseAnswer, PrNumber,
-    Progress, Say, parse_command,
+    Progress, Say, WindowReleaseFailed, WindowTake, parse_command,
 };
 use mx_ports::{Fs, FsError, Proc, ProcError, ProcExit, ProcSpec, RealProc};
 use mx_receipt::{Stamp, iso_with_offset};
@@ -157,6 +157,20 @@ impl Helper for LeaseHelper<'_> {
             Err(ProcError::NotFound { .. } | ProcError::NotExecutable { .. }) => Err(HelperMissing),
             Err(error) => Ok(LeaseAnswer::Unreadable { output: error.to_string() }),
         }
+    }
+
+    // `verify-deps` never asks for the merge window, as `verify` and `show` never do: only `update`
+    // and `merge` take it. A call here would be a bug, and each answer refuses.
+    fn window_check(&self) -> Result<LeaseAnswer, HelperMissing> {
+        Err(HelperMissing)
+    }
+
+    fn window_take(&self, _note: &str) -> Result<WindowTake, HelperMissing> {
+        Err(HelperMissing)
+    }
+
+    fn window_release(&self) -> Result<(), WindowReleaseFailed> {
+        Err(WindowReleaseFailed { output: "mx-verify-deps does not take the merge window".into() })
     }
 
     fn holders(&self, _issue: IssueNumber) -> Result<Vec<String>, HoldersFailure> {

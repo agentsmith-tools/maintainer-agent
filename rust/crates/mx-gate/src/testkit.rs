@@ -5,7 +5,7 @@
 use crate::{
     Account, Dirs, Exit, FakeGateGit, FakeGateStage, FakeGh, FakeHelper, FakeIdentity,
     FakeLockPort, FakeSay, Gate, GateConfig, LeaseAnswer, Ports, Posting, PrNumber, RuntimeProbe,
-    StampSource, VerifySettings, WhoAmI,
+    StampSource, VerifySettings, WhoAmI, WindowTake,
 };
 use mx_ports::{EffectLog, FakeClock, FakeFs, Script};
 use mx_receipt::{DependencyFacts, FoldBase, Key, Part, Receipt, Signed, Stamp};
@@ -170,6 +170,9 @@ impl World {
         };
         world.fs.put("/k/receipt.key", KEY_TEXT, 0);
         world.helper.script_lease(Script::always(Ok(LeaseAnswer::Free)));
+        world.helper.script_window_check(Script::always(Ok(LeaseAnswer::Free)));
+        world.helper.script_window_take(Script::always(Ok(WindowTake::Took)));
+        world.helper.script_window_release(Script::always(Ok(())));
         world.helper.script_holders(Script::always(Ok(Vec::new())));
         world.gh.script_head(Script::always(Ok(HEAD.into())));
         world.gh.script_merge_state(Script::always(Ok("CLEAN".into())));

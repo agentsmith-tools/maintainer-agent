@@ -32,6 +32,10 @@ V = "crates/mx-gate/src/verify_run.rs"
 A = "crates/mx-gate/src/app.rs"
 R = "crates/mx-gate/src/real.rs"
 SR = "crates/mx-suite/src/real.rs"
+E = "crates/mx-gate/src/engine.rs"
+H = "crates/mx-gate/src/helper.rs"
+D = "crates/mx-gate/src/decision.rs"
+P = "crates/mx-gate/src/progress.rs"
 
 RUN_FIRST = "        self.stage_gate(tree)?;\n        match self.p.sandbox.run_container(spec, log) {"
 MUTANTS = [
@@ -65,6 +69,26 @@ MUTANTS = [
  ("A15", A, "        Arc::new(RealProc::new(search_path, child_env(vars))),\n        Arc::new(RealPipe", "        Arc::new(RealProc::new(search_path, Vec::new())),\n        Arc::new(RealPipe", "the sandbox's git gets no environment"),
  ("A16", A, "        Arc::new(RealProc::new(search_path, suite_env(vars, &pick))),", "        Arc::new(RealProc::new(search_path, Vec::new())),", "the suites get no environment"),
  ("S01", SR, "        *self.shared.work.lock().unwrap_or_else(PoisonError::into_inner) = Some(work.to_path_buf());", "        *self.shared.work.lock().unwrap_or_else(PoisonError::into_inner) = None;\n        let _ = work;", "the real suite host forgets the tree it was told"),
+ # The merge window (issue 315): the bash window_gate and its giveback, in the engine and its adapters.
+ ("N01", E, "        let window = self.window_gate(pr, Action::Merge)?;\n", "        let window = WindowGuard { helper: self.p.helper, say: self.p.say, took: false };\n", "merge never asks for the merge window"),
+ ("N02", E, "        let window = self.window_gate(pr, Action::Update)?;\n", "        let window = WindowGuard { helper: self.p.helper, say: self.p.say, took: false };\n", "update never asks for the merge window"),
+ ("N03", H, "            Ok(WindowTake::Held { output }) => {\n                Err(GateDecision::WindowHeld { pr: pr.clone(), action, output })\n            }\n", "            Ok(WindowTake::Held { output }) => {\n                drop(output);\n                Ok(Self { took: false })\n            }\n", "a window another actor holds is read as free"),
+ ("N04", H, "            Ok(WindowTake::Unreadable { output }) => {\n                Err(GateDecision::WindowUnreadable { pr: pr.clone(), action, output })\n            }\n", "            Ok(WindowTake::Unreadable { output }) => {\n                drop(output);\n                Ok(Self { took: false })\n            }\n", "a window that cannot be read is read as free"),
+ ("N05", E, "        self.took = false;\n        self.release();\n    }", "        self.took = false;\n    }", "a merge that landed never gives the window back"),
+ ("N06", E, "        if self.took {\n            self.release();\n        }\n    }\n}", "        if false && self.took {\n            self.release();\n        }\n    }\n}", "a refusal after the take never gives the window back"),
+ ("N07", H, "            Ok(WindowTake::Renewed) => Ok(Self { took: false }),", "            Ok(WindowTake::Renewed) => Ok(Self { took: true }),", "a failing call gives back a window the actor already held"),
+ ("N08", E, "    fn keep(mut self) {\n        self.took = false;\n    }", "    fn keep(self) {\n        drop(self);\n    }", "an update that landed gives the window back"),
+ ("N09", E, "        let open = if self.cfg.posting == Posting::Off {", "        let open = if false {", "a rehearsal takes the window"),
+ ("N10", E, "        let open = if self.cfg.posting == Posting::Off {", "        let open = if true {", "a live call only checks the window"),
+ ("N11", D, "            Self::WindowHeld { .. } => 3,", "            Self::WindowHeld { .. } => 1,", "a held window exits 1 and not 3"),
+ ("N12", R, '            &["lease", "take", "--window", "--for", note],', '            &["lease", "check", "--window", "--for", note],', "the real helper checks where it should take"),
+ ("N13", R, "            0 => WindowTake::Renewed,\n", "            0 => WindowTake::Took,\n", "the real helper reads a renewed window as taken"),
+ ("N14", R, '                output: output.strip_prefix("refused: ").unwrap_or(&output).to_string(),', "                output: output.to_string(),", "the real helper quotes the refused: prefix of a held window"),
+ ("N15", E, '            WindowOpen::from_take(pr, action, self.p.helper.window_take(&format!("{action} #{pr}")))', '            WindowOpen::from_take(pr, action, self.p.helper.window_take(""))', "the window is taken with no note"),
+ ("N16", E, "        self.p.say.say(&Progress::WindowKept);\n", "", "an update does not say the window stays with the actor"),
+ ("N17", P, "the merge window stays with you; `maintainer-merge merge` gives it back, and it expires on its own\"\n    )]\n    WindowKept", "the merge window stays with you; `maintainer-merge merge` gives it back\"\n    )]\n    WindowKept", "the kept-window line is not the bash line"),
+ ("N18", D, "will not {action} #{pr}: another actor holds the merge window.", "will not {action} #{pr}: another actor has the merge window.", "the held-window refusal is not the bash refusal"),
+ ("N19", R, "        if ran.ok() { Ok(()) } else { Err(WindowReleaseFailed { output: ran.merged() }) }", "        let _ = ran;\n        Ok(())", "a release the helper refused is read as done"),
 ]
 
 
@@ -169,6 +193,7 @@ def main():
         status, names, passed, failed, out = cargo_test(work, target, 3000)
         print("control %-6s %s: %d passed, %d failed" % (label, status, passed, failed), flush=True)
         if status != "GREEN" or passed < 400:
+            print("red tests: %s" % (names or "none named"))
             print(out[-2500:])
             sys.exit("mutants: the pristine control is not green with the full set")
         return passed

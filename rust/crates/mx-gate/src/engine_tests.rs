@@ -6,7 +6,7 @@ use crate::testkit::{HEAD, NEW_HEAD, World, asserted, dependency, observed, pr};
 use crate::{
     Action, Exit, GateDecision, GhCall, GhFailure, GitCall, HelperCall, HelperMissing,
     HoldersFailure, IssueNumber, LeaseAnswer, MergeState, Posting, Review, UpdateFacts,
-    UpdateRefusal, WhoAmI,
+    UpdateRefusal, WhoAmI, WindowReleaseFailed, WindowTake,
 };
 use mx_ports::{Clock, Fs, Script};
 use mx_suite::CoverageFailure;
@@ -70,7 +70,7 @@ fn a_rehearsal_makes_every_check_and_never_calls_merge() {
     w.merge().unwrap();
     assert_eq!(w.calls_of("Merge {"), 0);
     assert!(w.stdout().ends_with(
-        "  POST=off: every condition holds and the merge is NOT being made\n           re-run with posting on to land it\n"
+        "  POST=off: every condition holds and the merge is NOT being made\n           it would take the merge window first (note: merge #7) and release it after the merge\n           re-run with posting on to land it\n"
     ));
     assert!(w.receipt_on_disk(7).is_some(), "a rehearsal keeps the receipt");
 }
@@ -377,7 +377,15 @@ fn a_pull_request_that_closes_nothing_never_reads_its_author() {
     let w = World::new();
     w.merge().unwrap();
     assert_eq!(w.calls_of("Author"), 0);
-    assert_eq!(w.helper.calls(), vec![HelperCall::LeaseCheck(pr("7"))], "only the lease was asked");
+    assert_eq!(
+        w.helper.calls(),
+        vec![
+            HelperCall::LeaseCheck(pr("7")),
+            HelperCall::WindowTake { note: "merge #7".into() },
+            HelperCall::WindowRelease
+        ],
+        "the lease, then the merge window taken and given back, and no holders"
+    );
 }
 
 #[test]
@@ -863,7 +871,13 @@ fn an_update_that_dismissed_the_approval_says_what_to_do_in_four_lines() {
     assert!(out.contains(
         "  of the verified head 01234567 against fedcba98 shows no production or workflow change;\n"
     ));
-    assert!(out.ends_with("  this command approves nothing. Read the diff, then decide.\n"));
+    assert!(out.contains("  this command approves nothing. Read the diff, then decide.\n"));
+    assert!(
+        out.ends_with(
+            "  the merge window stays with you; `maintainer-merge merge` gives it back, and it expires on its own\n"
+        ),
+        "{out}"
+    );
 }
 
 #[test]
@@ -1019,7 +1033,7 @@ fn a_rehearsal_names_the_put_it_would_run_and_makes_none() {
     w.update().unwrap();
     assert_eq!(w.calls_of("UpdateBranch"), 0);
     assert!(w.stdout().ends_with(&format!(
-        "  POST=off: every condition holds and the branch is NOT being updated\n           it would run: gh api -X PUT repos/o/r/pulls/7/update-branch -f expected_head_sha={HEAD}\n"
+        "  POST=off: every condition holds and the branch is NOT being updated\n           it would take the merge window first (note: update #7) and keep it for the merge\n           it would run: gh api -X PUT repos/o/r/pulls/7/update-branch -f expected_head_sha={HEAD}\n"
     )), "{}", w.stdout());
 }
 
@@ -1411,4 +1425,330 @@ fn a_verify_without_a_suite_host_still_reads_the_changed_files_first_as_the_bash
         )
         .unwrap_err();
     assert_eq!(exit, Exit::from(&crate::VerifyRefusal::ChangedFilesUnreadable { pr: pr("7") }));
+}
+
+// ----- the merge window (issue 315) ------------------------------------------------------------
+// One repository-wide lease beside the per-pull-request ones. `update` and `merge` ask for it once
+// every other condition holds and before they write: another actor's live window is exit 3, a
+// window that cannot be read refuses, and a call that fails after taking it gives it back.
+
+fn window_held() -> LeaseAnswer {
+    LeaseAnswer::Held {
+        output: "the merge window held by run:other (run), \"merge #3\"; expires in 29m".into(),
+    }
+}
+
+fn take_held() -> WindowTake {
+    WindowTake::Held {
+        output: "the merge window held by run:other (run), \"merge #3\"; expires in 29m".into(),
+    }
+}
+
+fn held_by_other(action: Action) -> GateDecision {
+    GateDecision::WindowHeld {
+        pr: pr("7"),
+        action,
+        output: "the merge window held by run:other (run), \"merge #3\"; expires in 29m".into(),
+    }
+}
+
+fn lease() -> HelperCall {
+    HelperCall::LeaseCheck(pr("7"))
+}
+
+fn take(note: &str) -> HelperCall {
+    HelperCall::WindowTake { note: note.into() }
+}
+
+#[test]
+fn a_merge_takes_the_window_before_it_merges_and_gives_it_back_after() {
+    let w = World::new();
+    w.merge().unwrap();
+    assert_eq!(w.helper.calls(), vec![lease(), take("merge #7"), HelperCall::WindowRelease]);
+    assert_eq!(w.calls_of("Merge {"), 1);
+    assert_eq!(w.receipt_on_disk(7), None, "a spent receipt is removed");
+}
+
+#[test]
+fn a_merge_while_another_actor_holds_the_window_exits_3_and_merges_nothing() {
+    let w = World::new();
+    w.helper.script_window_take(Script::always(Ok(take_held())));
+    let exit = w.merge().unwrap_err();
+    assert_eq!(exit, Exit::from(&held_by_other(Action::Merge)));
+    assert_eq!(exit.code, 3, "wait, not a retry");
+    assert!(
+        exit.stderr.starts_with("maintainer-merge: will not merge #7: another actor holds the merge window.\n  the merge window held by run:other (run), \"merge #3\"; expires in 29m\n  Wait for it to expire, or have them `maintainer lease release --window`."),
+        "{}",
+        exit.stderr
+    );
+    assert_eq!(w.calls_of("Merge {"), 0);
+    assert!(w.receipt_on_disk(7).is_some(), "a refused merge keeps the receipt");
+    assert_eq!(w.helper.calls(), vec![lease(), take("merge #7")], "nothing to give back");
+}
+
+#[test]
+fn a_dependency_receipt_waits_for_the_window_too() {
+    let w = World::new();
+    w.receipt(&dependency(7, HEAD));
+    w.helper.script_window_take(Script::always(Ok(take_held())));
+    is(w.merge(), &held_by_other(Action::Merge));
+    assert_eq!(w.calls_of("Merge {"), 0);
+}
+
+#[test]
+fn a_window_that_cannot_be_read_refuses_the_merge_with_exit_1() {
+    let w = World::new();
+    w.helper.script_window_take(Script::always(Ok(WindowTake::Unreadable {
+        output: "not a lease".into(),
+    })));
+    let exit = w.merge().unwrap_err();
+    assert_eq!(
+        exit,
+        Exit::from(&GateDecision::WindowUnreadable {
+            pr: pr("7"),
+            action: Action::Merge,
+            output: "not a lease".into()
+        })
+    );
+    assert_eq!(exit.code, 1);
+    assert_eq!(w.calls_of("Merge {"), 0);
+}
+
+#[test]
+fn a_missing_helper_refuses_the_merge_because_the_window_could_not_be_asked() {
+    let w = World::new();
+    w.helper.script_window_take(Script::always(Err(HelperMissing)));
+    is(w.merge(), &GateDecision::WindowHelperMissing { pr: pr("7"), action: Action::Merge });
+    assert_eq!(w.calls_of("Merge {"), 0);
+}
+
+#[test]
+fn a_merge_that_gh_refuses_gives_back_the_window_it_took() {
+    let w = World::new();
+    w.gh.script_merge(Script::always(Err(fail("gh: conflict"))));
+    is(w.merge(), &GateDecision::MergeFailed { output: String::new() });
+    assert_eq!(w.helper.calls(), vec![lease(), take("merge #7"), HelperCall::WindowRelease]);
+}
+
+#[test]
+fn a_merge_that_gh_refuses_keeps_a_window_the_actor_held_from_its_update() {
+    let w = World::new();
+    w.helper.script_window_take(Script::always(Ok(WindowTake::Renewed)));
+    w.gh.script_merge(Script::always(Err(fail("gh: conflict"))));
+    is(w.merge(), &GateDecision::MergeFailed { output: String::new() });
+    assert_eq!(
+        w.helper.calls(),
+        vec![lease(), take("merge #7")],
+        "it was not this call's to give back"
+    );
+}
+
+#[test]
+fn a_merge_that_landed_gives_back_a_window_the_actor_held_from_its_update() {
+    let w = World::new();
+    w.helper.script_window_take(Script::always(Ok(WindowTake::Renewed)));
+    w.merge().unwrap();
+    assert_eq!(w.helper.calls(), vec![lease(), take("merge #7"), HelperCall::WindowRelease]);
+}
+
+#[test]
+fn a_window_that_cannot_be_given_back_is_said_and_the_merge_still_succeeds() {
+    let w = World::new();
+    w.helper.script_window_release(Script::always(Err(WindowReleaseFailed {
+        output: "refused: the merge window held by run:other (run)".into(),
+    })));
+    w.merge().unwrap();
+    let out = w.stdout();
+    assert!(out.contains("  merged #7\n"), "{out}");
+    assert!(
+        out.contains("  could not give back the merge window; it expires on its own:\n    refused: the merge window held by run:other (run)\n"),
+        "{out}"
+    );
+    assert_eq!(w.receipt_on_disk(7), None, "the merge is done, so the receipt is spent");
+}
+
+#[test]
+fn a_merge_refused_for_another_reason_never_asks_for_the_window() {
+    let w = World::new();
+    w.gh.script_checks(Script::always(Ok(r#"[{"name":"ci","bucket":"pending"}]"#.into())));
+    assert_eq!(w.merge().unwrap_err().code, 1);
+    assert_eq!(w.helper.calls(), vec![lease()]);
+    let w = World::new();
+    w.gh.script_review_decision(Script::always(Ok("REVIEW_REQUIRED".into())));
+    assert_eq!(w.merge().unwrap_err().code, 1);
+    assert_eq!(w.helper.calls(), vec![lease()]);
+}
+
+#[test]
+fn a_merge_rehearsal_only_checks_the_window_and_takes_nothing() {
+    let mut w = World::new();
+    w.cfg.posting = Posting::Off;
+    w.merge().unwrap();
+    assert_eq!(w.helper.calls(), vec![lease(), HelperCall::WindowCheck]);
+    assert_eq!(w.calls_of("Merge {"), 0);
+    assert!(
+        w.stdout().contains("  it would take the merge window first (note: merge #7) and release it after the merge\n") 
+            || w.stdout().contains("           it would take the merge window first (note: merge #7) and release it after the merge\n"),
+        "{}",
+        w.stdout()
+    );
+}
+
+#[test]
+fn a_merge_rehearsal_refuses_what_a_live_merge_would_refuse() {
+    let mut w = World::new();
+    w.cfg.posting = Posting::Off;
+    w.helper.script_window_check(Script::always(Ok(window_held())));
+    let exit = w.merge().unwrap_err();
+    assert_eq!(exit, Exit::from(&held_by_other(Action::Merge)));
+    assert_eq!(exit.code, 3);
+    assert_eq!(w.helper.calls(), vec![lease(), HelperCall::WindowCheck]);
+    assert!(w.receipt_on_disk(7).is_some());
+}
+
+#[test]
+fn an_update_takes_the_window_before_the_put_and_keeps_it_for_the_merge() {
+    let w = behind();
+    w.update().unwrap();
+    assert_eq!(w.helper.calls(), vec![lease(), take("update #7")], "kept: nothing is given back");
+    assert_eq!(w.calls_of("UpdateBranch"), 1);
+    assert!(
+        w.stdout().ends_with(
+            "  the merge window stays with you; `maintainer-merge merge` gives it back, and it expires on its own\n"
+        ),
+        "{}",
+        w.stdout()
+    );
+}
+
+#[test]
+fn an_update_while_another_actor_holds_the_window_exits_3_and_puts_nothing() {
+    let w = behind();
+    w.helper.script_window_take(Script::always(Ok(take_held())));
+    let exit = w.update().unwrap_err();
+    assert_eq!(exit, Exit::from(&held_by_other(Action::Update)));
+    assert_eq!(exit.code, 3);
+    assert!(
+        exit.stderr.starts_with(
+            "maintainer-merge: will not update #7: another actor holds the merge window.\n"
+        ),
+        "{}",
+        exit.stderr
+    );
+    assert_eq!(w.calls_of("UpdateBranch"), 0);
+    assert_eq!(w.helper.calls(), vec![lease(), take("update #7")]);
+}
+
+#[test]
+fn a_window_that_cannot_be_read_refuses_the_update_with_exit_1() {
+    let w = behind();
+    w.helper.script_window_take(Script::always(Ok(WindowTake::Unreadable {
+        output: "not a lease".into(),
+    })));
+    let exit = w.update().unwrap_err();
+    assert_eq!(
+        exit,
+        Exit::from(&GateDecision::WindowUnreadable {
+            pr: pr("7"),
+            action: Action::Update,
+            output: "not a lease".into()
+        })
+    );
+    assert_eq!(exit.code, 1);
+    assert_eq!(w.calls_of("UpdateBranch"), 0);
+}
+
+#[test]
+fn a_missing_helper_refuses_the_update_because_the_window_could_not_be_asked() {
+    let w = behind();
+    w.helper.script_window_take(Script::always(Err(HelperMissing)));
+    is(w.update(), &GateDecision::WindowHelperMissing { pr: pr("7"), action: Action::Update });
+    assert_eq!(w.calls_of("UpdateBranch"), 0);
+}
+
+#[test]
+fn an_update_that_fails_gives_back_the_window_it_took() {
+    // A PUT GitHub refuses, a head that moved, a push the author must make, and a read-back that
+    // never shows the move: each leaves the window as it found it.
+    for put in
+        ["HTTP 500", "gh: expected head sha didn't match", "gh: Resource not accessible (HTTP 403)"]
+    {
+        let w = behind();
+        w.gh.script_update_branch(Script::always(Err(fail(put))));
+        assert_ne!(w.update().unwrap_err().code, 0, "{put}");
+        assert_eq!(
+            w.helper.calls(),
+            vec![lease(), take("update #7"), HelperCall::WindowRelease],
+            "{put}"
+        );
+    }
+    let w = World::new();
+    w.gh.script_update_facts(Script::sequence([
+        Ok(facts(HEAD, MergeState::Behind, "APPROVED")),
+        Ok(facts(HEAD, MergeState::Behind, "APPROVED")),
+        Ok(facts(HEAD, MergeState::Behind, "APPROVED")),
+        Ok(facts(HEAD, MergeState::Behind, "APPROVED")),
+    ]));
+    w.gh.script_reviews(Script::always(Ok(vec![review("testuser", "APPROVED", HEAD)])));
+    w.gh.script_update_branch(Script::always(Ok(())));
+    assert_eq!(w.update().unwrap_err().code, 1);
+    assert_eq!(w.helper.calls(), vec![lease(), take("update #7"), HelperCall::WindowRelease]);
+}
+
+#[test]
+fn an_update_that_fails_keeps_a_window_the_actor_already_held() {
+    let w = behind();
+    w.helper.script_window_take(Script::always(Ok(WindowTake::Renewed)));
+    w.gh.script_update_branch(Script::always(Err(fail("HTTP 500"))));
+    assert_eq!(w.update().unwrap_err().code, 1);
+    assert_eq!(
+        w.helper.calls(),
+        vec![lease(), take("update #7")],
+        "it was not this call's to give back"
+    );
+}
+
+#[test]
+fn an_update_rehearsal_only_checks_the_window_and_takes_nothing() {
+    let mut w = behind();
+    w.cfg.posting = Posting::Off;
+    w.update().unwrap();
+    assert_eq!(w.helper.calls(), vec![lease(), HelperCall::WindowCheck]);
+    assert_eq!(w.calls_of("UpdateBranch"), 0);
+}
+
+#[test]
+fn an_update_rehearsal_refuses_what_a_live_update_would_refuse() {
+    let mut w = behind();
+    w.cfg.posting = Posting::Off;
+    w.helper.script_window_check(Script::always(Ok(window_held())));
+    let exit = w.update().unwrap_err();
+    assert_eq!(exit, Exit::from(&held_by_other(Action::Update)));
+    assert_eq!(exit.code, 3);
+}
+
+#[test]
+fn an_update_refused_for_another_reason_never_asks_for_the_window() {
+    // The author must press the button: that refusal comes before the window, so it is what a
+    // held window hides, and a pull request that is refused takes no window.
+    let w = World::new();
+    let mut f = facts(HEAD, MergeState::Behind, "APPROVED");
+    f.cross_repository = true;
+    w.gh.script_update_facts(Script::always(Ok(f)));
+    w.gh.script_reviews(Script::always(Ok(vec![review("testuser", "APPROVED", HEAD)])));
+    w.helper.script_window_take(Script::always(Ok(take_held())));
+    is_update(w.update(), &UpdateRefusal::NeedsAuthorNoEdits { pr: pr("7") });
+    assert_eq!(w.helper.calls(), vec![lease()]);
+    let w = World::new();
+    w.gh.script_update_facts(Script::always(Ok(facts(HEAD, MergeState::Dirty, "APPROVED"))));
+    assert_eq!(w.update().unwrap_err().code, 1);
+    assert_eq!(w.helper.calls(), vec![lease()]);
+    let w = World::new();
+    w.gh.script_update_facts(Script::always(Ok(facts(HEAD, MergeState::Clean, "APPROVED"))));
+    w.update().unwrap();
+    assert_eq!(w.helper.calls(), vec![lease()], "nothing to update takes no window");
+}
+
+fn is_update(exit: Result<(), Exit>, refusal: &UpdateRefusal) {
+    assert_eq!(exit.unwrap_err(), Exit::from(refusal));
 }

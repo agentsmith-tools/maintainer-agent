@@ -8,8 +8,8 @@
 use crate::{
     Account, CommitId, DiffFailure, Dirs, GateGit, GateStage, GhFailure, GhPort, Helper,
     HelperMissing, HoldersFailure, IdentityPort, IssueNumber, LeaseAnswer, LockError, LockGuard,
-    LockPort, MergeState, PrNumber, Progress, Review, RuntimeProbe, Say, SpendToken, StampSource,
-    UpdateFacts, WhoAmI,
+    LockPort, MergeState, PROGRAM, PrNumber, Progress, Review, RuntimeProbe, Say, SpendToken,
+    StampSource, UpdateFacts, WhoAmI, WindowReleaseFailed, WindowTake,
 };
 use mx_core::Fact;
 use mx_ports::{Clock, Fs, FsError, GitError, Proc, ProcExit, ProcSpec};
@@ -557,7 +557,7 @@ pub fn find_on_path(search_path: &str, name: &str) -> Option<PathBuf> {
         .find(|candidate| executable(candidate))
 }
 
-/// `maintainer lease check` and `maintainer holders`.
+/// `maintainer lease check`, `maintainer lease take|check|release --window` and `maintainer holders`.
 pub struct RealHelper<'a> {
     runner: &'a Runner<'a>,
     program: Option<PathBuf>,
@@ -598,6 +598,64 @@ impl Helper for RealHelper<'_> {
             1 => LeaseAnswer::Held { output: ran.merged() },
             _ => LeaseAnswer::Unreadable { output: ran.merged() },
         })
+    }
+
+    fn window_check(&self) -> Result<LeaseAnswer, HelperMissing> {
+        let program = self.program.as_ref().ok_or(HelperMissing)?;
+        let ran = self.runner.run(
+            &program.to_string_lossy(),
+            &["lease", "check", "--window"],
+            GH_TIMEOUT,
+            &self.env,
+        );
+        Ok(match ran.code {
+            0 => LeaseAnswer::Free,
+            1 => LeaseAnswer::Held { output: ran.merged() },
+            _ => LeaseAnswer::Unreadable { output: ran.merged() },
+        })
+    }
+
+    fn window_take(&self, note: &str) -> Result<WindowTake, HelperMissing> {
+        let program = self.program.as_ref().ok_or(HelperMissing)?;
+        let ran = self.runner.run(
+            &program.to_string_lossy(),
+            &["lease", "take", "--window", "--for", note],
+            GH_TIMEOUT,
+            &self.env,
+        );
+        let output = ran.merged();
+        Ok(match ran.code {
+            // "the merge window leased to <me> for 30m" took a window nobody held; "renewed to"
+            // is one this actor already held.
+            0 if output
+                .lines()
+                .next()
+                .is_some_and(|line| line.starts_with("the merge window leased to ")) =>
+            {
+                WindowTake::Took
+            }
+            0 => WindowTake::Renewed,
+            // A refused take prints `refused: <who holds it>`; `check` prints the same without it.
+            1 => WindowTake::Held {
+                output: output.strip_prefix("refused: ").unwrap_or(&output).to_string(),
+            },
+            _ => WindowTake::Unreadable { output },
+        })
+    }
+
+    fn window_release(&self) -> Result<(), WindowReleaseFailed> {
+        let Some(program) = self.program.as_ref() else {
+            return Err(WindowReleaseFailed {
+                output: format!("no `maintainer` helper beside {PROGRAM} or on PATH"),
+            });
+        };
+        let ran = self.runner.run(
+            &program.to_string_lossy(),
+            &["lease", "release", "--window"],
+            GH_TIMEOUT,
+            &self.env,
+        );
+        if ran.ok() { Ok(()) } else { Err(WindowReleaseFailed { output: ran.merged() }) }
     }
 
     fn holders(&self, issue: IssueNumber) -> Result<Vec<String>, HoldersFailure> {

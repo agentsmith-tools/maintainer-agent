@@ -6,6 +6,7 @@ use crate::real::{FileLocks, RealGateGit, RealGh, RealHelper, RealIdentity, Runn
 use crate::{
     Account, CommitId, GateGit, GhPort, Helper, HelperMissing, HoldersFailure, IdentityPort,
     IssueNumber, LeaseAnswer, LockError, LockPort, MergeState, PrNumber, WhoAmI,
+    WindowReleaseFailed, WindowTake,
 };
 use mx_ports::{Effect, EffectLog, FakeProc, ProcEffect, ProcError, Script};
 use std::collections::BTreeMap;
@@ -480,6 +481,136 @@ fn the_helper_answers_free_held_and_unreadable_from_its_exit_code() {
         assert_eq!(helper.lease_check(&pr()).unwrap(), want, "exit {code}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// A `maintainer` file that can be started, in a directory of its own.
+fn helper_dir() -> std::path::PathBuf {
+    let dir = tempdir();
+    let helper_path = dir.join("maintainer");
+    std::fs::write(&helper_path, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&helper_path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .unwrap();
+    dir
+}
+
+/// What `RealHelper` makes of one scripted answer to one `maintainer` call.
+fn ask_helper<T>(
+    words: &[&str],
+    code: i32,
+    stdout: &str,
+    call: impl Fn(&dyn Helper) -> T,
+) -> (T, Vec<Vec<String>>) {
+    let dir = helper_dir();
+    let log = EffectLog::new();
+    let proc = FakeProc::new(&log);
+    let program = dir.join("maintainer");
+    let program = program.to_str().unwrap();
+    let mut argv = vec![program];
+    argv.extend_from_slice(words);
+    proc.script(&argv, exit(code, stdout));
+    let runner = Runner::new(&proc, &vars());
+    let helper = RealHelper::new(&runner, &dir, "/nonexistent", Vec::new());
+    let answer = call(&helper);
+    std::fs::remove_dir_all(&dir).unwrap();
+    (answer, argv_of(&log))
+}
+
+#[test]
+fn the_window_check_answers_free_held_and_unreadable_from_its_exit_code() {
+    for (code, want) in [
+        (0, LeaseAnswer::Free),
+        (1, LeaseAnswer::Held { output: "held".into() }),
+        (2, LeaseAnswer::Unreadable { output: "held".into() }),
+    ] {
+        let (answer, argv) =
+            ask_helper(&["lease", "check", "--window"], code, "held\n", |h| h.window_check());
+        assert_eq!(answer.unwrap(), want, "exit {code}");
+        assert_eq!(argv.len(), 1, "one call, and it is the one the bash makes");
+    }
+}
+
+#[test]
+fn the_window_take_tells_a_window_it_took_from_one_it_already_held() {
+    let take = ["lease", "take", "--window", "--for", "update #7"];
+    let (answer, argv) =
+        ask_helper(&take, 0, "the merge window leased to interactive for 30m\n", |helper| {
+            helper.window_take("update #7")
+        });
+    assert_eq!(answer.unwrap(), WindowTake::Took);
+    assert_eq!(argv.len(), 1);
+    let (answer, _) =
+        ask_helper(&take, 0, "the merge window renewed to interactive for 30m\n", |helper| {
+            helper.window_take("update #7")
+        });
+    assert_eq!(answer.unwrap(), WindowTake::Renewed);
+    // A takeover prints a second line, and the first still says "leased".
+    let (answer, _) = ask_helper(
+        &take,
+        0,
+        "the merge window leased to interactive for 30m\ntook over the merge window from run:x, whose lease had expired 5m ago\n",
+        |helper| helper.window_take("update #7"),
+    );
+    assert_eq!(answer.unwrap(), WindowTake::Took);
+}
+
+#[test]
+fn a_refused_window_take_drops_the_refused_prefix_and_an_unreadable_one_keeps_its_words() {
+    let take = ["lease", "take", "--window", "--for", "merge #7"];
+    let (answer, _) = ask_helper(
+        &take,
+        1,
+        "refused: the merge window held by run:other (run); expires in 29m\n",
+        |helper| helper.window_take("merge #7"),
+    );
+    assert_eq!(
+        answer.unwrap(),
+        WindowTake::Held {
+            output: "the merge window held by run:other (run); expires in 29m".into()
+        }
+    );
+    let (answer, _) = ask_helper(&take, 2, "cannot be read as a lease\n", |helper| {
+        helper.window_take("merge #7")
+    });
+    assert_eq!(
+        answer.unwrap(),
+        WindowTake::Unreadable { output: "cannot be read as a lease".into() }
+    );
+}
+
+#[test]
+fn the_window_release_fails_on_any_status_but_0_and_says_what_the_helper_printed() {
+    let release = ["lease", "release", "--window"];
+    let (answer, argv) =
+        ask_helper(&release, 0, "the merge window released\n", |h| h.window_release());
+    assert_eq!(answer, Ok(()));
+    assert_eq!(argv.len(), 1);
+    let (answer, _) =
+        ask_helper(&release, 1, "refused: the merge window held by run:other (run)\n", |h| {
+            h.window_release()
+        });
+    assert_eq!(
+        answer,
+        Err(WindowReleaseFailed {
+            output: "refused: the merge window held by run:other (run)".into()
+        })
+    );
+}
+
+#[test]
+fn a_missing_helper_is_missing_for_each_window_call() {
+    let log = EffectLog::new();
+    let proc = FakeProc::new(&log);
+    let runner = Runner::new(&proc, &vars());
+    let helper = RealHelper::new(&runner, Path::new("/nonexistent"), "/nonexistent", Vec::new());
+    assert_eq!(helper.window_check(), Err(HelperMissing));
+    assert_eq!(helper.window_take("merge #7"), Err(HelperMissing));
+    assert_eq!(
+        helper.window_release(),
+        Err(WindowReleaseFailed {
+            output: "no `maintainer` helper beside maintainer-merge or on PATH".into()
+        })
+    );
+    assert!(argv_of(&log).is_empty(), "nothing was started");
 }
 
 #[test]

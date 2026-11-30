@@ -1,4 +1,4 @@
-//! The Python helper `maintainer`: the lease and the issue holders.
+//! The Python helper `maintainer`: the lease, the merge window and the issue holders.
 
 use crate::{Action, GateDecision, IssueNumber, PrNumber};
 use mx_ports::Script;
@@ -21,6 +21,30 @@ pub enum LeaseAnswer {
     Unreadable { output: String },
 }
 
+/// What `maintainer lease take --window --for <note>` answered, with its output and standard error together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowTake {
+    /// Status 0 and a first line that says "leased": this call took a window nobody held, or an
+    /// expired one, so a refusal after it gives the window back.
+    Took,
+    /// Status 0 and any other first line ("renewed"): the actor already held it, from an earlier
+    /// `update`, and it is not this call's to give back.
+    Renewed,
+    /// Status 1: another actor holds it. `output` is the helper's description of the holder, without
+    /// the `refused: ` the helper puts in front of it.
+    Held { output: String },
+    /// Any other status, including a helper that could not start: the question was not answered.
+    Unreadable { output: String },
+}
+
+/// `maintainer lease release --window` failed: another actor holds the window now, it could not
+/// be read, or there was no helper to ask. The gate says so and carries on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowReleaseFailed {
+    /// What the helper printed.
+    pub output: String,
+}
+
 /// Why `maintainer holders <issue>` gave no list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoldersFailure {
@@ -32,7 +56,7 @@ pub enum HoldersFailure {
     Failed { output: String },
 }
 
-/// The two questions the gate puts to the helper.
+/// The questions the gate puts to the helper.
 ///
 /// The gate asks the helper because the helper is "the one place that knows who
 /// holds what", and deriving it a second time in the gate is how two answers
@@ -42,6 +66,16 @@ pub enum HoldersFailure {
 pub trait Helper {
     /// `maintainer lease check <pr> 2>&1`.
     fn lease_check(&self, pr: &PrNumber) -> Result<LeaseAnswer, HelperMissing>;
+
+    /// `maintainer lease check --window 2>&1`: what `POST=off` asks, so a rehearsal refuses what a
+    /// live call would refuse and takes nothing.
+    fn window_check(&self) -> Result<LeaseAnswer, HelperMissing>;
+
+    /// `maintainer lease take --window --for <note> 2>&1`: one atomic read, decide and write.
+    fn window_take(&self, note: &str) -> Result<WindowTake, HelperMissing>;
+
+    /// `maintainer lease release --window 2>&1`.
+    fn window_release(&self) -> Result<(), WindowReleaseFailed>;
 
     /// `maintainer holders <issue> 2>&1`: the logins pointed at the issue by the
     /// maintainer and not released, one per line. Empty lines are dropped.
@@ -81,10 +115,65 @@ impl LeaseFree {
     }
 }
 
+/// The witness that nobody else holds the merge window, so this actor may update or merge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowOpen {
+    took: bool,
+}
+
+impl WindowOpen {
+    /// bash `window_gate` at `POST=off`: `lease check --window`. Status 0 is free or ours and takes
+    /// nothing; 1 is held; anything else could not be read; a missing helper could not be asked.
+    pub fn from_check(
+        pr: &PrNumber,
+        action: Action,
+        answer: Result<LeaseAnswer, HelperMissing>,
+    ) -> Result<Self, GateDecision> {
+        match answer {
+            Ok(LeaseAnswer::Free) => Ok(Self { took: false }),
+            Ok(LeaseAnswer::Held { output }) => {
+                Err(GateDecision::WindowHeld { pr: pr.clone(), action, output })
+            }
+            Ok(LeaseAnswer::Unreadable { output }) => {
+                Err(GateDecision::WindowUnreadable { pr: pr.clone(), action, output })
+            }
+            Err(HelperMissing) => Err(GateDecision::WindowHelperMissing { pr: pr.clone(), action }),
+        }
+    }
+
+    /// bash `window_gate` live: `lease take --window --for <note>`.
+    pub fn from_take(
+        pr: &PrNumber,
+        action: Action,
+        answer: Result<WindowTake, HelperMissing>,
+    ) -> Result<Self, GateDecision> {
+        match answer {
+            Ok(WindowTake::Took) => Ok(Self { took: true }),
+            Ok(WindowTake::Renewed) => Ok(Self { took: false }),
+            Ok(WindowTake::Held { output }) => {
+                Err(GateDecision::WindowHeld { pr: pr.clone(), action, output })
+            }
+            Ok(WindowTake::Unreadable { output }) => {
+                Err(GateDecision::WindowUnreadable { pr: pr.clone(), action, output })
+            }
+            Err(HelperMissing) => Err(GateDecision::WindowHelperMissing { pr: pr.clone(), action }),
+        }
+    }
+
+    /// Did this call take a window nobody held? Only such a window is this call's to give back.
+    #[must_use]
+    pub fn took(&self) -> bool {
+        self.took
+    }
+}
+
 /// One call to a [`FakeHelper`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HelperCall {
     LeaseCheck(PrNumber),
+    WindowCheck,
+    WindowTake { note: String },
+    WindowRelease,
     Holders(IssueNumber),
 }
 
@@ -93,6 +182,9 @@ pub enum HelperCall {
 pub struct FakeHelper {
     calls: Recorder<HelperCall>,
     lease: Mutex<Script<Result<LeaseAnswer, HelperMissing>>>,
+    window_check: Mutex<Script<Result<LeaseAnswer, HelperMissing>>>,
+    window_take: Mutex<Script<Result<WindowTake, HelperMissing>>>,
+    window_release: Mutex<Script<Result<(), WindowReleaseFailed>>>,
     holders: Mutex<Script<Result<Vec<String>, HoldersFailure>>>,
 }
 
@@ -106,6 +198,21 @@ impl FakeHelper {
     /// Scripts `lease_check`.
     pub fn script_lease(&self, script: Script<Result<LeaseAnswer, HelperMissing>>) {
         *self.lease.lock().unwrap_or_else(PoisonError::into_inner) = script;
+    }
+
+    /// Scripts `window_check`.
+    pub fn script_window_check(&self, script: Script<Result<LeaseAnswer, HelperMissing>>) {
+        *self.window_check.lock().unwrap_or_else(PoisonError::into_inner) = script;
+    }
+
+    /// Scripts `window_take`.
+    pub fn script_window_take(&self, script: Script<Result<WindowTake, HelperMissing>>) {
+        *self.window_take.lock().unwrap_or_else(PoisonError::into_inner) = script;
+    }
+
+    /// Scripts `window_release`.
+    pub fn script_window_release(&self, script: Script<Result<(), WindowReleaseFailed>>) {
+        *self.window_release.lock().unwrap_or_else(PoisonError::into_inner) = script;
     }
 
     /// Scripts `holders`.
@@ -124,6 +231,27 @@ impl Helper for FakeHelper {
     fn lease_check(&self, pr: &PrNumber) -> Result<LeaseAnswer, HelperMissing> {
         self.calls.push(HelperCall::LeaseCheck(pr.clone()));
         self.lease.lock().unwrap_or_else(PoisonError::into_inner).next("Helper::lease_check")
+    }
+
+    fn window_check(&self) -> Result<LeaseAnswer, HelperMissing> {
+        self.calls.push(HelperCall::WindowCheck);
+        self.window_check
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next("Helper::window_check")
+    }
+
+    fn window_take(&self, note: &str) -> Result<WindowTake, HelperMissing> {
+        self.calls.push(HelperCall::WindowTake { note: note.to_string() });
+        self.window_take.lock().unwrap_or_else(PoisonError::into_inner).next("Helper::window_take")
+    }
+
+    fn window_release(&self) -> Result<(), WindowReleaseFailed> {
+        self.calls.push(HelperCall::WindowRelease);
+        self.window_release
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next("Helper::window_release")
     }
 
     fn holders(&self, issue: IssueNumber) -> Result<Vec<String>, HoldersFailure> {
@@ -223,6 +351,114 @@ mod tests {
                 HelperCall::Holders(issue)
             ]
         );
+    }
+
+    fn held() -> String {
+        "the merge window held by run:other (run), \"merge #3\"; expires in 29m".into()
+    }
+
+    #[test]
+    fn a_window_this_call_took_is_the_only_one_it_gives_back() {
+        let took = WindowOpen::from_take(&pr(), Action::Merge, Ok(WindowTake::Took)).unwrap();
+        assert!(took.took());
+        let renewed = WindowOpen::from_take(&pr(), Action::Merge, Ok(WindowTake::Renewed)).unwrap();
+        assert!(!renewed.took(), "an earlier update's window is not this call's to give back");
+    }
+
+    #[test]
+    fn a_rehearsal_check_never_takes_a_window() {
+        let free = WindowOpen::from_check(&pr(), Action::Update, Ok(LeaseAnswer::Free)).unwrap();
+        assert!(!free.took());
+    }
+
+    #[test]
+    fn a_window_held_by_another_actor_refuses_with_exit_3_in_either_mode() {
+        let by_take =
+            WindowOpen::from_take(&pr(), Action::Update, Ok(WindowTake::Held { output: held() }))
+                .unwrap_err();
+        let by_check =
+            WindowOpen::from_check(&pr(), Action::Update, Ok(LeaseAnswer::Held { output: held() }))
+                .unwrap_err();
+        assert_eq!(by_take, by_check);
+        assert_eq!(by_take.exit_code(), 3);
+        // bash `window_gate`, status 1, through `refuse3`:
+        //   will not $verb #$pr: another actor holds the merge window.
+        //     ${LEASE_OUT#refused: }
+        //     Wait for it to expire, or have them \`maintainer lease release --window\`.
+        assert_eq!(
+            by_take.to_string(),
+            "will not update #7: another actor holds the merge window.\n  the merge window held by run:other (run), \"merge #3\"; expires in 29m\n  Wait for it to expire, or have them `maintainer lease release --window`."
+        );
+    }
+
+    #[test]
+    fn an_unreadable_window_refuses_with_exit_1_because_the_question_was_not_answered() {
+        let refused = WindowOpen::from_take(
+            &pr(),
+            Action::Merge,
+            Ok(WindowTake::Unreadable { output: "not a lease".into() }),
+        )
+        .unwrap_err();
+        // bash: die "could not read the merge window, so I will not $verb #$pr:\n  $LEASE_OUT"
+        assert_eq!(refused.exit_code(), 1);
+        assert_eq!(
+            refused.to_string(),
+            "could not read the merge window, so I will not merge #7:\n  not a lease"
+        );
+        assert_eq!(
+            WindowOpen::from_check(
+                &pr(),
+                Action::Merge,
+                Ok(LeaseAnswer::Unreadable { output: "not a lease".into() })
+            )
+            .unwrap_err(),
+            refused
+        );
+    }
+
+    #[test]
+    fn a_missing_helper_refuses_the_window_and_names_the_gate() {
+        let refused = WindowOpen::from_take(&pr(), Action::Update, Err(HelperMissing)).unwrap_err();
+        assert_eq!(refused, GateDecision::WindowHelperMissing { pr: pr(), action: Action::Update });
+        assert_eq!(
+            WindowOpen::from_check(&pr(), Action::Update, Err(HelperMissing)).unwrap_err(),
+            refused
+        );
+        // bash `lease_ask "cannot tell whether the merge window is free, so I will not $verb #$pr:"`
+        assert_eq!(
+            refused.to_string(),
+            "cannot tell whether the merge window is free, so I will not update #7:\n  no `maintainer` helper beside maintainer-merge or on PATH.\n  Install the agent (./install.sh) or put `maintainer` on PATH, then retry."
+        );
+    }
+
+    #[test]
+    fn the_fake_records_the_window_calls_and_plays_their_scripts() {
+        let helper = FakeHelper::new();
+        helper.script_window_check(Script::always(Ok(LeaseAnswer::Free)));
+        helper
+            .script_window_take(Script::sequence([Ok(WindowTake::Took), Ok(WindowTake::Renewed)]));
+        helper.script_window_release(Script::always(Err(WindowReleaseFailed {
+            output: "refused".into(),
+        })));
+        assert_eq!(helper.window_check(), Ok(LeaseAnswer::Free));
+        assert_eq!(helper.window_take("update #7"), Ok(WindowTake::Took));
+        assert_eq!(helper.window_take("merge #7"), Ok(WindowTake::Renewed));
+        assert_eq!(helper.window_release(), Err(WindowReleaseFailed { output: "refused".into() }));
+        assert_eq!(
+            helper.calls(),
+            vec![
+                HelperCall::WindowCheck,
+                HelperCall::WindowTake { note: "update #7".into() },
+                HelperCall::WindowTake { note: "merge #7".into() },
+                HelperCall::WindowRelease,
+            ]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "unscripted call: no answer left for Helper::window_take")]
+    fn an_unscripted_window_take_panics() {
+        drop(FakeHelper::new().window_take("merge #7"));
     }
 
     #[test]

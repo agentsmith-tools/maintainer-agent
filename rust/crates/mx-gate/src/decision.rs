@@ -38,8 +38,9 @@ fn join_names(names: &[String]) -> String {
 
 /// A refusal of `maintainer-merge merge`, or of a step it shares with `update`.
 ///
-/// Every variant exits 1 ([`GateDecision::exit_code`]). A refusal is a value:
-/// the code that decides returns it, and only the binary's `main` prints it.
+/// Every variant exits 1 but [`GateDecision::WindowHeld`], which exits 3
+/// ([`GateDecision::exit_code`]). A refusal is a value: the code that decides
+/// returns it, and only the binary's `main` prints it.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum GateDecision {
     // ----- the command line -----
@@ -79,6 +80,32 @@ pub enum GateDecision {
     ///   $out"
     #[error("could not read the lease on #{pr}, so I will not {action} it:\n  {output}")]
     LeaseUnreadable { pr: PrNumber, action: Action, output: String },
+
+    // ----- the merge window: `maintainer lease take|check --window` -----
+    /// bash `window_gate`, no helper:
+    /// die "cannot tell whether the merge window is free, so I will not $verb #$pr:
+    ///   no \`maintainer\` helper beside $(basename "${BASH_SOURCE[0]}") or on PATH.
+    ///   Install the agent (./install.sh) or put \`maintainer\` on PATH, then retry."
+    #[error(
+        "cannot tell whether the merge window is free, so I will not {action} #{pr}:\n  no `maintainer` helper beside {PROGRAM} or on PATH.\n  Install the agent (./install.sh) or put `maintainer` on PATH, then retry."
+    )]
+    WindowHelperMissing { pr: PrNumber, action: Action },
+
+    /// bash `window_gate`, status 1: `refuse3`, which exits **3** like the author's refusal of
+    /// `update`, because the answer is "wait", and a retry now would get the same one:
+    /// will not $verb #$pr: another actor holds the merge window.
+    ///   ${LEASE_OUT#refused: }
+    ///   Wait for it to expire, or have them \`maintainer lease release --window\`.
+    #[error(
+        "will not {action} #{pr}: another actor holds the merge window.\n  {output}\n  Wait for it to expire, or have them `maintainer lease release --window`."
+    )]
+    WindowHeld { pr: PrNumber, action: Action, output: String },
+
+    /// bash `window_gate`, any other status:
+    /// die "could not read the merge window, so I will not $verb #$pr:
+    ///   $LEASE_OUT"
+    #[error("could not read the merge window, so I will not {action} #{pr}:\n  {output}")]
+    WindowUnreadable { pr: PrNumber, action: Action, output: String },
 
     // ----- the profile and the account -----
     /// bash `require_prod_globs`; the text is [`mx_suite::NoProdGlobs`]'s.
@@ -499,7 +526,8 @@ impl std::fmt::Display for Action {
 }
 
 impl GateDecision {
-    /// The process exit code. Every refusal of `merge` is `die`, which is 1.
+    /// The process exit code. Every refusal of `merge` is `die`, which is 1, except a merge window
+    /// another actor holds: bash `refuse3`, 3.
     ///
     /// The `match` has no `_` arm, so a new variant fails to compile until it
     /// says what its code is.
@@ -511,6 +539,8 @@ impl GateDecision {
             | Self::LeaseHelperMissing { .. }
             | Self::LeaseHeld { .. }
             | Self::LeaseUnreadable { .. }
+            | Self::WindowHelperMissing { .. }
+            | Self::WindowUnreadable { .. }
             | Self::NoProdGlobs
             | Self::IdentityUnconfirmed { .. }
             | Self::IdentityMismatch { .. }
@@ -560,6 +590,8 @@ impl GateDecision {
             | Self::EvidenceForOtherPr { .. }
             | Self::ConditionsForOtherPr { .. }
             | Self::ConditionsForOtherHead { .. } => 1,
+            // "Wait for it", not "retry": the same code `update` gives the author's refusal.
+            Self::WindowHeld { .. } => 3,
         }
     }
 
@@ -645,6 +677,9 @@ pub(crate) mod tests {
             GateDecision::EvidenceForOtherPr { .. } => 51,
             GateDecision::ConditionsForOtherPr { .. } => 52,
             GateDecision::ConditionsForOtherHead { .. } => 53,
+            GateDecision::WindowHelperMissing { .. } => 54,
+            GateDecision::WindowHeld { .. } => 55,
+            GateDecision::WindowUnreadable { .. } => 56,
         }
     }
 
@@ -901,13 +936,28 @@ pub(crate) mod tests {
                 GateDecision::ConditionsForOtherHead { expected: "aaa".into(), found: "bbb".into() },
                 "the conditions were gathered for head bbb, not aaa".into(),
             ),
+            // window_gate: no helper
+            (
+                GateDecision::WindowHelperMissing { pr: pr(), action: Action::Merge },
+                "cannot tell whether the merge window is free, so I will not merge #7:\n  no `maintainer` helper beside maintainer-merge or on PATH.\n  Install the agent (./install.sh) or put `maintainer` on PATH, then retry.".into(),
+            ),
+            // window_gate: status 1, through refuse3
+            (
+                GateDecision::WindowHeld { pr: pr(), action: Action::Merge, output: "the merge window held by run:other (run), \"update #3\"; expires in 29m".into() },
+                "will not merge #7: another actor holds the merge window.\n  the merge window held by run:other (run), \"update #3\"; expires in 29m\n  Wait for it to expire, or have them `maintainer lease release --window`.".into(),
+            ),
+            // window_gate: any other status
+            (
+                GateDecision::WindowUnreadable { pr: pr(), action: Action::Update, output: "not a lease".into() },
+                "could not read the merge window, so I will not update #7:\n  not a lease".into(),
+            ),
         ]
     }
 
     #[test]
     fn every_variant_has_exactly_one_sample() {
         let table = samples();
-        assert_eq!(table.len(), 54, "one row per variant");
+        assert_eq!(table.len(), 57, "one row per variant");
         for (at, (decision, _)) in table.iter().enumerate() {
             assert_eq!(rank(decision), at, "row {at} is out of order: {decision:?}");
         }
@@ -920,13 +970,14 @@ pub(crate) mod tests {
             assert_eq!(decision.to_string(), bash, "{decision:?}");
             checked += 1;
         }
-        assert_eq!(checked, 54);
+        assert_eq!(checked, 57);
     }
 
     #[test]
-    fn every_refusal_of_merge_exits_1() {
+    fn every_refusal_of_merge_exits_1_but_a_held_merge_window_exits_3() {
         for (decision, _) in samples() {
-            assert_eq!(decision.exit_code(), 1, "{decision:?}");
+            let want = if matches!(decision, GateDecision::WindowHeld { .. }) { 3 } else { 1 };
+            assert_eq!(decision.exit_code(), want, "{decision:?}");
         }
     }
 
@@ -999,11 +1050,12 @@ pub(crate) mod tests {
     fn interpolated_lines(rank: usize) -> &'static [&'static str] {
         match rank {
             3 => &["  #7 held by run:other (run)"],
-            4 => &["  not a lease"],
+            4 | 56 => &["  not a lease"],
             23 | 24 | 28 | 29 | 31 => &["  HTTP 502"],
             26 => &["  no profile"],
             40 => &["gh: HTTP 502"],
             48 => &["    crates/x/src/lib.rs", "    bin/y"],
+            55 => &["  the merge window held by run:other (run), \"update #3\"; expires in 29m"],
             _ => &[],
         }
     }
@@ -1033,7 +1085,11 @@ pub(crate) mod tests {
                     continue;
                 }
                 assert!(
-                    strong.iter().any(|bash| crate::anchor::matches_bash_line(bash, line)),
+                    strong.iter().any(|bash| crate::anchor::matches_bash_line(bash, line)
+                        || crate::anchor::matches_bash_line(
+                            bash,
+                            crate::anchor::strip_refuse3(line)
+                        )),
                     "{decision:?}: no die line of bin/maintainer-merge matches {line:?}"
                 );
                 checked_lines += 1;

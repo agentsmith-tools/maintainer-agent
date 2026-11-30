@@ -149,6 +149,29 @@ pub enum Progress {
     /// bash line 2226: `this command approves nothing. Read the diff, then decide.`
     #[error("this command approves nothing. Read the diff, then decide.")]
     RepostReview3,
+    /// bash `cmd_merge` at `POST=off`:
+    /// `         it would take the merge window first (note: merge $pr) and release it after the merge`
+    #[error(
+        "         it would take the merge window first (note: merge #{pr}) and release it after the merge"
+    )]
+    RehearsalMergeWindow { pr: PrNumber },
+    /// bash `cmd_update` at `POST=off`:
+    /// `         it would take the merge window first (note: update $pr) and keep it for the merge`
+    #[error(
+        "         it would take the merge window first (note: update #{pr}) and keep it for the merge"
+    )]
+    RehearsalUpdateWindow { pr: PrNumber },
+    /// bash `cmd_update`, the last line of a successful update:
+    /// `the merge window stays with you; \`maintainer-merge merge\` gives it back, and it expires on its own`
+    #[error(
+        "the merge window stays with you; `maintainer-merge merge` gives it back, and it expires on its own"
+    )]
+    WindowKept,
+    /// bash `window_release`, when giving the window back failed: the pull request it was for
+    /// has been dealt with, so this says so and carries on.
+    /// `could not give back the merge window; it expires on its own:\n    $LEASE_OUT`
+    #[error("could not give back the merge window; it expires on its own:\n    {output}")]
+    WindowNotGivenBack { output: String },
 }
 
 #[cfg(test)]
@@ -190,6 +213,10 @@ pub(crate) fn samples() -> Vec<(Progress, String)> {
             (Progress::RepostReview1 { nhead_8: "⟦nhead_8⟧".to_string() }, "The review must be re-posted at ⟦nhead_8⟧. That is allowed only if `git diff`, three-dot / tree-merge,".to_string()),
             (Progress::RepostReview2 { receipt_head_8: "⟦receipt_head_8⟧".to_string(), nhead_8: "⟦nhead_8⟧".to_string() }, "of the verified head ⟦receipt_head_8⟧ against ⟦nhead_8⟧ shows no production or workflow change;".to_string()),
             (Progress::RepostReview3, "this command approves nothing. Read the diff, then decide.".to_string()),
+            (Progress::RehearsalMergeWindow { pr: PrNumber::parse("7").unwrap() }, "         it would take the merge window first (note: merge #7) and release it after the merge".to_string()),
+            (Progress::RehearsalUpdateWindow { pr: PrNumber::parse("7").unwrap() }, "         it would take the merge window first (note: update #7) and keep it for the merge".to_string()),
+            (Progress::WindowKept, "the merge window stays with you; `maintainer-merge merge` gives it back, and it expires on its own".to_string()),
+            (Progress::WindowNotGivenBack { output: "⟦output⟧".to_string() }, "could not give back the merge window; it expires on its own:\n    ⟦output⟧".to_string()),
     ]
 }
 
@@ -237,13 +264,17 @@ mod tests {
             Progress::RepostReview1 { .. } => 33,
             Progress::RepostReview2 { .. } => 34,
             Progress::RepostReview3 => 35,
+            Progress::RehearsalMergeWindow { .. } => 36,
+            Progress::RehearsalUpdateWindow { .. } => 37,
+            Progress::WindowKept => 38,
+            Progress::WindowNotGivenBack { .. } => 39,
         }
     }
 
     #[test]
     fn every_variant_has_exactly_one_sample() {
         let table = samples();
-        assert_eq!(table.len(), 36, "one row per variant");
+        assert_eq!(table.len(), 40, "one row per variant");
         for (at, (value, _)) in table.iter().enumerate() {
             assert_eq!(rank(value), at, "row {at} is out of order: {value:?}");
         }

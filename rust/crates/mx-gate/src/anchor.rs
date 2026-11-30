@@ -109,8 +109,13 @@ pub(crate) fn strong_lines() -> Vec<String> {
     .expect("bin/maintainer-merge is two directories above rust/crates/mx-gate");
     let mut lines = bash_literal_lines(&source, "die \"");
     lines.extend(bash_literal_lines(&source, "say \""));
-    // `update_refuse3 "$pr" "<why>"` prints `will not update #N: <why>` and exits 3.
+    // `update_refuse3 "$pr" "<why>"` prints `will not update #N: <why>` and exits 3, and
+    // `refuse3 "$verb" "$pr" "<why>"` prints `will not <verb> #N: <why>` and exits 3.
     lines.extend(bash_literal_lines(&source, "update_refuse3 \"$pr\" \""));
+    lines.extend(bash_literal_lines(&source, "refuse3 \"$verb\" \"$pr\" \""));
+    // `lease_ask "<first line>" ...` is what a missing `maintainer` helper dies with, ahead of the
+    // two lines `lease_ask` adds.
+    lines.extend(bash_literal_lines(&source, "lease_ask \""));
     let strong: Vec<String> =
         lines.into_iter().filter(|line| line.replace('\0', "").trim().len() >= 5).collect();
     assert!(strong.len() > 100, "the scanner found {} lines; it read nothing", strong.len());
@@ -128,6 +133,7 @@ pub(crate) fn check_static_lines(texts: &[String]) {
             if line.contains("is not owner/repo[/dir] with plain segments") {
                 continue;
             }
+            let whole = line;
             let line = strip_refuse3(line);
             let mut bare = String::new();
             let mut in_value = false;
@@ -142,8 +148,12 @@ pub(crate) fn check_static_lines(texts: &[String]) {
             if bare.trim().is_empty() {
                 continue;
             }
+            // `will not merge #7: another actor has leased it.` is `lease_gate`'s whole line, and
+            // `will not update #7: <why>` is `refuse3`'s prefix on a line that is only `<why>`.
             assert!(
-                strong.iter().any(|bash| matches_bash_line(bash, line)),
+                strong
+                    .iter()
+                    .any(|bash| matches_bash_line(bash, line) || matches_bash_line(bash, whole)),
                 "no die or say line of bin/maintainer-merge matches {line:?}"
             );
             checked += 1;
@@ -152,9 +162,11 @@ pub(crate) fn check_static_lines(texts: &[String]) {
     assert!(checked > 0, "no line was compared");
 }
 
-/// `will not update #7: <why>` is `update_refuse3`'s own format; the bash literal is `<why>`.
-fn strip_refuse3(line: &str) -> &str {
+/// `will not update #7: <why>` is `update_refuse3`'s own format and `will not merge #7: <why>` is
+/// `refuse3`'s; the bash literal is `<why>`.
+pub(crate) fn strip_refuse3(line: &str) -> &str {
     line.strip_prefix("will not update #")
+        .or_else(|| line.strip_prefix("will not merge #"))
         .and_then(|rest| rest.split_once(": "))
         .map_or(line, |(_, why)| why)
 }

@@ -13,6 +13,7 @@ use crate::{
     DiffFailure, Exit, Fresh, GateDecision, GateGit, GhFailure, GhPort, HeadArg, Helper,
     HoldersFailure, IdentityPort, IssueNumber, LeaseFree, LockError, LockKind, LockPort,
     MergeState, Merger, Posting, Pr, ProductionDiff, Progress, Receipted, Say, UpdateRefusal,
+    WindowOpen,
 };
 use mx_core::{Fact, NonEmpty};
 use mx_ports::{Clock, Fs};
@@ -153,6 +154,49 @@ fn first_8(text: &str) -> String {
     text.chars().take(8).collect()
 }
 
+/// The merge window this call took, and gives back when it is dropped: bash `WINDOW_TOOK` and the
+/// EXIT trap that reads it. Every refusal after the take is a `?` or a `return Err`, and a drop is
+/// the one place that runs on all of them.
+///
+/// A window the actor already held, from an earlier `update`, is not this call's to give back, so
+/// the guard of such a call does nothing when it drops. [`WindowGuard::keep`] ends a guard that
+/// took a window and must leave it (an `update` that landed), and [`WindowGuard::give_back`] gives
+/// the window back whoever took it (a `merge` that landed).
+struct WindowGuard<'a> {
+    helper: &'a dyn Helper,
+    say: &'a dyn Say,
+    took: bool,
+}
+
+impl WindowGuard<'_> {
+    /// `update` landed: the actor keeps the window, and `merge` is what gives it back.
+    fn keep(mut self) {
+        self.took = false;
+    }
+
+    /// bash `window_release` after the merge: the window has done its job.
+    fn give_back(mut self) {
+        self.took = false;
+        self.release();
+    }
+
+    /// `maintainer lease release --window`. A failure is said and carried on from: the pull request
+    /// it was for has been dealt with, and the window expires on its own.
+    fn release(&self) {
+        if let Err(failed) = self.helper.window_release() {
+            self.say.say(&Progress::WindowNotGivenBack { output: failed.output });
+        }
+    }
+}
+
+impl Drop for WindowGuard<'_> {
+    fn drop(&mut self) {
+        if self.took {
+            self.release();
+        }
+    }
+}
+
 /// What a successful command leaves on standard output besides its progress lines.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Printed {
@@ -193,6 +237,19 @@ impl<'a> Gate<'a> {
     pub(crate) fn lease_gate(&self, pr: &crate::PrNumber, action: Action) -> R<LeaseFree> {
         LeaseFree::from_answer(pr, action, self.p.helper.lease_check(pr))
             .map_err(|d| Exit::from(&d))
+    }
+
+    /// bash `window_gate`: the merge window, asked after every other condition holds. At `POST=off`
+    /// it only checks, so a rehearsal refuses what a live call would refuse and takes nothing.
+    /// Live it takes the window in one call, with the note `update #N` or `merge #N`.
+    fn window_gate(&self, pr: &crate::PrNumber, action: Action) -> R<WindowGuard<'a>> {
+        let open = if self.cfg.posting == Posting::Off {
+            WindowOpen::from_check(pr, action, self.p.helper.window_check())
+        } else {
+            WindowOpen::from_take(pr, action, self.p.helper.window_take(&format!("{action} #{pr}")))
+        }
+        .map_err(|d| Exit::from(&d))?;
+        Ok(WindowGuard { helper: self.p.helper, say: self.p.say, took: open.took() })
     }
 
     /// `require_prod_globs`.
@@ -577,6 +634,8 @@ impl<'a> Gate<'a> {
 
         let fresh = self.receipt_fresh(pr, &head, &verified_head)?;
 
+        // The last of the conditions: the one repository-wide lease.
+        let window = self.window_gate(pr, Action::Merge)?;
         self.p.say.say(&Progress::AllConditionsHold {
             pr: pr.clone(),
             pass_n: board.pass().to_string(),
@@ -589,11 +648,15 @@ impl<'a> Gate<'a> {
 
         let Some(merger) = Merger::new(self.cfg.posting, self.p.gh) else {
             self.p.say.say(&Progress::RehearsalMergeNotMade);
+            self.p.say.say(&Progress::RehearsalMergeWindow { pr: pr.clone() });
             self.p.say.say(&Progress::RehearsalMergeHint);
             return Ok(());
         };
         merger.merge(mergeable).map_err(|d| Exit::from(&d))?;
         self.p.say.say(&Progress::Merged { pr: pr.clone() });
+        // The merge moved the base branch, so the window has done its job. There is no read-back:
+        // `gh pr merge` succeeding is the only confirmation the gate has ever had.
+        window.give_back();
         if closes_nothing {
             self.p.say.say(&Progress::ClosesNothing { pr: pr.clone() });
             self.p.say.say(&Progress::ClosesNothingHint);
@@ -706,6 +769,8 @@ impl<'a> Gate<'a> {
         if facts.cross_repository && !facts.maintainer_can_modify {
             return Err(refuse(UpdateRefusal::NeedsAuthorNoEdits { pr: pr.clone() }));
         }
+        // The last of the conditions: the one repository-wide lease.
+        let window = self.window_gate(pr, Action::Update)?;
         self.p.say.say(&Progress::UpdateConditionsHold {
             pr: pr.clone(),
             account: self.cfg.account.as_str().to_string(),
@@ -713,6 +778,7 @@ impl<'a> Gate<'a> {
         });
         if self.cfg.posting == Posting::Off {
             self.p.say.say(&Progress::RehearsalUpdateNotMade);
+            self.p.say.say(&Progress::RehearsalUpdateWindow { pr: pr.clone() });
             self.p.say.say(&Progress::RehearsalUpdateWouldRun {
                 repo_slug: self.cfg.slug.clone(),
                 pr: pr.clone(),
@@ -774,6 +840,7 @@ impl<'a> Gate<'a> {
                 nstate: if nstate.is_empty() { "unread".to_string() } else { nstate },
             }));
         }
+        window.keep();
         self.p.say.say(&Progress::Updated {
             pr: pr.clone(),
             nhead_8: first_8(&nhead),
@@ -794,6 +861,7 @@ impl<'a> Gate<'a> {
             });
             self.p.say.say(&Progress::RepostReview3);
         }
+        self.p.say.say(&Progress::WindowKept);
         Ok(())
     }
 }

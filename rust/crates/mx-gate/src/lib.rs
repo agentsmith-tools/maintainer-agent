@@ -32,6 +32,7 @@
 //! | `pr_or_die` | [`PrNumber::parse`] |
 //! | `[ ${#sha} -ge 7 ]` | [`HeadArg::parse`] |
 //! | `lease_gate` | [`Helper::lease_check`], then [`LeaseFree::from_answer`] |
+//! | `window_gate`, `window_release` | [`Helper::window_take`] or [`Helper::window_check`], then [`WindowOpen::from_take`] or [`WindowOpen::from_check`]; the window this call took is given back by [`Helper::window_release`] |
 //! | `require_prod_globs` | [`mx_suite::ProdGlobs`] and [`GateDecision::NoProdGlobs`] |
 //! | `identity` | [`IdentityPort::who_am_i`], then [`Confirmed::check`] |
 //! | `receipt_check` | `mx_receipt::Stored::check`, then [`Pr::replay`] |
@@ -94,6 +95,7 @@ pub use facts::{
 pub use gh::{FakeGh, GhCall, GhFailure, GhPort, Review, UpdateFacts};
 pub use helper::{
     FakeHelper, Helper, HelperCall, HelperMissing, HoldersFailure, LeaseAnswer, LeaseFree,
+    WindowOpen, WindowReleaseFailed, WindowTake,
 };
 pub use identity::{Confirmed, FakeIdentity, IdentityCall, IdentityPort, WhoAmI};
 pub use ids::{
