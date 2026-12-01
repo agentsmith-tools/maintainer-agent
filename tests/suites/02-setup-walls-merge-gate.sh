@@ -297,6 +297,9 @@ case "$1" in
 esac
 MEOF
 chmod +x "$tb/.local/bin/maintainer"
+# No user session: this test counts the toasts of one failure, and the overdue check of every run
+# (magent#335) would add one for each timer this host does not have.
+make_stub systemctl 'exit 1'
 # A backend failure with a message no classifier knows.
 make_stub claude 'echo "Segmentation fault in the model client" >&2; exit 1'
 : > "$tb/notify.log"
