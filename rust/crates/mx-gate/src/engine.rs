@@ -11,9 +11,9 @@
 use crate::{
     Account, Action, Approved, CheckBoard, ClaimsClear, Command, CommitId, Conditions, Confirmed,
     DiffFailure, Exit, Fresh, GateDecision, GateGit, GhFailure, GhPort, HeadArg, Helper,
-    HoldersFailure, IdentityPort, IssueNumber, LeaseFree, LockError, LockKind, LockPort,
-    MergeState, Merger, Posting, Pr, ProductionDiff, Progress, Receipted, Say, UpdateRefusal,
-    WindowOpen,
+    HoldersFailure, IdentityPort, IssueNumber, Landing, LeaseFree, LockError, LockKind, LockPort,
+    MergeState, Merger, Posting, Pr, ProductionDiff, Progress, QueueSettings, Receipted, Say,
+    UpdateRefusal, WindowOpen,
 };
 use mx_core::{Fact, NonEmpty};
 use mx_ports::{Clock, Fs};
@@ -81,6 +81,10 @@ pub struct GateConfig {
     pub readback_reads: Option<String>,
     /// `UPDATE_READBACK_WAIT`.
     pub readback_wait: Option<String>,
+    /// `MERGE_QUEUE_POLL_SECONDS`: seconds between the reads of a pull request in a merge queue.
+    pub queue_poll: Option<String>,
+    /// `MERGE_QUEUE_WAIT_SECONDS`: seconds `merge` waits for a queued pull request to read MERGED.
+    pub queue_wait: Option<String>,
 }
 
 impl GateConfig {
@@ -115,7 +119,7 @@ pub struct Ports<'a> {
     pub dirs: &'a dyn Dirs,
     /// The progress lines of standard output.
     pub say: &'a dyn Say,
-    /// The sleep between read-backs of `update`.
+    /// The sleep between read-backs of `update` and between the reads of a queued pull request.
     pub clock: &'a dyn Clock,
     /// `recorded_at` and `recorded_by`.
     pub stamps: &'a dyn StampSource,
@@ -250,6 +254,64 @@ impl<'a> Gate<'a> {
         }
         .map_err(|d| Exit::from(&d))?;
         Ok(WindowGuard { helper: self.p.helper, say: self.p.say, took: open.took() })
+    }
+
+    /// bash `queue_detect`: how the base branch of `pr` takes a merge. It fails closed. A base
+    /// branch or a list of rules that could not be read is neither "queue" nor "no queue", and
+    /// calling it "no queue" would run the `gh pr merge` of a branch that needs one, so it
+    /// refuses. An empty list from a read that worked is a branch with no rules: no queue.
+    fn landing(&self, pr: &crate::PrNumber, action: Action) -> R<Landing> {
+        let base =
+            self.p.gh.base_ref(pr).ok().filter(|base| !base.is_empty()).ok_or_else(|| {
+                Exit::from(&GateDecision::QueueBaseUnreadable { pr: pr.clone(), action })
+            })?;
+        let types = self.p.gh.branch_rule_types(&base).map_err(|failure| {
+            Exit::from(&GateDecision::QueueRulesUnreadable {
+                pr: pr.clone(),
+                base: base.clone(),
+                action,
+                output: failure.output,
+            })
+        })?;
+        Ok(Landing::from_rules(&types))
+    }
+
+    /// bash `queue_settings`: the two settings of the wait, read before anything is enqueued.
+    fn queue_settings(&self, pr: &crate::PrNumber) -> R<QueueSettings> {
+        QueueSettings::parse(self.cfg.queue_poll.as_deref(), self.cfg.queue_wait.as_deref())
+            .map_err(|bad| {
+                Exit::from(&GateDecision::QueueSettingInvalid {
+                    pr: pr.clone(),
+                    name: bad.name.to_string(),
+                    value: bad.value,
+                })
+            })
+    }
+
+    /// bash `queue_wait`: reads `pr` every poll interval until it says MERGED, for at most the
+    /// wait by the clock. `Ok` only for MERGED. CLOSED ends it at once, and a read that failed, an
+    /// empty one and any other state are "not yet", never MERGED. Whatever ends it, the caller
+    /// returns with the receipt kept, and the window guard gives back a window this call took.
+    fn queue_wait(&self, pr: &crate::PrNumber, settings: &QueueSettings) -> R<()> {
+        let started = self.p.clock.now_unix();
+        loop {
+            let state = self.p.gh.pr_state(pr).unwrap_or_default();
+            match state.as_str() {
+                "MERGED" => return Ok(()),
+                "CLOSED" => {
+                    return Err(Exit::from(&GateDecision::QueueClosed { pr: pr.clone() }));
+                }
+                _ => {}
+            }
+            if self.p.clock.now_unix().saturating_sub(started) >= settings.wait_seconds() {
+                return Err(Exit::from(&GateDecision::QueueNotMerged {
+                    pr: pr.clone(),
+                    seen: if state.is_empty() { "unread".to_string() } else { state },
+                    wait: settings.wait_text().to_string(),
+                }));
+            }
+            self.p.clock.sleep(Duration::from_secs(settings.poll_seconds()));
+        }
     }
 
     /// `require_prod_globs`.
@@ -634,6 +696,14 @@ impl<'a> Gate<'a> {
 
         let fresh = self.receipt_fresh(pr, &head, &verified_head)?;
 
+        // Does the base branch use a merge queue? Asked before the window, so a read that fails
+        // refuses without holding it.
+        let landing = self.landing(pr, Action::Merge)?;
+        let queue = match landing {
+            Landing::Queue => Some(self.queue_settings(pr)?),
+            Landing::Direct => None,
+        };
+
         // The last of the conditions: the one repository-wide lease.
         let window = self.window_gate(pr, Action::Merge)?;
         self.p.say.say(&Progress::AllConditionsHold {
@@ -649,13 +719,25 @@ impl<'a> Gate<'a> {
         let Some(merger) = Merger::new(self.cfg.posting, self.p.gh) else {
             self.p.say.say(&Progress::RehearsalMergeNotMade);
             self.p.say.say(&Progress::RehearsalMergeWindow { pr: pr.clone() });
+            if let Some(queue) = &queue {
+                self.p.say.say(&Progress::RehearsalMergeQueue {
+                    pr: pr.clone(),
+                    wait: queue.wait_text().to_string(),
+                });
+            }
             self.p.say.say(&Progress::RehearsalMergeHint);
             return Ok(());
         };
-        merger.merge(mergeable).map_err(|d| Exit::from(&d))?;
+        merger.merge(mergeable, landing).map_err(|d| Exit::from(&d))?;
+        if let Some(queue) = &queue {
+            // The call above only enqueued the pull request. Read it back until it is MERGED.
+            self.p.say.say(&Progress::Enqueued { pr: pr.clone() });
+            self.queue_wait(pr, queue)?;
+        }
         self.p.say.say(&Progress::Merged { pr: pr.clone() });
-        // The merge moved the base branch, so the window has done its job. There is no read-back:
-        // `gh pr merge` succeeding is the only confirmation the gate has ever had.
+        // The base branch has moved, so the window has done its job. Without a queue `gh pr merge`
+        // succeeding is the confirmation; with one, the read above is, and the window is held
+        // until then.
         window.give_back();
         if closes_nothing {
             self.p.say.say(&Progress::ClosesNothing { pr: pr.clone() });
@@ -712,6 +794,13 @@ impl<'a> Gate<'a> {
         let head = CommitId::parse_full(&facts.head).map_err(|_| {
             refuse(UpdateRefusal::HeadNotFull { pr: pr.clone(), head: facts.head.clone() })
         })?;
+
+        // A merge queue builds every group on top of the base branch, so a pull request there is
+        // never BEHIND and Update branch has nothing to do. It comes before the window is asked
+        // for, so nothing is held after it, and it does not depend on the state read above.
+        if self.landing(pr, Action::Update)? == Landing::Queue {
+            return Err(refuse(UpdateRefusal::MergeQueue { pr: pr.clone() }));
+        }
 
         match &facts.state {
             MergeState::Behind => {}

@@ -107,6 +107,46 @@ pub enum GateDecision {
     #[error("could not read the merge window, so I will not {action} #{pr}:\n  {output}")]
     WindowUnreadable { pr: PrNumber, action: Action, output: String },
 
+    // ----- the merge queue: `queue_detect`, `queue_settings`, `queue_wait` -----
+    /// bash `queue_detect`, the base branch of the pull request could not be read (the read
+    /// failed or answered nothing): neither "queue" nor "no queue", so the gate does not go on.
+    /// die "could not read the base branch of #$pr, so I cannot tell whether it uses a merge queue and will not $verb it"
+    #[error(
+        "could not read the base branch of #{pr}, so I cannot tell whether it uses a merge queue and will not {action} it"
+    )]
+    QueueBaseUnreadable { pr: PrNumber, action: Action },
+
+    /// bash `queue_detect`, the rules of the base branch could not be read. An empty list from a
+    /// read that worked is "no queue"; a read that failed is this refusal, never that answer.
+    /// die "could not read the rules of $QUEUE_BASE, so I cannot tell whether #$pr uses a merge queue and will not $verb it:
+    ///   $rules"
+    #[error(
+        "could not read the rules of {base}, so I cannot tell whether #{pr} uses a merge queue and will not {action} it:\n  {output}"
+    )]
+    QueueRulesUnreadable { pr: PrNumber, base: String, action: Action, output: String },
+
+    /// bash `queue_settings`: a setting of the wait that is not a whole number of seconds,
+    /// refused before anything is enqueued.
+    /// die "$name is '${!name:-}', not a whole number of seconds, so I will not enqueue #$1"
+    #[error("{name} is '{value}', not a whole number of seconds, so I will not enqueue #{pr}")]
+    QueueSettingInvalid { pr: PrNumber, name: String, value: String },
+
+    /// bash `queue_wait`: a read shows the enqueued pull request CLOSED.
+    /// die "#$pr was enqueued and then closed without being merged. Nothing was merged; the receipt is kept."
+    #[error(
+        "#{pr} was enqueued and then closed without being merged. Nothing was merged; the receipt is kept."
+    )]
+    QueueClosed { pr: PrNumber },
+
+    /// bash `queue_wait`, the deadline: the state read was not MERGED when the wait ran out.
+    /// `seen` is the last state, or `unread` when no read worked.
+    /// die "#$pr was enqueued and is not merged: its state reads '$seen' after waiting up to $QUEUE_WAIT seconds.
+    ///   The group may still be running, or the entry left the queue. The receipt is kept; read the pull request before acting on it."
+    #[error(
+        "#{pr} was enqueued and is not merged: its state reads '{seen}' after waiting up to {wait} seconds.\n  The group may still be running, or the entry left the queue. The receipt is kept; read the pull request before acting on it."
+    )]
+    QueueNotMerged { pr: PrNumber, seen: String, wait: String },
+
     // ----- the profile and the account -----
     /// bash `require_prod_globs`; the text is [`mx_suite::NoProdGlobs`]'s.
     #[error(
@@ -541,6 +581,11 @@ impl GateDecision {
             | Self::LeaseUnreadable { .. }
             | Self::WindowHelperMissing { .. }
             | Self::WindowUnreadable { .. }
+            | Self::QueueBaseUnreadable { .. }
+            | Self::QueueRulesUnreadable { .. }
+            | Self::QueueSettingInvalid { .. }
+            | Self::QueueClosed { .. }
+            | Self::QueueNotMerged { .. }
             | Self::NoProdGlobs
             | Self::IdentityUnconfirmed { .. }
             | Self::IdentityMismatch { .. }
@@ -680,6 +725,11 @@ pub(crate) mod tests {
             GateDecision::WindowHelperMissing { .. } => 54,
             GateDecision::WindowHeld { .. } => 55,
             GateDecision::WindowUnreadable { .. } => 56,
+            GateDecision::QueueBaseUnreadable { .. } => 57,
+            GateDecision::QueueRulesUnreadable { .. } => 58,
+            GateDecision::QueueSettingInvalid { .. } => 59,
+            GateDecision::QueueClosed { .. } => 60,
+            GateDecision::QueueNotMerged { .. } => 61,
         }
     }
 
@@ -951,13 +1001,38 @@ pub(crate) mod tests {
                 GateDecision::WindowUnreadable { pr: pr(), action: Action::Update, output: "not a lease".into() },
                 "could not read the merge window, so I will not update #7:\n  not a lease".into(),
             ),
+            // queue_detect: the base branch could not be read
+            (
+                GateDecision::QueueBaseUnreadable { pr: pr(), action: Action::Merge },
+                "could not read the base branch of #7, so I cannot tell whether it uses a merge queue and will not merge it".into(),
+            ),
+            // queue_detect: the rules of the base branch could not be read
+            (
+                GateDecision::QueueRulesUnreadable { pr: pr(), base: "main".into(), action: Action::Update, output: "gh: HTTP 502".into() },
+                "could not read the rules of main, so I cannot tell whether #7 uses a merge queue and will not update it:\n  gh: HTTP 502".into(),
+            ),
+            // queue_settings: a tunable that is not a whole number of seconds
+            (
+                GateDecision::QueueSettingInvalid { pr: pr(), name: "MERGE_QUEUE_WAIT_SECONDS".into(), value: "soon".into() },
+                "MERGE_QUEUE_WAIT_SECONDS is 'soon', not a whole number of seconds, so I will not enqueue #7".into(),
+            ),
+            // queue_wait: the pull request was closed in the queue
+            (
+                GateDecision::QueueClosed { pr: pr() },
+                "#7 was enqueued and then closed without being merged. Nothing was merged; the receipt is kept.".into(),
+            ),
+            // queue_wait: the deadline
+            (
+                GateDecision::QueueNotMerged { pr: pr(), seen: "OPEN".into(), wait: "1500".into() },
+                "#7 was enqueued and is not merged: its state reads 'OPEN' after waiting up to 1500 seconds.\n  The group may still be running, or the entry left the queue. The receipt is kept; read the pull request before acting on it.".into(),
+            ),
         ]
     }
 
     #[test]
     fn every_variant_has_exactly_one_sample() {
         let table = samples();
-        assert_eq!(table.len(), 57, "one row per variant");
+        assert_eq!(table.len(), 62, "one row per variant");
         for (at, (decision, _)) in table.iter().enumerate() {
             assert_eq!(rank(decision), at, "row {at} is out of order: {decision:?}");
         }
@@ -970,7 +1045,7 @@ pub(crate) mod tests {
             assert_eq!(decision.to_string(), bash, "{decision:?}");
             checked += 1;
         }
-        assert_eq!(checked, 57);
+        assert_eq!(checked, 62);
     }
 
     #[test]
@@ -1051,6 +1126,7 @@ pub(crate) mod tests {
         match rank {
             3 => &["  #7 held by run:other (run)"],
             4 | 56 => &["  not a lease"],
+            58 => &["  gh: HTTP 502"],
             23 | 24 | 28 | 29 | 31 => &["  HTTP 502"],
             26 => &["  no profile"],
             40 => &["gh: HTTP 502"],

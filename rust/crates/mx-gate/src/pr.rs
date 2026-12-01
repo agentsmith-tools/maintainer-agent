@@ -66,7 +66,7 @@
 //!
 //! ```compile_fail,E0308
 //! fn merge_without_conditions(merger: &mx_gate::Merger<'_>, pr: mx_gate::Pr<mx_gate::Receipted>) {
-//!     let _ = merger.merge(pr);
+//!     let _ = merger.merge(pr, mx_gate::Landing::Direct);
 //! }
 //! ```
 //!
@@ -111,7 +111,7 @@
 //!
 //! ```compile_fail,E0061
 //! fn shortcut(gh: &dyn mx_gate::GhPort, pr: &mx_gate::PrNumber, head: &mx_gate::CommitId) {
-//!     let _ = gh.merge(pr, head);
+//!     let _ = gh.merge(pr, head, mx_gate::Landing::Direct);
 //! }
 //! ```
 //!
@@ -122,8 +122,8 @@
 //! ```
 
 use crate::{
-    Approved, CommitId, Confirmed, Fresh, GateDecision, GhPort, GreenBoard, LeaseFree, PrNumber,
-    StateClear,
+    Approved, CommitId, Confirmed, Fresh, GateDecision, GhPort, GreenBoard, Landing, LeaseFree,
+    PrNumber, StateClear,
 };
 use mx_receipt::{Key, Receipt, Signed, Unsigned};
 use std::path::Path;
@@ -494,13 +494,14 @@ impl<'a> Merger<'a> {
         }
     }
 
-    /// `gh pr merge <n> --squash --delete-branch --match-head-commit <head>`,
-    /// pinned to the head the conditions were read at. A refusal by `gh` is
-    /// [`GateDecision::MergeFailed`]; the adapter has already shown what `gh` said.
-    pub fn merge(&self, pr: Pr<Mergeable>) -> Result<Merged, GateDecision> {
+    /// `gh pr merge <n> --squash [--delete-branch] --match-head-commit <head>`,
+    /// pinned to the head the conditions were read at. `landing` says whether the base branch has
+    /// a merge queue: then the call only enqueues, and `--delete-branch` is left out. A refusal by
+    /// `gh` is [`GateDecision::MergeFailed`]; the adapter has already shown what `gh` said.
+    pub fn merge(&self, pr: Pr<Mergeable>, landing: Landing) -> Result<Merged, GateDecision> {
         let Pr { number, state } = pr;
         self.gh
-            .merge(&number, &state.head, SpendToken::new())
+            .merge(&number, &state.head, landing, SpendToken::new())
             .map_err(|failure| GateDecision::MergeFailed { output: failure.output })?;
         Ok(Merged { number, head: state.head })
     }
@@ -803,11 +804,30 @@ mod tests {
         let gh = FakeGh::new();
         gh.script_merge(Script::always(Ok(())));
         let live = Merger::new(Posting::On, &gh).unwrap();
-        let done = live.merge(mergeable("7")).unwrap();
+        let done = live.merge(mergeable("7"), Landing::Direct).unwrap();
         assert_eq!((done.number(), done.head()), (&number("7"), &CommitId::parse(HEAD).unwrap()));
         assert_eq!(
             gh.calls(),
-            vec![GhCall::Merge { pr: number("7"), head: CommitId::parse(HEAD).unwrap() }]
+            vec![GhCall::Merge {
+                pr: number("7"),
+                head: CommitId::parse(HEAD).unwrap(),
+                landing: Landing::Direct
+            }]
+        );
+    }
+
+    #[test]
+    fn a_queued_merge_is_the_same_call_with_the_landing_the_rules_gave() {
+        let gh = FakeGh::new();
+        gh.script_merge(Script::always(Ok(())));
+        Merger::new(Posting::On, &gh).unwrap().merge(mergeable("7"), Landing::Queue).unwrap();
+        assert_eq!(
+            gh.calls(),
+            vec![GhCall::Merge {
+                pr: number("7"),
+                head: CommitId::parse(HEAD).unwrap(),
+                landing: Landing::Queue
+            }]
         );
     }
 
@@ -818,7 +838,10 @@ mod tests {
             exit: 1,
             output: "head branch was modified".into(),
         })));
-        let refused = Merger::new(Posting::On, &gh).unwrap().merge(mergeable("7")).unwrap_err();
+        let refused = Merger::new(Posting::On, &gh)
+            .unwrap()
+            .merge(mergeable("7"), Landing::Direct)
+            .unwrap_err();
         assert_eq!(
             refused,
             GateDecision::MergeFailed { output: "head branch was modified".into() }

@@ -36,6 +36,8 @@ E = "crates/mx-gate/src/engine.rs"
 H = "crates/mx-gate/src/helper.rs"
 D = "crates/mx-gate/src/decision.rs"
 P = "crates/mx-gate/src/progress.rs"
+Q = "crates/mx-gate/src/queue.rs"
+U = "crates/mx-gate/src/update.rs"
 
 RUN_FIRST = "        self.stage_gate(tree)?;\n        match self.p.sandbox.run_container(spec, log) {"
 MUTANTS = [
@@ -89,6 +91,27 @@ MUTANTS = [
  ("N17", P, "the merge window stays with you; `maintainer-merge merge` gives it back, and it expires on its own\"\n    )]\n    WindowKept", "the merge window stays with you; `maintainer-merge merge` gives it back\"\n    )]\n    WindowKept", "the kept-window line is not the bash line"),
  ("N18", D, "will not {action} #{pr}: another actor holds the merge window.", "will not {action} #{pr}: another actor has the merge window.", "the held-window refusal is not the bash refusal"),
  ("N19", R, "        if ran.ok() { Ok(()) } else { Err(WindowReleaseFailed { output: ran.merged() }) }", "        let _ = ran;\n        Ok(())", "a release the helper refused is read as done"),
+ # The merge queue (issue 317): queue_detect, queue_settings and queue_wait of the bash gate, in the engine and its adapters.
+ ("Q01", E, "            self.p.say.say(&Progress::Enqueued { pr: pr.clone() });\n", "            self.p.say.say(&Progress::Enqueued { pr: pr.clone() });\n            self.p.say.say(&Progress::Merged { pr: pr.clone() });\n", "merged is said before the read-back"),
+ ("Q02", E, "            if self.p.clock.now_unix().saturating_sub(started) >= settings.wait_seconds() {", "            if false {", "the wait has no deadline"),
+ ("Q03", E, "        let types = self.p.gh.branch_rule_types(&base).map_err(|failure| {", "        let types = self.p.gh.branch_rule_types(&base).or_else(|failure| -> Result<Vec<String>, crate::GhFailure> {\n            drop(failure);\n            Ok(Vec::new())\n        }).map_err(|failure| {", "rules that cannot be read are read as no queue"),
+ ("Q04", R, '        if landing.deletes_branch() {\n            args.push("--delete-branch");\n        }', '        {\n            args.push("--delete-branch");\n        }', "the merge into a queue keeps --delete-branch"),
+ ("Q05", Q, "        self == Self::Direct\n", "        true\n", "a queue still deletes the branch"),
+ ("Q06", E, "        window.give_back();\n        if closes_nothing {", "        window.keep();\n        if closes_nothing {", "a merge that reads MERGED never gives the window back"),
+ ("Q07", E, "            self.queue_wait(pr, queue)?;\n", "            window.release();\n            self.queue_wait(pr, queue)?;\n", "the window goes back before the wait"),
+ ("Q08", E, "        drop(self.p.fs.remove(&receipt_path(&self.cfg.receipts(), pr.as_arg())));\n", "        let _ = ();\n", "a merged pull request keeps its receipt"),
+ ("Q09", E, '                "MERGED" => return Ok(()),', '                "MERGED" | "CLOSED" => return Ok(()),', "a closed pull request is read as merged"),
+ ("Q10", E, "            let state = self.p.gh.pr_state(pr).unwrap_or_default();", '            let state = self.p.gh.pr_state(pr).unwrap_or_else(|_| "MERGED".to_string());', "a state that cannot be read is read as merged"),
+ ("Q11", E, "        if self.landing(pr, Action::Update)? == Landing::Queue {", "        if self.landing(pr, Action::Update)? == Landing::Direct && false {", "an update on a branch with a queue goes on"),
+ ("Q12", U, "            Self::NeedsAuthorNoEdits { .. }\n            | Self::NeedsAuthorNoPush { .. }\n            | Self::MergeQueue { .. } => 3,", "            Self::NeedsAuthorNoEdits { .. } | Self::NeedsAuthorNoPush { .. } => 3,\n            Self::MergeQueue { .. } => 1,", "the update refusal for a queue exits 1 and not 3"),
+ ("Q13", Q, "        if types.iter().any(|t| t == MERGE_QUEUE_RULE_TYPE) {", "        if types.iter().any(|t| t.contains(MERGE_QUEUE_RULE_TYPE)) {", "a type that contains the word is read as the queue"),
+ ("Q14", Q, "            out.push('%');\n", "            out.push(char::from(byte));\n            out.push('%');\n", "the branch is not percent-encoded"),
+ ("Q15", Q, "            let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());", "            let digits = true;", "a setting is not checked for digits"),
+ ("Q16", E, "            Landing::Queue => Some(self.queue_settings(pr)?),", '            Landing::Queue => Some(QueueSettings::parse(Some("20"), Some("1500")).unwrap()),', "the queue settings are not read"),
+ ("Q17", E, "            if let Some(queue) = &queue {\n                self.p.say.say(&Progress::RehearsalMergeQueue {", "            if let Some(queue) = None::<&QueueSettings> {\n                self.p.say.say(&Progress::RehearsalMergeQueue {", "a rehearsal under a queue does not say it would enqueue"),
+ ("Q18", R, '        let ran = self.gh(&["api", "--paginate", &path, "--jq", ".[].type"], GH_TIMEOUT);', '        let ran = self.gh(&["api", &path, "--jq", ".[].type"], GH_TIMEOUT);', "the real rules read is not paginated"),
+ ("Q19", E, "        let landing = self.landing(pr, Action::Merge)?;\n", "        let landing = Landing::Direct;\n", "merge never asks whether the base branch has a queue"),
+ ("Q20", D, "\"{name} is '{value}', not a whole number of seconds, so I will not enqueue #{pr}\"", "\"{name} is '{value}', not a number, so I will not enqueue #{pr}\"", "the setting refusal is not the bash refusal"),
 ]
 
 

@@ -167,6 +167,17 @@ pub enum Progress {
         "the merge window stays with you; `maintainer-merge merge` gives it back, and it expires on its own"
     )]
     WindowKept,
+    /// bash `cmd_merge` under a merge queue, after `gh pr merge` enqueued the pull request and
+    /// before the first read of its state: `enqueued #$pr`. It is not a merge: `merged #N` follows
+    /// only a read that shows MERGED.
+    #[error("enqueued #{pr}")]
+    Enqueued { pr: PrNumber },
+    /// bash `cmd_merge` at `POST=off` under a merge queue:
+    /// `         the base branch uses a merge queue: it would enqueue #$pr and wait up to $QUEUE_WAIT seconds for it to read MERGED`
+    #[error(
+        "         the base branch uses a merge queue: it would enqueue #{pr} and wait up to {wait} seconds for it to read MERGED"
+    )]
+    RehearsalMergeQueue { pr: PrNumber, wait: String },
     /// bash `window_release`, when giving the window back failed: the pull request it was for
     /// has been dealt with, so this says so and carries on.
     /// `could not give back the merge window; it expires on its own:\n    $LEASE_OUT`
@@ -217,6 +228,8 @@ pub(crate) fn samples() -> Vec<(Progress, String)> {
             (Progress::RehearsalUpdateWindow { pr: PrNumber::parse("7").unwrap() }, "         it would take the merge window first (note: update #7) and keep it for the merge".to_string()),
             (Progress::WindowKept, "the merge window stays with you; `maintainer-merge merge` gives it back, and it expires on its own".to_string()),
             (Progress::WindowNotGivenBack { output: "⟦output⟧".to_string() }, "could not give back the merge window; it expires on its own:\n    ⟦output⟧".to_string()),
+            (Progress::Enqueued { pr: PrNumber::parse("7").unwrap() }, "enqueued #7".to_string()),
+            (Progress::RehearsalMergeQueue { pr: PrNumber::parse("7").unwrap(), wait: "⟦wait⟧".to_string() }, "         the base branch uses a merge queue: it would enqueue #7 and wait up to ⟦wait⟧ seconds for it to read MERGED".to_string()),
     ]
 }
 
@@ -268,13 +281,15 @@ mod tests {
             Progress::RehearsalUpdateWindow { .. } => 37,
             Progress::WindowKept => 38,
             Progress::WindowNotGivenBack { .. } => 39,
+            Progress::Enqueued { .. } => 40,
+            Progress::RehearsalMergeQueue { .. } => 41,
         }
     }
 
     #[test]
     fn every_variant_has_exactly_one_sample() {
         let table = samples();
-        assert_eq!(table.len(), 40, "one row per variant");
+        assert_eq!(table.len(), 42, "one row per variant");
         for (at, (value, _)) in table.iter().enumerate() {
             assert_eq!(rank(value), at, "row {at} is out of order: {value:?}");
         }

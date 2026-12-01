@@ -7,9 +7,9 @@
 
 use crate::{
     Account, CommitId, DiffFailure, Dirs, GateGit, GateStage, GhFailure, GhPort, Helper,
-    HelperMissing, HoldersFailure, IdentityPort, IssueNumber, LeaseAnswer, LockError, LockGuard,
-    LockPort, MergeState, PROGRAM, PrNumber, Progress, Review, RuntimeProbe, Say, SpendToken,
-    StampSource, UpdateFacts, WhoAmI, WindowReleaseFailed, WindowTake,
+    HelperMissing, HoldersFailure, IdentityPort, IssueNumber, Landing, LeaseAnswer, LockError,
+    LockGuard, LockPort, MergeState, PROGRAM, PrNumber, Progress, Review, RuntimeProbe, Say,
+    SpendToken, StampSource, UpdateFacts, WhoAmI, WindowReleaseFailed, WindowTake,
 };
 use mx_core::Fact;
 use mx_ports::{Clock, Fs, FsError, GitError, Proc, ProcExit, ProcSpec};
@@ -195,6 +195,26 @@ impl GhPort for RealGh<'_> {
 
     fn base_ref(&self, pr: &PrNumber) -> Result<String, GhFailure> {
         self.view(pr, "baseRefName", ".baseRefName")
+    }
+
+    fn branch_rule_types(&self, base: &str) -> Result<Vec<String>, GhFailure> {
+        let path = format!("repos/{}/rules/branches/{}", self.slug, crate::encode_branch(base));
+        let ran = self.gh(&["api", "--paginate", &path, "--jq", ".[].type"], GH_TIMEOUT);
+        if ran.ok() {
+            Ok(lines(&ran.stdout))
+        } else {
+            Err(GhFailure { exit: ran.code, output: ran.merged() })
+        }
+    }
+
+    fn pr_state(&self, pr: &PrNumber) -> Result<String, GhFailure> {
+        // `2>/dev/null` in the bash: a read that fails is "not yet" to the wait, and its words
+        // would only get between the lines of the progress.
+        let ran = self.gh(
+            &["pr", "view", pr.as_arg(), "--repo", &self.slug, "--json", "state", "--jq", ".state"],
+            GH_TIMEOUT,
+        );
+        if ran.ok() { Ok(ran.out()) } else { Err(GhFailure { exit: ran.code, output: ran.out() }) }
     }
 
     fn merge_state(&self, pr: &PrNumber) -> Result<String, GhFailure> {
@@ -420,21 +440,21 @@ impl GhPort for RealGh<'_> {
         if ran.ok() { Ok(()) } else { Err(GhFailure { exit: ran.code, output: ran.merged() }) }
     }
 
-    fn merge(&self, pr: &PrNumber, head: &CommitId, _spend: SpendToken) -> Result<(), GhFailure> {
-        let ran = self.gh(
-            &[
-                "pr",
-                "merge",
-                pr.as_arg(),
-                "--repo",
-                &self.slug,
-                "--squash",
-                "--delete-branch",
-                "--match-head-commit",
-                head.as_str(),
-            ],
-            MERGE_TIMEOUT,
-        );
+    fn merge(
+        &self,
+        pr: &PrNumber,
+        head: &CommitId,
+        landing: Landing,
+        _spend: SpendToken,
+    ) -> Result<(), GhFailure> {
+        // `gh` refuses --delete-branch on a branch with a merge queue, so the flag goes with
+        // `Direct` only.
+        let mut args = vec!["pr", "merge", pr.as_arg(), "--repo", &self.slug, "--squash"];
+        if landing.deletes_branch() {
+            args.push("--delete-branch");
+        }
+        args.extend(["--match-head-commit", head.as_str()]);
+        let ran = self.gh(&args, MERGE_TIMEOUT);
         // gh's own words reach the terminal on their own in the bash, between the gate's
         // "approved" line and its "merged" line.
         {

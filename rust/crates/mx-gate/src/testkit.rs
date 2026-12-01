@@ -3,14 +3,16 @@
 //! the gate then does.
 
 use crate::{
-    Account, Dirs, Exit, FakeGateGit, FakeGateStage, FakeGh, FakeHelper, FakeIdentity,
-    FakeLockPort, FakeSay, Gate, GateConfig, LeaseAnswer, Ports, Posting, PrNumber, RuntimeProbe,
-    StampSource, VerifySettings, WhoAmI, WindowTake,
+    Account, CommitId, Dirs, Exit, FakeGateGit, FakeGateStage, FakeGh, FakeHelper, FakeIdentity,
+    FakeLockPort, FakeSay, Gate, GateConfig, GhFailure, GhPort, HelperCall, Landing, LeaseAnswer,
+    Ports, Posting, PrNumber, Review, RuntimeProbe, SpendToken, StampSource, UpdateFacts,
+    VerifySettings, WhoAmI, WindowTake,
 };
 use mx_ports::{EffectLog, FakeClock, FakeFs, Script};
 use mx_receipt::{DependencyFacts, FoldBase, Key, Part, Receipt, Signed, Stamp};
 use mx_sandbox::FakeSandbox;
 use mx_suite::{FakeSelector, FakeSuiteHost, ProdGlobs, Runtime};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -138,6 +140,8 @@ impl World {
                 has_suite_host: true,
                 readback_reads: Some("3".into()),
                 readback_wait: Some("0".into()),
+                queue_poll: Some("20".into()),
+                queue_wait: Some("1500".into()),
             },
             gh: FakeGh::new(),
             git: FakeGateGit::new(),
@@ -180,6 +184,16 @@ impl World {
         world.gh.script_closing_issues(Script::always(Ok(Vec::new())));
         world.gh.script_checks(Script::always(Ok(r#"[{"name":"ci","bucket":"pass"}]"#.into())));
         world.gh.script_merge(Script::always(Ok(())));
+        // The base branch has rules and none of them is a merge queue; a test that wants a queue
+        // scripts `branch_rules` and `pr_state` itself. `pr_state` stays unscripted here, so a gate
+        // that reads the state of a pull request it did not enqueue panics.
+        world.gh.script_base_ref(Script::always(Ok("main".into())));
+        world.gh.script_branch_rules(Script::always(Ok(vec![
+            "deletion".to_string(),
+            "non_fast_forward".to_string(),
+            "pull_request".to_string(),
+            "required_status_checks".to_string(),
+        ])));
         world.git.script_fetch_ref(Script::always(Ok(())));
         world.git.script_rev_parse(Script::always(Ok(HEAD.into())));
         world.receipt(&observed(7, HEAD, "rust", false));
@@ -236,5 +250,134 @@ impl World {
 
     pub fn calls_of(&self, name: &str) -> usize {
         self.gh.calls().iter().filter(|c| format!("{c:?}").starts_with(name)).count()
+    }
+}
+
+/// What the gate had done by the time it read the state of a pull request it enqueued: the merge
+/// window and the receipt are still there until a read says MERGED, and `merged #N` has not been
+/// said. A test reads one of these per read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+    pub windows_given_back: usize,
+    pub receipt_present: bool,
+    pub enqueued_said: usize,
+    pub merged_said: usize,
+}
+
+/// A [`GhPort`] over a world's [`FakeGh`] that writes down a [`Reading`] at every read of the
+/// state, so a test can say what had and had not happened at that moment.
+pub struct Probe<'a> {
+    world: &'a World,
+    pub readings: RefCell<Vec<Reading>>,
+}
+
+impl World {
+    /// `merge`, with the state reads probed.
+    pub fn merge_probed(&self) -> (Result<(), Exit>, Vec<Reading>) {
+        let probe = Probe { world: self, readings: RefCell::new(Vec::new()) };
+        let mut ports = self.ports();
+        ports.gh = &probe;
+        let done = Gate::new(&self.cfg, ports).merge(&pr("7"));
+        (done, probe.readings.into_inner())
+    }
+}
+
+type Answer<T> = Result<T, GhFailure>;
+
+impl GhPort for Probe<'_> {
+    fn list_open(&self) -> Answer<Vec<PrNumber>> {
+        self.world.gh.list_open()
+    }
+
+    fn changed_files(&self, pr: &PrNumber) -> Answer<Vec<String>> {
+        self.world.gh.changed_files(pr)
+    }
+
+    fn head(&self, pr: &PrNumber) -> Answer<String> {
+        self.world.gh.head(pr)
+    }
+
+    fn base_ref(&self, pr: &PrNumber) -> Answer<String> {
+        self.world.gh.base_ref(pr)
+    }
+
+    fn branch_rule_types(&self, base: &str) -> Answer<Vec<String>> {
+        self.world.gh.branch_rule_types(base)
+    }
+
+    fn pr_state(&self, pr: &PrNumber) -> Answer<String> {
+        let said = self.world.stdout();
+        let count = |line: &str| said.lines().filter(|l| *l == line).count();
+        self.readings.borrow_mut().push(Reading {
+            windows_given_back: self
+                .world
+                .helper
+                .calls()
+                .iter()
+                .filter(|c| **c == HelperCall::WindowRelease)
+                .count(),
+            receipt_present: self.world.receipt_on_disk(7).is_some(),
+            enqueued_said: count("  enqueued #7"),
+            merged_said: count("  merged #7"),
+        });
+        self.world.gh.pr_state(pr)
+    }
+
+    fn merge_state(&self, pr: &PrNumber) -> Answer<String> {
+        self.world.gh.merge_state(pr)
+    }
+
+    fn review_decision(&self, pr: &PrNumber) -> Answer<String> {
+        self.world.gh.review_decision(pr)
+    }
+
+    fn author(&self, pr: &PrNumber) -> Answer<String> {
+        self.world.gh.author(pr)
+    }
+
+    fn closing_issues(&self, pr: &PrNumber) -> Answer<Vec<crate::IssueNumber>> {
+        self.world.gh.closing_issues(pr)
+    }
+
+    fn checks(&self, pr: &PrNumber) -> Answer<String> {
+        self.world.gh.checks(pr)
+    }
+
+    fn issue_has_label(&self, issue: crate::IssueNumber, label: &str) -> Answer<bool> {
+        self.world.gh.issue_has_label(issue, label)
+    }
+
+    fn issue_assignees(&self, issue: crate::IssueNumber) -> Answer<Vec<String>> {
+        self.world.gh.issue_assignees(issue)
+    }
+
+    fn issue_commenters(&self, issue: crate::IssueNumber) -> Answer<Vec<String>> {
+        self.world.gh.issue_commenters(issue)
+    }
+
+    fn update_facts(&self, pr: &PrNumber) -> Answer<UpdateFacts> {
+        self.world.gh.update_facts(pr)
+    }
+
+    fn reviews(&self, pr: &PrNumber) -> Answer<Vec<Review>> {
+        self.world.gh.reviews(pr)
+    }
+
+    fn update_branch(&self, pr: &PrNumber, expected_head: &CommitId) -> Answer<()> {
+        self.world.gh.update_branch(pr, expected_head)
+    }
+
+    fn merge(
+        &self,
+        pr: &PrNumber,
+        head: &CommitId,
+        landing: Landing,
+        spend: SpendToken,
+    ) -> Answer<()> {
+        self.world.gh.merge(pr, head, landing, spend)
+    }
+
+    fn diff(&self, pr: &PrNumber) -> Answer<String> {
+        self.world.gh.diff(pr)
     }
 }

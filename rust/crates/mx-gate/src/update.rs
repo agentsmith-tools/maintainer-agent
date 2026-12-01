@@ -80,6 +80,13 @@ pub enum UpdateRefusal {
         indent4(put)
     )]
     NeedsAuthorNoPush { pr: PrNumber, put: String },
+    /// bash `cmd_update`, `update_refuse3`: the base branch has a merge queue, which builds each
+    /// group on top of the base branch, so the pull request is never BEHIND and Update branch has
+    /// nothing to do. Exit 3, "this needs a wait or somebody else, not a retry".
+    #[error(
+        "will not update #{pr}: this branch uses a merge queue; the pull request is not BEHIND and needs no update"
+    )]
+    MergeQueue { pr: PrNumber },
 }
 
 impl UpdateRefusal {
@@ -98,7 +105,9 @@ impl UpdateRefusal {
             | Self::HeadMoved { .. }
             | Self::GithubRefused { .. }
             | Self::NotConfirmed { .. } => 1,
-            Self::NeedsAuthorNoEdits { .. } | Self::NeedsAuthorNoPush { .. } => 3,
+            Self::NeedsAuthorNoEdits { .. }
+            | Self::NeedsAuthorNoPush { .. }
+            | Self::MergeQueue { .. } => 3,
         }
     }
 }
@@ -119,6 +128,7 @@ pub(crate) fn samples() -> Vec<(UpdateRefusal, String)> {
             (UpdateRefusal::NotConfirmed { pr: PrNumber::parse("7").unwrap(), reads: "⟦reads⟧".to_string(), nhead_8: "⟦nhead_8⟧".to_string(), nstate: "⟦nstate⟧".to_string() }, "GitHub accepted the update of #7, but ⟦reads⟧ reads did not show it done (head ⟦nhead_8⟧, state ⟦nstate⟧): not confirmed.\n  Do not assume it worked. Read the pull request again before acting on it.".to_string()),
             (UpdateRefusal::NeedsAuthorNoEdits { pr: PrNumber::parse("7").unwrap() }, "will not update #7: the author must press Update branch; they have not allowed maintainer edits".to_string()),
             (UpdateRefusal::NeedsAuthorNoPush { pr: PrNumber::parse("7").unwrap(), put: "⟦put⟧".to_string() }, "will not update #7: the author must press Update branch; GitHub did not let this account push to the head repository:\n    ⟦put⟧".to_string()),
+            (UpdateRefusal::MergeQueue { pr: PrNumber::parse("7").unwrap() }, "will not update #7: this branch uses a merge queue; the pull request is not BEHIND and needs no update".to_string()),
     ]
 }
 
@@ -143,13 +153,14 @@ mod tests {
             UpdateRefusal::NotConfirmed { .. } => 10,
             UpdateRefusal::NeedsAuthorNoEdits { .. } => 11,
             UpdateRefusal::NeedsAuthorNoPush { .. } => 12,
+            UpdateRefusal::MergeQueue { .. } => 13,
         }
     }
 
     #[test]
     fn every_variant_has_exactly_one_sample() {
         let table = samples();
-        assert_eq!(table.len(), 13, "one row per variant");
+        assert_eq!(table.len(), 14, "one row per variant");
         for (at, (value, _)) in table.iter().enumerate() {
             assert_eq!(rank(value), at, "row {at} is out of order: {value:?}");
         }
@@ -182,7 +193,9 @@ mod tests {
         for (value, _) in samples() {
             let want = matches!(
                 value,
-                UpdateRefusal::NeedsAuthorNoEdits { .. } | UpdateRefusal::NeedsAuthorNoPush { .. }
+                UpdateRefusal::NeedsAuthorNoEdits { .. }
+                    | UpdateRefusal::NeedsAuthorNoPush { .. }
+                    | UpdateRefusal::MergeQueue { .. }
             );
             assert_eq!(value.exit_code(), if want { 3 } else { 1 }, "{value:?}");
         }

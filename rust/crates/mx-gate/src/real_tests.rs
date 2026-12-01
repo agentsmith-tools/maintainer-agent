@@ -5,7 +5,7 @@
 use crate::real::{FileLocks, RealGateGit, RealGh, RealHelper, RealIdentity, Runner};
 use crate::{
     Account, CommitId, GateGit, GhPort, Helper, HelperMissing, HoldersFailure, IdentityPort,
-    IssueNumber, LeaseAnswer, LockError, LockPort, MergeState, PrNumber, WhoAmI,
+    IssueNumber, Landing, LeaseAnswer, LockError, LockPort, MergeState, PrNumber, WhoAmI,
     WindowReleaseFailed, WindowTake,
 };
 use mx_ports::{Effect, EffectLog, FakeProc, ProcEffect, ProcError, Script};
@@ -349,8 +349,89 @@ fn the_update_and_the_merge_use_the_bash_argv() {
     let runner = Runner::new(&proc, &vars());
     let gh = RealGh::new(&runner, "o/r");
     gh.update_branch(&pr(), &head).unwrap();
-    gh.merge(&pr(), &head, crate::SpendToken::new()).unwrap();
+    gh.merge(&pr(), &head, Landing::Direct, crate::SpendToken::new()).unwrap();
     assert_eq!(argv_of(&log).len(), 2);
+}
+
+#[test]
+fn a_merge_into_a_queue_is_the_same_call_without_delete_branch() {
+    let log = EffectLog::new();
+    let proc = FakeProc::new(&log);
+    let head = CommitId::parse("0123456789abcdef0123456789abcdef01234567").unwrap();
+    proc.script(
+        &[
+            "gh",
+            "pr",
+            "merge",
+            "7",
+            "--repo",
+            "o/r",
+            "--squash",
+            "--match-head-commit",
+            "0123456789abcdef0123456789abcdef01234567",
+        ],
+        ok(""),
+    );
+    let runner = Runner::new(&proc, &vars());
+    let gh = RealGh::new(&runner, "o/r");
+    gh.merge(&pr(), &head, Landing::Queue, crate::SpendToken::new()).unwrap();
+    let argv = argv_of(&log);
+    assert_eq!(argv.len(), 1);
+    assert!(
+        !argv[0].iter().any(|a| a == "--delete-branch"),
+        "gh refuses --delete-branch on a branch with a merge queue: {argv:?}"
+    );
+    assert!(argv[0].iter().any(|a| a == "--match-head-commit"), "{argv:?}");
+}
+
+#[test]
+fn the_rules_of_a_branch_are_read_by_its_percent_encoded_name_one_type_per_line() {
+    let log = EffectLog::new();
+    let proc = FakeProc::new(&log);
+    proc.script(
+        &["gh", "api", "--paginate", "repos/o/r/rules/branches/release%2F1.0", "--jq", ".[].type"],
+        ok("deletion\nmerge_queue\n\npull_request\n"),
+    );
+    let runner = Runner::new(&proc, &vars());
+    let gh = RealGh::new(&runner, "o/r");
+    assert_eq!(
+        gh.branch_rule_types("release/1.0").unwrap(),
+        ["deletion", "merge_queue", "pull_request"]
+    );
+    assert_eq!(argv_of(&log).len(), 1);
+}
+
+#[test]
+fn a_rules_read_that_failed_carries_both_streams_and_is_never_an_empty_list() {
+    let log = EffectLog::new();
+    let proc = FakeProc::new(&log);
+    proc.script(
+        &["gh", "api", "--paginate", "repos/o/r/rules/branches/main", "--jq", ".[].type"],
+        Script::always(Ok(mx_ports::ProcOutput {
+            exit: mx_ports::ProcExit::Code(1),
+            stdout: b"partial\n".to_vec(),
+            stderr: b"gh: HTTP 502\n".to_vec(),
+        })),
+    );
+    let runner = Runner::new(&proc, &vars());
+    let gh = RealGh::new(&runner, "o/r");
+    let failure = gh.branch_rule_types("main").unwrap_err();
+    assert_eq!(failure.exit, 1);
+    assert_eq!(failure.output, "partial\ngh: HTTP 502");
+}
+
+#[test]
+fn the_state_of_a_pull_request_is_read_with_the_bash_argv_and_a_failed_read_is_a_failure() {
+    let log = EffectLog::new();
+    let proc = FakeProc::new(&log);
+    proc.script(
+        &["gh", "pr", "view", "7", "--repo", "o/r", "--json", "state", "--jq", ".state"],
+        Script::sequence([Ok(FakeProc::exited(0, "MERGED\n")), Ok(FakeProc::exited(1, ""))]),
+    );
+    let runner = Runner::new(&proc, &vars());
+    let gh = RealGh::new(&runner, "o/r");
+    assert_eq!(gh.pr_state(&pr()).unwrap(), "MERGED");
+    assert_eq!(gh.pr_state(&pr()).unwrap_err().exit, 1);
 }
 
 #[test]

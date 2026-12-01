@@ -1,6 +1,6 @@
 //! The `gh` port of the merge gate, and its fake.
 
-use crate::{CommitId, IssueNumber, MergeState, PrFacts, PrNumber, SpendToken};
+use crate::{CommitId, IssueNumber, Landing, MergeState, PrFacts, PrNumber, SpendToken};
 use mx_core::Fact;
 use mx_ports::Script;
 use mx_suite::Recorder;
@@ -75,6 +75,17 @@ pub trait GhPort {
     /// `gh pr view N --repo R --json baseRefName --jq .baseRefName`, as printed.
     fn base_ref(&self, pr: &PrNumber) -> Result<String, GhFailure>;
 
+    /// `gh api --paginate repos/R/rules/branches/<base> --jq '.[].type'` (`queue_detect`): the type
+    /// of every rule that applies to the branch, one per line. `base` is the branch name as `gh`
+    /// printed it; the adapter puts it in the path percent-encoded. A failed read is `Err` with
+    /// both streams (`2>&1`), and an empty list from a read that worked is `Ok` and empty: only
+    /// the second means the branch has no rules. Never read an `Err` as an empty list.
+    fn branch_rule_types(&self, base: &str) -> Result<Vec<String>, GhFailure>;
+
+    /// `gh pr view N --repo R --json state --jq .state` with `2>/dev/null` (`queue_wait`): `OPEN`,
+    /// `MERGED` or `CLOSED`. A failed read is `Err`, which the wait counts as "not yet".
+    fn pr_state(&self, pr: &PrNumber) -> Result<String, GhFailure>;
+
     /// `gh pr view N --repo R --json mergeStateStatus --jq .mergeStateStatus`.
     /// The bash does not check this read's status (a failed read is an empty
     /// state, and an empty state refuses); `Err` here means the same.
@@ -121,13 +132,21 @@ pub trait GhPort {
     /// with `2>&1`. GitHub answers 422 when the head moved since it was read.
     fn update_branch(&self, pr: &PrNumber, expected_head: &CommitId) -> Result<(), GhFailure>;
 
-    /// `gh pr merge N --repo R --squash --delete-branch --match-head-commit <head>`.
+    /// `gh pr merge N --repo R --squash [--delete-branch] --match-head-commit <head>`.
     /// Pinned to the head that was checked: without it a push landing between the
     /// production diff and this line is merged unchecked. The head is a
     /// [`CommitId`], so an unreadable head cannot reach here as an empty pin.
+    /// `--delete-branch` goes with [`Landing::Direct`] and is left out for [`Landing::Queue`],
+    /// where `gh` refuses it and the call only enqueues.
     /// `gh pr merge`. Spending: it takes a [`SpendToken`], which only `Merger::merge` can make, so
     /// no code holding a port can merge without a `Pr<Mergeable>` (review rv271 F3).
-    fn merge(&self, pr: &PrNumber, head: &CommitId, spend: SpendToken) -> Result<(), GhFailure>;
+    fn merge(
+        &self,
+        pr: &PrNumber,
+        head: &CommitId,
+        landing: Landing,
+        spend: SpendToken,
+    ) -> Result<(), GhFailure>;
 
     /// `gh pr diff N --repo R` with `2>&1`: the net diff, never `--patch`. An mbox
     /// carries each commit message, which the author writes, and a message can
@@ -142,6 +161,8 @@ pub enum GhCall {
     ChangedFiles(PrNumber),
     Head(PrNumber),
     BaseRef(PrNumber),
+    BranchRules(String),
+    PrState(PrNumber),
     MergeState(PrNumber),
     ReviewDecision(PrNumber),
     Author(PrNumber),
@@ -153,7 +174,7 @@ pub enum GhCall {
     UpdateFacts(PrNumber),
     Reviews(PrNumber),
     UpdateBranch { pr: PrNumber, expected_head: CommitId },
-    Merge { pr: PrNumber, head: CommitId },
+    Merge { pr: PrNumber, head: CommitId, landing: Landing },
     Diff(PrNumber),
 }
 
@@ -191,6 +212,8 @@ pub struct FakeGh {
     changed_files: Slot<Answer<Vec<String>>>,
     head: Slot<Answer<String>>,
     base_ref: Slot<Answer<String>>,
+    branch_rules: Slot<Answer<Vec<String>>>,
+    pr_state: Slot<Answer<String>>,
     merge_state: Slot<Answer<String>>,
     review_decision: Slot<Answer<String>>,
     author: Slot<Answer<String>>,
@@ -283,6 +306,16 @@ impl FakeGh {
         self.base_ref.set(s);
     }
 
+    /// Scripts `branch_rule_types`.
+    pub fn script_branch_rules(&self, s: Script<Answer<Vec<String>>>) {
+        self.branch_rules.set(s);
+    }
+
+    /// Scripts `pr_state`.
+    pub fn script_pr_state(&self, s: Script<Answer<String>>) {
+        self.pr_state.set(s);
+    }
+
     /// Scripts `merge_state`.
     pub fn script_merge_state(&self, s: Script<Answer<String>>) {
         self.merge_state.set(s);
@@ -370,6 +403,16 @@ impl GhPort for FakeGh {
         self.base_ref.next("GhPort::base_ref")
     }
 
+    fn branch_rule_types(&self, base: &str) -> Answer<Vec<String>> {
+        self.calls.push(GhCall::BranchRules(base.to_string()));
+        self.branch_rules.next("GhPort::branch_rule_types")
+    }
+
+    fn pr_state(&self, pr: &PrNumber) -> Answer<String> {
+        self.calls.push(GhCall::PrState(pr.clone()));
+        self.pr_state.next("GhPort::pr_state")
+    }
+
     fn merge_state(&self, pr: &PrNumber) -> Answer<String> {
         self.calls.push(GhCall::MergeState(pr.clone()));
         self.merge_state.next("GhPort::merge_state")
@@ -426,8 +469,14 @@ impl GhPort for FakeGh {
         self.update_branch.next("GhPort::update_branch")
     }
 
-    fn merge(&self, pr: &PrNumber, head: &CommitId, _spend: SpendToken) -> Answer<()> {
-        self.calls.push(GhCall::Merge { pr: pr.clone(), head: head.clone() });
+    fn merge(
+        &self,
+        pr: &PrNumber,
+        head: &CommitId,
+        landing: Landing,
+        _spend: SpendToken,
+    ) -> Answer<()> {
+        self.calls.push(GhCall::Merge { pr: pr.clone(), head: head.clone(), landing });
         self.merge.next("GhPort::merge")
     }
 
@@ -509,11 +558,41 @@ mod tests {
     }
 
     #[test]
-    fn the_merge_call_records_the_head_it_is_pinned_to() {
+    fn the_merge_call_records_the_head_it_is_pinned_to_and_how_the_branch_takes_a_merge() {
         let gh = FakeGh::new();
         gh.script_merge(Script::always(Ok(())));
-        gh.merge(&pr("7"), &sha(), SpendToken::new()).unwrap();
-        assert_eq!(gh.calls(), vec![GhCall::Merge { pr: pr("7"), head: sha() }]);
+        gh.merge(&pr("7"), &sha(), Landing::Direct, SpendToken::new()).unwrap();
+        gh.merge(&pr("8"), &sha(), Landing::Queue, SpendToken::new()).unwrap();
+        assert_eq!(
+            gh.calls(),
+            vec![
+                GhCall::Merge { pr: pr("7"), head: sha(), landing: Landing::Direct },
+                GhCall::Merge { pr: pr("8"), head: sha(), landing: Landing::Queue },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_rules_and_the_state_reads_are_scriptable_and_recorded_with_their_arguments() {
+        let gh = FakeGh::new();
+        gh.script_branch_rules(Script::sequence([
+            Ok(vec!["deletion".to_string(), "merge_queue".to_string()]),
+            Err(GhFailure { exit: 1, output: "gh: HTTP 502".into() }),
+        ]));
+        gh.script_pr_state(Script::sequence([Ok("OPEN".to_string()), Ok("MERGED".to_string())]));
+        assert_eq!(gh.branch_rule_types("release/1.0").unwrap(), ["deletion", "merge_queue"]);
+        assert_eq!(gh.branch_rule_types("main").unwrap_err().output, "gh: HTTP 502");
+        assert_eq!(gh.pr_state(&pr("7")).unwrap(), "OPEN");
+        assert_eq!(gh.pr_state(&pr("7")).unwrap(), "MERGED");
+        assert_eq!(
+            gh.calls(),
+            vec![
+                GhCall::BranchRules("release/1.0".into()),
+                GhCall::BranchRules("main".into()),
+                GhCall::PrState(pr("7")),
+                GhCall::PrState(pr("7")),
+            ]
+        );
     }
 
     #[test]
@@ -620,7 +699,7 @@ mod tests {
     fn from_facts_leaves_the_write_calls_unscripted() {
         let gh = FakeGh::from_facts(&facts());
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drop(gh.merge(&pr("7"), &sha(), SpendToken::new()));
+            drop(gh.merge(&pr("7"), &sha(), Landing::Direct, SpendToken::new()));
         }));
         assert!(caught.is_err(), "a merge nobody scripted must not succeed in silence");
     }

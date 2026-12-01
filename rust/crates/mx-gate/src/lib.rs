@@ -42,6 +42,8 @@
 //! | `[ "$review" = APPROVED ]` | [`Approved::from_decision`] |
 //! | `case "$state" in ...` | [`MergeState::clear`] |
 //! | the `gh pr checks` counts | [`CheckBoard::from_gh_json`], then [`CheckBoard::green`] |
+//! | `queue_detect` | [`GhPort::base_ref`], [`GhPort::branch_rule_types`], then [`Landing::from_rules`] |
+//! | `queue_settings`, `queue_wait` | [`QueueSettings::parse`]; the wait reads [`GhPort::pr_state`] through the clock port |
 //! | `gh pr merge ... --match-head-commit` | [`Merger::merge`] |
 //! | `POST=off` | [`Posting`] and [`Merger::new`] |
 //! | `update_facts`, `update_approved_by_me` | [`GhPort::update_facts`], [`GhPort::reviews`] |
@@ -71,6 +73,7 @@ mod logs;
 mod ports;
 mod pr;
 mod progress;
+mod queue;
 pub mod real;
 #[cfg(test)]
 mod real_tests;
@@ -111,6 +114,7 @@ pub use pr::{
     SpendToken, Unverified, Verified,
 };
 pub use progress::Progress;
+pub use queue::{Landing, MERGE_QUEUE_RULE_TYPE, QueueSettingError, QueueSettings, encode_branch};
 pub use staleness::{DiffFailure, Fresh, ProductionDiff};
 pub use update::UpdateRefusal;
 pub use verify::VerifyRefusal;

@@ -2,10 +2,10 @@
 //! world in `testkit` and names what the gate then does. A test named "preserved" pins a behaviour
 //! of the bash gate that the port keeps.
 
-use crate::testkit::{HEAD, NEW_HEAD, World, asserted, dependency, observed, pr};
+use crate::testkit::{HEAD, NEW_HEAD, Reading, World, asserted, dependency, observed, pr};
 use crate::{
     Action, Exit, GateDecision, GhCall, GhFailure, GitCall, HelperCall, HelperMissing,
-    HoldersFailure, IssueNumber, LeaseAnswer, MergeState, Posting, Review, UpdateFacts,
+    HoldersFailure, IssueNumber, Landing, LeaseAnswer, MergeState, Posting, Review, UpdateFacts,
     UpdateRefusal, WhoAmI, WindowReleaseFailed, WindowTake,
 };
 use mx_ports::{Clock, Fs, Script};
@@ -30,7 +30,7 @@ fn a_ready_pull_request_merges_pinned_to_the_checked_head_and_spends_the_receipt
     let w = World::new();
     w.merge().unwrap();
     let merge = w.gh.calls().into_iter().find_map(|c| match c {
-        GhCall::Merge { pr, head } => Some((pr.to_string(), head.to_string())),
+        GhCall::Merge { pr, head, .. } => Some((pr.to_string(), head.to_string())),
         _ => None,
     });
     assert_eq!(merge, Some(("7".into(), HEAD.into())));
@@ -60,7 +60,19 @@ fn the_merge_asks_head_state_and_review_in_that_order_and_checks_after_the_claim
             .iter()
             .map(|c| format!("{c:?}").split(['(', ' ']).next().unwrap().to_string())
             .collect();
-    assert_eq!(names, ["Head", "MergeState", "ReviewDecision", "ClosingIssues", "Checks", "Merge"]);
+    assert_eq!(
+        names,
+        [
+            "Head",
+            "MergeState",
+            "ReviewDecision",
+            "ClosingIssues",
+            "Checks",
+            "BaseRef",
+            "BranchRules",
+            "Merge"
+        ]
+    );
 }
 
 #[test]
@@ -1751,4 +1763,459 @@ fn an_update_refused_for_another_reason_never_asks_for_the_window() {
 
 fn is_update(exit: Result<(), Exit>, refusal: &UpdateRefusal) {
     assert_eq!(exit.unwrap_err(), Exit::from(refusal));
+}
+
+// ----- the merge queue (issue 317) -------------------------------------------------------------
+// On a branch whose rules include a merge queue `gh pr merge` only enqueues the pull request and
+// exits 0. The gate then reads the pull request until it says MERGED, and says `merged #N`, spends
+// the receipt and gives the window back only after that read. The states are scripted as finite
+// sequences on purpose: a gate with no deadline reads past the end of one and panics, so the test
+// fails instead of looping on a clock that only a sleep moves.
+
+fn types(list: &[&str]) -> Vec<String> {
+    list.iter().map(|t| (*t).to_string()).collect()
+}
+
+fn queued(states: &[&str]) -> World {
+    let w = World::new();
+    w.gh.script_branch_rules(Script::always(Ok(types(&[
+        "deletion",
+        "merge_queue",
+        "pull_request",
+    ]))));
+    w.gh.script_pr_state(Script::sequence(states.iter().map(|s| Ok((*s).to_string()))));
+    w
+}
+
+fn reads(w: &World) -> usize {
+    w.calls_of("PrState")
+}
+
+fn merge_call(w: &World) -> Option<(String, String, Landing)> {
+    w.gh.calls().into_iter().find_map(|c| match c {
+        GhCall::Merge { pr, head, landing } => Some((pr.to_string(), head.to_string(), landing)),
+        _ => None,
+    })
+}
+
+fn open_for(n: usize) -> Vec<&'static str> {
+    vec!["OPEN"; n]
+}
+
+#[test]
+fn a_branch_with_rules_and_no_queue_merges_with_delete_branch_and_never_reads_the_state() {
+    let w = World::new();
+    w.merge().unwrap();
+    assert_eq!(merge_call(&w), Some(("7".into(), HEAD.into(), Landing::Direct)));
+    assert_eq!(reads(&w), 0, "no queue, nothing to wait for");
+    assert_eq!(
+        w.gh.calls()
+            .into_iter()
+            .filter(|c| matches!(c, GhCall::BranchRules(_)))
+            .collect::<Vec<_>>(),
+        vec![GhCall::BranchRules("main".into())],
+        "the rules of the base branch, read once"
+    );
+    assert!(!w.stdout().contains("enqueued"), "{}", w.stdout());
+}
+
+#[test]
+fn an_empty_rule_list_from_a_read_that_worked_is_no_queue() {
+    let w = World::new();
+    w.gh.script_branch_rules(Script::always(Ok(Vec::new())));
+    w.merge().unwrap();
+    assert_eq!(merge_call(&w).map(|c| c.2), Some(Landing::Direct));
+}
+
+#[test]
+fn a_type_that_only_contains_merge_queue_is_not_a_queue() {
+    let w = World::new();
+    w.gh.script_branch_rules(Script::always(Ok(types(&["merge_queue_v2", "x_merge_queue"]))));
+    w.merge().unwrap();
+    assert_eq!(merge_call(&w).map(|c| c.2), Some(Landing::Direct));
+}
+
+#[test]
+fn a_queue_enqueues_without_delete_branch_pinned_to_the_head_then_reads_until_merged() {
+    let w = queued(&["OPEN", "OPEN", "MERGED"]);
+    w.merge().unwrap();
+    assert_eq!(merge_call(&w), Some(("7".into(), HEAD.into(), Landing::Queue)));
+    let names: Vec<String> =
+        w.gh.calls()
+            .iter()
+            .map(|c| format!("{c:?}").split(['(', ' ']).next().unwrap().to_string())
+            .collect();
+    assert_eq!(
+        names,
+        [
+            "Head",
+            "MergeState",
+            "ReviewDecision",
+            "ClosingIssues",
+            "Checks",
+            "BaseRef",
+            "BranchRules",
+            "Merge",
+            "PrState",
+            "PrState",
+            "PrState"
+        ]
+    );
+    assert_eq!(
+        w.stdout(),
+        "  #7: approved, 1 checks pass, 0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid\n  enqueued #7\n  merged #7\n  #7 closes no issue, so nothing was closed by this merge.\n    If it resolves one, close it by hand and say which commit did it.\n"
+    );
+    assert_eq!(
+        w.clock.now_unix(),
+        40,
+        "two sleeps of MERGE_QUEUE_POLL_SECONDS between three reads"
+    );
+    assert_eq!(w.receipt_on_disk(7), None, "a spent receipt is removed");
+    assert_eq!(w.helper.calls(), vec![lease(), take("merge #7"), HelperCall::WindowRelease]);
+}
+
+#[test]
+fn nothing_is_said_spent_or_given_back_before_a_read_says_merged() {
+    let w = queued(&["OPEN", "OPEN", "MERGED"]);
+    let (done, readings) = w.merge_probed();
+    done.unwrap();
+    let before =
+        Reading { windows_given_back: 0, receipt_present: true, enqueued_said: 1, merged_said: 0 };
+    assert_eq!(readings, vec![before.clone(), before.clone(), before]);
+    assert_eq!(w.helper.calls().iter().filter(|c| **c == HelperCall::WindowRelease).count(), 1);
+    assert_eq!(w.receipt_on_disk(7), None);
+}
+
+#[test]
+fn a_window_the_actor_took_with_its_update_is_kept_through_the_wait_and_given_back_after_merged() {
+    let w = queued(&["OPEN", "MERGED"]);
+    w.helper.script_window_take(Script::always(Ok(WindowTake::Renewed)));
+    let (done, readings) = w.merge_probed();
+    done.unwrap();
+    assert!(readings.iter().all(|r| r.windows_given_back == 0), "{readings:?}");
+    assert_eq!(w.helper.calls(), vec![lease(), take("merge #7"), HelperCall::WindowRelease]);
+}
+
+#[test]
+fn a_window_that_cannot_be_given_back_after_merged_is_said_and_the_merge_still_stands() {
+    let w = queued(&["MERGED"]);
+    w.helper.script_window_release(Script::always(Err(WindowReleaseFailed {
+        output: "refused: the merge window held by run:other (run)".into(),
+    })));
+    w.merge().unwrap();
+    assert!(w.stdout().contains("  merged #7\n"), "{}", w.stdout());
+    assert!(w.stdout().contains("could not give back the merge window"), "{}", w.stdout());
+    assert_eq!(w.receipt_on_disk(7), None);
+}
+
+#[test]
+fn a_pull_request_still_open_at_the_deadline_is_not_merged_keeps_its_receipt_and_the_window_goes_back()
+ {
+    // 1500 seconds at 20 a sleep: reads at 0, 20, ... 1500 is the 76th and the last.
+    let w = queued(&open_for(200));
+    is(
+        w.merge(),
+        &GateDecision::QueueNotMerged { pr: pr("7"), seen: "OPEN".into(), wait: "1500".into() },
+    );
+    assert_eq!(reads(&w), 76, "the deadline ends the wait; it is not a count of reads");
+    assert_eq!(w.clock.now_unix(), 1500);
+    assert!(w.receipt_on_disk(7).is_some(), "an unmerged pull request keeps its receipt");
+    assert!(!w.stdout().contains("merged #7"), "{}", w.stdout());
+    assert!(w.stdout().contains("  enqueued #7\n"), "{}", w.stdout());
+    assert_eq!(
+        w.helper.calls(),
+        vec![lease(), take("merge #7"), HelperCall::WindowRelease],
+        "a window this call took goes back when the pull request did not merge"
+    );
+}
+
+#[test]
+fn the_deadline_and_the_poll_are_the_settings_not_the_defaults() {
+    let mut w = queued(&open_for(200));
+    w.cfg.queue_wait = Some("300".into());
+    w.cfg.queue_poll = Some("7".into());
+    is(
+        w.merge(),
+        &GateDecision::QueueNotMerged { pr: pr("7"), seen: "OPEN".into(), wait: "300".into() },
+    );
+    assert_eq!(reads(&w), 44, "300 / 7 = 42.86: reads at 0, 7, ... 301");
+    assert_eq!(w.clock.now_unix(), 301);
+}
+
+#[test]
+fn a_pull_request_that_left_the_queue_closed_is_refused_at_once_and_keeps_its_receipt() {
+    let w = queued(&["OPEN", "CLOSED"]);
+    is(w.merge(), &GateDecision::QueueClosed { pr: pr("7") });
+    assert_eq!(reads(&w), 2);
+    assert!(w.receipt_on_disk(7).is_some());
+    assert!(!w.stdout().contains("merged #7"), "{}", w.stdout());
+    assert_eq!(w.helper.calls(), vec![lease(), take("merge #7"), HelperCall::WindowRelease]);
+}
+
+#[test]
+fn a_window_the_actor_held_before_is_left_alone_when_the_pull_request_does_not_merge() {
+    let w = queued(&["CLOSED"]);
+    w.helper.script_window_take(Script::always(Ok(WindowTake::Renewed)));
+    is(w.merge(), &GateDecision::QueueClosed { pr: pr("7") });
+    assert_eq!(
+        w.helper.calls(),
+        vec![lease(), take("merge #7")],
+        "it was not this call's to give back"
+    );
+}
+
+#[test]
+fn a_state_that_cannot_be_read_is_not_yet_and_never_merged() {
+    let w = World::new();
+    w.gh.script_branch_rules(Script::always(Ok(types(&["merge_queue"]))));
+    w.gh.script_pr_state(Script::sequence([
+        Err(fail("gh: HTTP 502")),
+        Ok(String::new()),
+        Ok("MERGED".into()),
+    ]));
+    w.merge().unwrap();
+    assert_eq!(reads(&w), 3);
+
+    let w = World::new();
+    w.gh.script_branch_rules(Script::always(Ok(types(&["merge_queue"]))));
+    w.gh.script_pr_state(Script::sequence((0..200).map(|_| Err(fail("gh: HTTP 502")))));
+    is(
+        w.merge(),
+        &GateDecision::QueueNotMerged { pr: pr("7"), seen: "unread".into(), wait: "1500".into() },
+    );
+    assert!(w.receipt_on_disk(7).is_some());
+    assert!(!w.stdout().contains("merged #7"), "{}", w.stdout());
+}
+
+#[test]
+fn a_state_that_is_neither_merged_nor_closed_means_wait() {
+    let w = queued(&["", "DRAFT", "UNKNOWN", "merged", "MERGED"]);
+    w.merge().unwrap();
+    assert_eq!(reads(&w), 5, "only the exact word MERGED ends the wait");
+}
+
+#[test]
+fn a_queue_merge_that_gh_refuses_waits_for_nothing_and_keeps_the_receipt() {
+    let w = queued(&[]);
+    w.gh.script_merge(Script::always(Err(fail("gh: not mergeable"))));
+    is(w.merge(), &GateDecision::MergeFailed { output: String::new() });
+    assert_eq!(reads(&w), 0);
+    assert!(!w.stdout().contains("enqueued"), "{}", w.stdout());
+    assert!(w.receipt_on_disk(7).is_some());
+    assert_eq!(w.helper.calls(), vec![lease(), take("merge #7"), HelperCall::WindowRelease]);
+}
+
+#[test]
+fn every_other_condition_is_still_checked_first_and_the_queue_is_not_asked() {
+    let w = queued(&[]);
+    w.gh.script_checks(Script::always(Ok(r#"[{"name":"ci","bucket":"pending"}]"#.into())));
+    assert_eq!(w.merge().unwrap_err().code, 1);
+    assert_eq!(w.calls_of("BaseRef"), 0);
+    assert_eq!(w.calls_of("BranchRules"), 0);
+    assert_eq!(w.helper.calls(), vec![lease()]);
+}
+
+#[test]
+fn an_unreadable_base_branch_refuses_before_the_window_and_the_merge() {
+    for answer in [Err(fail("gh: HTTP 502")), Ok(String::new())] {
+        let w = queued(&[]);
+        w.gh.script_base_ref(Script::always(answer));
+        is(w.merge(), &GateDecision::QueueBaseUnreadable { pr: pr("7"), action: Action::Merge });
+        assert_eq!(w.calls_of("BranchRules"), 0);
+        assert_eq!(w.calls_of("Merge {"), 0);
+        assert_eq!(w.helper.calls(), vec![lease()], "no window was taken");
+        assert!(w.receipt_on_disk(7).is_some());
+    }
+}
+
+#[test]
+fn rules_that_cannot_be_read_refuse_and_are_never_read_as_no_queue() {
+    let w = queued(&[]);
+    w.gh.script_branch_rules(Script::always(Err(fail("gh: HTTP 502"))));
+    let exit = w.merge().unwrap_err();
+    assert_eq!(
+        exit,
+        Exit::from(&GateDecision::QueueRulesUnreadable {
+            pr: pr("7"),
+            base: "main".into(),
+            action: Action::Merge,
+            output: "gh: HTTP 502".into(),
+        })
+    );
+    assert_eq!(exit.code, 1);
+    assert!(
+        exit.stderr.starts_with(
+            "maintainer-merge: could not read the rules of main, so I cannot tell whether #7 uses a merge queue and will not merge it:\n  gh: HTTP 502"
+        ),
+        "{}",
+        exit.stderr
+    );
+    assert_eq!(w.calls_of("Merge {"), 0, "a branch that might have a queue is not merged");
+    assert_eq!(w.helper.calls(), vec![lease()]);
+    assert!(w.receipt_on_disk(7).is_some());
+}
+
+#[test]
+fn the_base_branch_the_rules_are_read_for_is_the_one_gh_named() {
+    let w = queued(&["MERGED"]);
+    w.gh.script_base_ref(Script::always(Ok("release/1.0".into())));
+    w.merge().unwrap();
+    assert!(w.gh.calls().contains(&GhCall::BranchRules("release/1.0".into())));
+}
+
+#[test]
+fn a_setting_that_is_not_whole_seconds_refuses_before_the_window_and_before_anything_is_enqueued() {
+    for (poll, wait, name, value) in [
+        (Some("20"), Some("soon"), "MERGE_QUEUE_WAIT_SECONDS", "soon"),
+        (Some("1.5"), Some("1500"), "MERGE_QUEUE_POLL_SECONDS", "1.5"),
+        (None, Some("1500"), "MERGE_QUEUE_POLL_SECONDS", ""),
+        (Some("20"), Some("-1"), "MERGE_QUEUE_WAIT_SECONDS", "-1"),
+    ] {
+        let mut w = queued(&[]);
+        w.cfg.queue_poll = poll.map(Into::into);
+        w.cfg.queue_wait = wait.map(Into::into);
+        let exit = w.merge().unwrap_err();
+        assert_eq!(
+            exit,
+            Exit::from(&GateDecision::QueueSettingInvalid {
+                pr: pr("7"),
+                name: name.into(),
+                value: value.into(),
+            })
+        );
+        assert_eq!(w.calls_of("Merge {"), 0);
+        assert_eq!(w.helper.calls(), vec![lease()], "no window was taken");
+    }
+}
+
+#[test]
+fn the_queue_settings_matter_only_under_a_queue() {
+    let mut w = World::new();
+    w.cfg.queue_poll = Some("soon".into());
+    w.cfg.queue_wait = None;
+    w.merge().unwrap();
+    assert_eq!(merge_call(&w).map(|c| c.2), Some(Landing::Direct));
+}
+
+#[test]
+fn a_rehearsal_under_a_queue_says_it_would_enqueue_and_wait_and_enqueues_nothing() {
+    let mut w = queued(&[]);
+    w.cfg.posting = Posting::Off;
+    w.merge().unwrap();
+    assert!(
+        w.stdout().ends_with(
+            "  POST=off: every condition holds and the merge is NOT being made\n           it would take the merge window first (note: merge #7) and release it after the merge\n           the base branch uses a merge queue: it would enqueue #7 and wait up to 1500 seconds for it to read MERGED\n           re-run with posting on to land it\n"
+        ),
+        "{}",
+        w.stdout()
+    );
+    assert_eq!(w.calls_of("Merge {"), 0);
+    assert_eq!(reads(&w), 0);
+    assert_eq!(w.helper.calls(), vec![lease(), HelperCall::WindowCheck]);
+    assert!(w.receipt_on_disk(7).is_some());
+}
+
+#[test]
+fn a_rehearsal_without_a_queue_does_not_mention_one() {
+    let mut w = World::new();
+    w.cfg.posting = Posting::Off;
+    w.merge().unwrap();
+    assert!(!w.stdout().contains("merge queue"), "{}", w.stdout());
+}
+
+#[test]
+fn a_rehearsal_refuses_a_bad_setting_too() {
+    let mut w = queued(&[]);
+    w.cfg.posting = Posting::Off;
+    w.cfg.queue_wait = Some("soon".into());
+    assert_eq!(w.merge().unwrap_err().code, 1);
+    assert_eq!(w.helper.calls(), vec![lease()]);
+}
+
+#[test]
+fn another_actors_window_still_refuses_a_queued_merge_with_exit_3_and_enqueues_nothing() {
+    let w = queued(&[]);
+    w.helper.script_window_take(Script::always(Ok(take_held())));
+    let exit = w.merge().unwrap_err();
+    assert_eq!(exit, Exit::from(&held_by_other(Action::Merge)));
+    assert_eq!(exit.code, 3);
+    assert_eq!(w.calls_of("Merge {"), 0);
+    assert_eq!(reads(&w), 0);
+}
+
+// ----- `update` under a merge queue ------------------------------------------------------------
+
+fn queued_behind() -> World {
+    let w = behind();
+    w.gh.script_branch_rules(Script::always(Ok(types(&["merge_queue"]))));
+    w
+}
+
+#[test]
+fn an_update_under_a_queue_exits_3_before_the_window_is_taken_and_puts_nothing() {
+    let w = queued_behind();
+    let exit = w.update().unwrap_err();
+    assert_eq!(exit, Exit::from(&UpdateRefusal::MergeQueue { pr: pr("7") }));
+    assert_eq!(exit.code, 3);
+    assert_eq!(
+        exit.stderr,
+        "maintainer-merge: will not update #7: this branch uses a merge queue; the pull request is not BEHIND and needs no update\n"
+    );
+    assert_eq!(w.calls_of("UpdateBranch"), 0);
+    assert_eq!(w.helper.calls(), vec![lease()], "the refusal comes before any window is asked for");
+}
+
+#[test]
+fn an_update_under_a_queue_refuses_whatever_the_merge_state_is() {
+    for state in [MergeState::Behind, MergeState::Clean, MergeState::Blocked, MergeState::Dirty] {
+        let w = World::new();
+        w.gh.script_update_facts(Script::always(Ok(facts(HEAD, state, "APPROVED"))));
+        w.gh.script_branch_rules(Script::always(Ok(types(&["merge_queue"]))));
+        let exit = w.update().unwrap_err();
+        assert_eq!(exit, Exit::from(&UpdateRefusal::MergeQueue { pr: pr("7") }));
+        assert_eq!(w.helper.calls(), vec![lease()]);
+    }
+}
+
+#[test]
+fn a_window_the_actor_already_holds_is_untouched_by_an_update_that_the_queue_refuses() {
+    let w = queued_behind();
+    w.helper.script_window_take(Script::always(Ok(WindowTake::Renewed)));
+    assert_eq!(w.update().unwrap_err().code, 3);
+    assert_eq!(w.helper.calls(), vec![lease()], "nothing was taken and nothing was given back");
+}
+
+#[test]
+fn an_update_whose_rules_cannot_be_read_refuses_by_name_and_touches_nothing() {
+    let w = behind();
+    w.gh.script_branch_rules(Script::always(Err(fail("gh: HTTP 502"))));
+    let exit = w.update().unwrap_err();
+    assert_eq!(
+        exit,
+        Exit::from(&GateDecision::QueueRulesUnreadable {
+            pr: pr("7"),
+            base: "main".into(),
+            action: Action::Update,
+            output: "gh: HTTP 502".into(),
+        })
+    );
+    assert_eq!(exit.code, 1);
+    assert_eq!(w.calls_of("UpdateBranch"), 0);
+    assert_eq!(w.helper.calls(), vec![lease()]);
+
+    let w = behind();
+    w.gh.script_base_ref(Script::always(Err(fail("gh: HTTP 502"))));
+    assert_eq!(
+        w.update().unwrap_err(),
+        Exit::from(&GateDecision::QueueBaseUnreadable { pr: pr("7"), action: Action::Update })
+    );
+}
+
+#[test]
+fn an_update_on_a_branch_without_a_queue_is_as_it_was() {
+    let w = behind();
+    w.update().unwrap();
+    assert_eq!(w.calls_of("UpdateBranch"), 1);
+    assert_eq!(w.calls_of("BranchRules"), 1);
+    assert_eq!(w.helper.calls(), vec![lease(), take("update #7")]);
 }

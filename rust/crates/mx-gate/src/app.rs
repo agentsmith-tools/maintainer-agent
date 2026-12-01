@@ -358,6 +358,8 @@ fn build_config(
         in_run: vars.get("MAINTAINER_IN_RUN").is_some_and(|v| !v.is_empty()),
         readback_reads: pick("UPDATE_READBACK_READS"),
         readback_wait: pick("UPDATE_READBACK_WAIT"),
+        queue_poll: pick("MERGE_QUEUE_POLL_SECONDS"),
+        queue_wait: pick("MERGE_QUEUE_WAIT_SECONDS"),
     })
 }
 
@@ -877,6 +879,26 @@ mod run_tests {
             "lib/defaults.env, which the loader reads"
         );
         assert!(config(&[]).claim_label.is_empty());
+    }
+
+    #[test]
+    fn the_queue_settings_come_from_the_defaults_and_the_environment_beats_them() {
+        let c = config(&[]);
+        assert_eq!(
+            c.queue_poll.as_deref(),
+            Some("20"),
+            "lib/defaults.env: MERGE_QUEUE_POLL_SECONDS"
+        );
+        assert_eq!(
+            c.queue_wait.as_deref(),
+            Some("1500"),
+            "lib/defaults.env: MERGE_QUEUE_WAIT_SECONDS"
+        );
+        let c = config(&[
+            ("MAINTAINER_MERGE_QUEUE_POLL_SECONDS", "3"),
+            ("MAINTAINER_MERGE_QUEUE_WAIT_SECONDS", "300"),
+        ]);
+        assert_eq!((c.queue_poll.as_deref(), c.queue_wait.as_deref()), (Some("3"), Some("300")));
     }
 
     #[test]

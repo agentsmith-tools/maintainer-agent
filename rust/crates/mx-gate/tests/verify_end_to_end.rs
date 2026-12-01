@@ -161,6 +161,7 @@ case "$*" in
   *'api user'*) echo testuser ;;
   *'--json files'*) echo prog.sh ;;
   *headRefOid*) cat '{head}' ;;
+  *baseRefName*) echo main ;;
   *mergeStateStatus*) echo CLEAN ;;
   *reviewDecision*) echo APPROVED ;;
   *closingIssuesReferences*) ;;
