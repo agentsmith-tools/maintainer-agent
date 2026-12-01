@@ -183,6 +183,28 @@ pub enum Progress {
     /// `could not give back the merge window; it expires on its own:\n    $LEASE_OUT`
     #[error("could not give back the merge window; it expires on its own:\n    {output}")]
     WindowNotGivenBack { output: String },
+    /// bash `cmd_approve_runs`: `#$pr: fork $head_repo, head ${sha:0:8}, changed files read: $nfiles, none matches a refused path`
+    #[error(
+        "#{pr}: fork {head_repo}, head {sha_8}, changed files read: {nfiles}, none matches a refused path"
+    )]
+    ApproveConditionsHold { pr: PrNumber, head_repo: String, sha_8: String, nfiles: usize },
+    /// bash `cmd_approve_runs`: `#$pr: no workflow run at ${sha:0:8} waits for approval; nothing was approved`
+    #[error("#{pr}: no workflow run at {sha_8} waits for approval; nothing was approved")]
+    ApproveNothingHeld { pr: PrNumber, sha_8: String },
+    /// bash `cmd_approve_runs` at `POST=off`: `POST=off: every condition holds and no run is being approved`
+    #[error("POST=off: every condition holds and no run is being approved")]
+    RehearsalApproveNotMade,
+    /// bash `cmd_approve_runs` at `POST=off`: `         it would approve run $id: gh api -X POST repos/$REPO_SLUG/actions/runs/$id/approve`
+    #[error(
+        "         it would approve run {id}: gh api -X POST repos/{repo_slug}/actions/runs/{id}/approve"
+    )]
+    RehearsalApproveWouldRun { id: String, repo_slug: String },
+    /// bash `cmd_approve_runs`: `approved run $id of #$pr at ${sha:0:8} (changed files checked: $nfiles)`
+    #[error("approved run {id} of #{pr} at {sha_8} (changed files checked: {nfiles})")]
+    ApprovedRun { id: String, pr: PrNumber, sha_8: String, nfiles: usize },
+    /// bash `cmd_approve_runs`: `#$pr: runs approved: ${#ids[@]}; read back, none of them is at action_required`
+    #[error("#{pr}: runs approved: {count}; read back, none of them is at action_required")]
+    ApproveConfirmed { pr: PrNumber, count: usize },
 }
 
 #[cfg(test)]
@@ -230,6 +252,12 @@ pub(crate) fn samples() -> Vec<(Progress, String)> {
             (Progress::WindowNotGivenBack { output: "⟦output⟧".to_string() }, "could not give back the merge window; it expires on its own:\n    ⟦output⟧".to_string()),
             (Progress::Enqueued { pr: PrNumber::parse("7").unwrap() }, "enqueued #7".to_string()),
             (Progress::RehearsalMergeQueue { pr: PrNumber::parse("7").unwrap(), wait: "⟦wait⟧".to_string() }, "         the base branch uses a merge queue: it would enqueue #7 and wait up to ⟦wait⟧ seconds for it to read MERGED".to_string()),
+            (Progress::ApproveConditionsHold { pr: PrNumber::parse("7").unwrap(), head_repo: "⟦head_repo⟧".to_string(), sha_8: "⟦sha_8⟧".to_string(), nfiles: 2 }, "#7: fork ⟦head_repo⟧, head ⟦sha_8⟧, changed files read: 2, none matches a refused path".to_string()),
+            (Progress::ApproveNothingHeld { pr: PrNumber::parse("7").unwrap(), sha_8: "⟦sha_8⟧".to_string() }, "#7: no workflow run at ⟦sha_8⟧ waits for approval; nothing was approved".to_string()),
+            (Progress::RehearsalApproveNotMade, "POST=off: every condition holds and no run is being approved".to_string()),
+            (Progress::RehearsalApproveWouldRun { id: "⟦id⟧".to_string(), repo_slug: "⟦repo_slug⟧".to_string() }, "         it would approve run ⟦id⟧: gh api -X POST repos/⟦repo_slug⟧/actions/runs/⟦id⟧/approve".to_string()),
+            (Progress::ApprovedRun { id: "⟦id⟧".to_string(), pr: PrNumber::parse("7").unwrap(), sha_8: "⟦sha_8⟧".to_string(), nfiles: 2 }, "approved run ⟦id⟧ of #7 at ⟦sha_8⟧ (changed files checked: 2)".to_string()),
+            (Progress::ApproveConfirmed { pr: PrNumber::parse("7").unwrap(), count: 1 }, "#7: runs approved: 1; read back, none of them is at action_required".to_string()),
     ]
 }
 
@@ -283,13 +311,19 @@ mod tests {
             Progress::WindowNotGivenBack { .. } => 39,
             Progress::Enqueued { .. } => 40,
             Progress::RehearsalMergeQueue { .. } => 41,
+            Progress::ApproveConditionsHold { .. } => 42,
+            Progress::ApproveNothingHeld { .. } => 43,
+            Progress::RehearsalApproveNotMade => 44,
+            Progress::RehearsalApproveWouldRun { .. } => 45,
+            Progress::ApprovedRun { .. } => 46,
+            Progress::ApproveConfirmed { .. } => 47,
         }
     }
 
     #[test]
     fn every_variant_has_exactly_one_sample() {
         let table = samples();
-        assert_eq!(table.len(), 42, "one row per variant");
+        assert_eq!(table.len(), 48, "one row per variant");
         for (at, (value, _)) in table.iter().enumerate() {
             assert_eq!(rank(value), at, "row {at} is out of order: {value:?}");
         }

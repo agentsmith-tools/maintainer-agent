@@ -85,6 +85,11 @@ pub struct GateConfig {
     pub queue_poll: Option<String>,
     /// `MERGE_QUEUE_WAIT_SECONDS`: seconds `merge` waits for a queued pull request to read MERGED.
     pub queue_wait: Option<String>,
+    /// `APPROVE_RUNS`: `1` lets `approve-runs` approve a fork's held runs, `0` refuses (exit 3), and
+    /// nothing else is a value (exit 64). `None` is a profile that did not load `lib/defaults.env`.
+    pub approve_runs: Option<String>,
+    /// `APPROVE_RUNS_DENY_GLOBS`: the paths `approve-runs` refuses, separated by commas or white space.
+    pub approve_deny_globs: Option<String>,
 }
 
 impl GateConfig {
@@ -228,6 +233,9 @@ impl<'a> Gate<'a> {
             }
             Command::Merge { pr } => self.merge(&pr).map(|()| Printed::default()),
             Command::Update { pr } => self.update(&pr).map(|()| Printed::default()),
+            Command::ApproveRuns { pr, sha } => {
+                self.approve_runs(&pr, &sha).map(|()| Printed::default())
+            }
             Command::Show { pr } => self.show(pr.as_ref()),
             Command::VerifyDeps { .. } => {
                 Err(die("verify-deps runs through crate::deps::run, wired in app::run"))
@@ -320,7 +328,7 @@ impl<'a> Gate<'a> {
     }
 
     /// `identity`.
-    fn identity(&self, pr: &crate::PrNumber) -> R<Confirmed> {
+    pub(crate) fn identity(&self, pr: &crate::PrNumber) -> R<Confirmed> {
         let who = self.p.identity.who_am_i(&self.cfg.account);
         Confirmed::check(pr, who, &self.cfg.account).map_err(|d| Exit::from(&d))
     }
@@ -765,7 +773,7 @@ impl<'a> Gate<'a> {
         Ok(verdict == Some(("APPROVED", Some(head))))
     }
 
-    fn readback_number(name: &str, value: Option<&String>) -> R<f64> {
+    pub(crate) fn readback_number(name: &str, value: Option<&String>) -> R<f64> {
         let unset = || die(&format!("{name}: lib/defaults.env was not loaded"));
         let text = value.filter(|v| !v.is_empty()).ok_or_else(unset)?;
         text.parse::<f64>()

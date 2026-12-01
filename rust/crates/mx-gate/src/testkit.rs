@@ -3,10 +3,10 @@
 //! the gate then does.
 
 use crate::{
-    Account, CommitId, Dirs, Exit, FakeGateGit, FakeGateStage, FakeGh, FakeHelper, FakeIdentity,
-    FakeLockPort, FakeSay, Gate, GateConfig, GhFailure, GhPort, HelperCall, Landing, LeaseAnswer,
-    Ports, Posting, PrNumber, Review, RuntimeProbe, SpendToken, StampSource, UpdateFacts,
-    VerifySettings, WhoAmI, WindowTake,
+    Account, ApprovableRun, CommitId, Dirs, Exit, FakeGateGit, FakeGateStage, FakeGh, FakeHelper,
+    FakeIdentity, FakeLockPort, FakeSay, Gate, GateConfig, GhFailure, GhPort, HelperCall, Landing,
+    LeaseAnswer, Ports, Posting, PrNumber, Review, RuntimeProbe, Sha40, SpendToken, StampSource,
+    UpdateFacts, VerifySettings, WhoAmI, WindowTake,
 };
 use mx_ports::{EffectLog, FakeClock, FakeFs, Script};
 use mx_receipt::{DependencyFacts, FoldBase, Key, Part, Receipt, Signed, Stamp};
@@ -18,6 +18,8 @@ use std::sync::Mutex;
 
 pub const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 pub const NEW_HEAD: &str = "fedcba9876543210fedcba9876543210fedcba98";
+/// `APPROVE_RUNS_DENY_GLOBS` of lib/defaults.env.
+pub const DEFAULT_DENY_GLOBS: &str = ".github/**,**/build.rs,.cargo/**,**/Cargo.toml,**/Cargo.lock,**/package.json,**/package-lock.json";
 pub const KEY_TEXT: &[u8] = b"test-key-material\n";
 
 pub fn pr(n: &str) -> PrNumber {
@@ -142,6 +144,8 @@ impl World {
                 readback_wait: Some("0".into()),
                 queue_poll: Some("20".into()),
                 queue_wait: Some("1500".into()),
+                approve_runs: Some("0".into()),
+                approve_deny_globs: Some(DEFAULT_DENY_GLOBS.into()),
             },
             gh: FakeGh::new(),
             git: FakeGateGit::new(),
@@ -379,5 +383,21 @@ impl GhPort for Probe<'_> {
 
     fn diff(&self, pr: &PrNumber) -> Answer<String> {
         self.world.gh.diff(pr)
+    }
+
+    fn approve_pull(&self, pr: &PrNumber) -> Answer<String> {
+        self.world.gh.approve_pull(pr)
+    }
+
+    fn approve_files(&self, pr: &PrNumber) -> Answer<String> {
+        self.world.gh.approve_files(pr)
+    }
+
+    fn approve_held_runs(&self, sha: &Sha40) -> Answer<String> {
+        self.world.gh.approve_held_runs(sha)
+    }
+
+    fn approve_run(&self, run: &ApprovableRun) -> Answer<()> {
+        self.world.gh.approve_run(run)
     }
 }

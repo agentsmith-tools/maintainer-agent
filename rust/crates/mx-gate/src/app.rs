@@ -152,7 +152,7 @@ fn one_line(value: &str) -> String {
 }
 
 /// `printf %q`: the word as bash quotes it for reuse as input.
-fn shell_quote(word: &str) -> String {
+pub(crate) fn shell_quote(word: &str) -> String {
     if word.chars().any(char::is_control) {
         let mut out = String::from("$'");
         for c in word.chars() {
@@ -189,6 +189,7 @@ fn missing_argument(argv0: &str, args: &[String], position: u8, name: &str) -> E
         Some("verify-deps") => 465,
         Some("verify" | "verify-part") => 1242,
         Some("merge") => 1783,
+        Some("approve-runs") => 2691,
         _ => 2155,
     };
     Exit { code: 1, stderr: format!("{argv0}: line {line}: {position}: {name}\n") }
@@ -360,6 +361,8 @@ fn build_config(
         readback_wait: pick("UPDATE_READBACK_WAIT"),
         queue_poll: pick("MERGE_QUEUE_POLL_SECONDS"),
         queue_wait: pick("MERGE_QUEUE_WAIT_SECONDS"),
+        approve_runs: pick("APPROVE_RUNS"),
+        approve_deny_globs: pick("APPROVE_RUNS_DENY_GLOBS"),
     })
 }
 
@@ -658,6 +661,7 @@ mod tests {
         assert_eq!(line("verify-part"), "bin/maintainer-merge: line 1242: 1: pr\n");
         assert_eq!(line("merge"), "bin/maintainer-merge: line 1783: 1: pr\n");
         assert_eq!(line("update"), "bin/maintainer-merge: line 2155: 1: pr\n");
+        assert_eq!(line("approve-runs"), "bin/maintainer-merge: line 2691: 1: pr\n");
         assert_eq!(missing_argument("m", &["merge".into()], 1, "pr").code, 1);
     }
 

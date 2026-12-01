@@ -874,3 +874,79 @@ fn a_falsy_login_reads_as_empty_as_python_or_does_n1() {
     );
     assert_eq!(facts_of(&json).unwrap().author, "alice");
 }
+
+const SHA40: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+
+#[test]
+fn the_approve_runs_reads_use_the_bash_argv_and_the_answer_is_the_text_gh_printed() {
+    let log = EffectLog::new();
+    let proc = FakeProc::new(&log);
+    proc.script(&["gh", "api", "repos/o/r/pulls/7"], ok("{\"state\":\"open\"}\n"));
+    proc.script(
+        &["gh", "api", "--paginate", "repos/o/r/pulls/7/files?per_page=100"],
+        ok("[{\"filename\":\"a\"}][{\"filename\":\"b\"}]\n"),
+    );
+    proc.script(
+        &[
+            "gh",
+            "api",
+            "--paginate",
+            &format!("repos/o/r/actions/runs?head_sha={SHA40}&status=action_required&per_page=100"),
+        ],
+        ok("{\"total_count\":0,\"workflow_runs\":[]}"),
+    );
+    let runner = Runner::new(&proc, &vars());
+    let gh = RealGh::new(&runner, "o/r");
+    let sha = crate::Sha40::parse(SHA40, str::to_string).unwrap();
+    assert_eq!(gh.approve_pull(&pr()).unwrap(), "{\"state\":\"open\"}");
+    assert_eq!(gh.approve_files(&pr()).unwrap(), "[{\"filename\":\"a\"}][{\"filename\":\"b\"}]");
+    assert_eq!(gh.approve_held_runs(&sha).unwrap(), "{\"total_count\":0,\"workflow_runs\":[]}");
+    assert_eq!(argv_of(&log).len(), 3, "one gh call for each read");
+}
+
+#[test]
+fn a_failed_approve_runs_read_is_a_failure_with_no_words_and_never_an_empty_answer() {
+    let log = EffectLog::new();
+    let proc = FakeProc::new(&log);
+    proc.script(&["gh", "api", "repos/o/r/pulls/7"], exit(1, "gh: HTTP 502"));
+    proc.script(&["gh", "api", "--paginate", "repos/o/r/pulls/7/files?per_page=100"], exit(4, ""));
+    let runner = Runner::new(&proc, &vars());
+    let gh = RealGh::new(&runner, "o/r");
+    assert_eq!(gh.approve_pull(&pr()), Err(crate::GhFailure { exit: 1, output: String::new() }));
+    assert_eq!(gh.approve_files(&pr()), Err(crate::GhFailure { exit: 4, output: String::new() }));
+}
+
+#[test]
+fn one_approval_is_one_post_to_the_approve_endpoint_of_one_numeric_run_and_a_refusal_carries_what_gh_said()
+ {
+    let log = EffectLog::new();
+    let proc = FakeProc::new(&log);
+    proc.script(
+        &["gh", "api", "-X", "POST", "repos/o/r/actions/runs/101/approve"],
+        Script::sequence([
+            Ok(FakeProc::exited(0, "{}")),
+            Ok(mx_ports::ProcOutput {
+                exit: mx_ports::ProcExit::Code(1),
+                stdout: b"out\n".to_vec(),
+                stderr: b"gh: Must have admin rights (HTTP 403)\n".to_vec(),
+            }),
+        ]),
+    );
+    let runner = Runner::new(&proc, &vars());
+    let gh = RealGh::new(&runner, "o/r");
+    let sha = crate::Sha40::parse(SHA40, str::to_string).unwrap();
+    let text = format!(
+        r#"{{"total_count":1,"workflow_runs":[{{"id":101,"head_sha":"{SHA40}","event":"pull_request","status":"completed","conclusion":"action_required","head_repository":{{"full_name":"c/r"}}}}]}}"#
+    );
+    let crate::RunsRead::Read { approvable, .. } = crate::read_runs(&text, &sha, "c/r") else {
+        panic!()
+    };
+    gh.approve_run(&approvable[0]).unwrap();
+    let failure = gh.approve_run(&approvable[0]).unwrap_err();
+    assert_eq!(failure.exit, 1);
+    assert_eq!(
+        failure.output, "out\ngh: Must have admin rights (HTTP 403)",
+        "2>&1, trailing newline trimmed"
+    );
+    assert_eq!(argv_of(&log).len(), 2);
+}

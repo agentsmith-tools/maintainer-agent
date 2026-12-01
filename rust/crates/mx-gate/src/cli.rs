@@ -1,13 +1,13 @@
 //! The command line of `maintainer-merge`: the usage line, the arguments of each subcommand and the
 //! exit codes (bash lines 2230 to 2243 and the `${N:?name}` reads at the top of each `cmd_*`).
 
-use crate::{GateDecision, HeadArg, PrNumber, UpdateRefusal, VerifyRefusal};
+use crate::{ApproveRefusal, GateDecision, HeadArg, PrNumber, Sha40, UpdateRefusal, VerifyRefusal};
 use mx_sandbox::SandboxError;
 use mx_suite::{SuiteName, SuiteNameError, TestFilter, TestFilterError};
 use thiserror::Error;
 
 /// The line the bash prints on standard error for no subcommand or an unknown one, exit 64.
-pub const USAGE: &str = "usage: maintainer-merge {verify <pr> <sha> <test-filter> <sed-mutation> [suite]|verify-deps <pr> <sha>|verify-part <pr> <sha> <test-filter> <sed-mutation> <suite>|receipt <pr> <sha> <proof>|merge <pr>|update <pr>|show [pr]}";
+pub const USAGE: &str = "usage: maintainer-merge {verify <pr> <sha> <test-filter> <sed-mutation> [suite]|verify-deps <pr> <sha>|verify-part <pr> <sha> <test-filter> <sed-mutation> <suite>|receipt <pr> <sha> <proof>|merge <pr>|update <pr>|approve-runs <pr> <sha>|show [pr]}";
 
 /// One parsed subcommand. Every number, head, filter, expression and suite name is checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +31,8 @@ pub enum Command {
     Merge { pr: PrNumber },
     /// `update <pr>`.
     Update { pr: PrNumber },
+    /// `approve-runs <pr> <sha>`.
+    ApproveRuns { pr: PrNumber, sha: Sha40 },
     /// `show [pr]`.
     Show { pr: Option<PrNumber> },
 }
@@ -59,6 +61,9 @@ pub enum CommandError {
     /// The suite name is refused (F3).
     #[error("{0}")]
     Suite(SuiteNameError),
+    /// The head sha of `approve-runs` is not 40 lower-case hex digits.
+    #[error("{0}")]
+    Approve(ApproveRefusal),
 }
 
 impl CommandError {
@@ -72,6 +77,7 @@ impl CommandError {
             | Self::Filter(_)
             | Self::Mutation(_)
             | Self::Suite(_) => 1,
+            Self::Approve(refusal) => refusal.exit_code(),
         }
     }
 }
@@ -105,6 +111,12 @@ impl From<&GateDecision> for Exit {
 
 impl From<&UpdateRefusal> for Exit {
     fn from(refusal: &UpdateRefusal) -> Self {
+        Self::die(refusal.exit_code(), &refusal.to_string())
+    }
+}
+
+impl From<&ApproveRefusal> for Exit {
+    fn from(refusal: &ApproveRefusal) -> Self {
         Self::die(refusal.exit_code(), &refusal.to_string())
     }
 }
@@ -185,6 +197,13 @@ pub fn parse_command(args: &[String]) -> Result<Command, CommandError> {
         }
         "merge" => Ok(Command::Merge { pr: pr_of(need(rest, 1, "pr")?)? }),
         "update" => Ok(Command::Update { pr: pr_of(need(rest, 1, "pr")?)? }),
+        "approve-runs" => {
+            let (pr, sha) = (need(rest, 1, "pr")?, need(rest, 2, "head sha")?);
+            Ok(Command::ApproveRuns {
+                pr: pr_of(pr)?,
+                sha: Sha40::parse(sha, crate::app::shell_quote).map_err(CommandError::Approve)?,
+            })
+        }
         "show" => Ok(Command::Show { pr: rest.first().map(|text| pr_of(text)).transpose()? }),
         _ => Err(CommandError::Usage),
     }
@@ -343,6 +362,69 @@ mod tests {
             parse_command(&args(&["verify-deps", "7", "0123456"])).unwrap(),
             Command::VerifyDeps { .. }
         ));
+    }
+
+    const SHA40: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+
+    #[test]
+    fn approve_runs_is_in_the_usage_line_and_parses_a_number_and_a_full_head() {
+        assert!(USAGE.contains("update <pr>|approve-runs <pr> <sha>|show [pr]"), "{USAGE}");
+        let Command::ApproveRuns { pr, sha } =
+            parse_command(&args(&["approve-runs", "7", SHA40])).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((pr.as_arg(), sha.as_str()), ("7", SHA40));
+    }
+
+    #[test]
+    fn approve_runs_names_its_missing_arguments_in_the_order_of_the_bash() {
+        for (list, want) in [
+            (&["approve-runs"][..], "1: pr"),
+            (&["approve-runs", "7"], "2: head sha"),
+            (&["approve-runs", "7", ""], "2: head sha"),
+        ] {
+            let error = parse_command(&args(list)).unwrap_err();
+            assert_eq!(error.to_string(), want, "{list:?}");
+            assert_eq!(error.exit_code(), 1);
+        }
+    }
+
+    #[test]
+    fn approve_runs_refuses_a_pull_request_that_is_not_a_number_before_it_looks_at_the_head() {
+        let error = parse_command(&args(&["approve-runs", "7;x", "short"])).unwrap_err();
+        assert!(
+            matches!(error, CommandError::Refused(GateDecision::InvalidPrNumber { .. })),
+            "{error:?}"
+        );
+        assert_eq!(error.to_string(), "pull request must be a positive integer, not '7;x'");
+    }
+
+    #[test]
+    fn approve_runs_takes_only_a_head_of_40_lower_case_hex_digits_and_says_what_a_sha_is() {
+        let upper = SHA40.to_uppercase();
+        for bad in [
+            &SHA40[..39],
+            &format!("{SHA40}1"),
+            upper.as_str(),
+            &format!("{}g", &SHA40[..39]),
+            "abc1234",
+        ] {
+            let error = parse_command(&args(&["approve-runs", "7", bad])).unwrap_err();
+            assert_eq!(error.exit_code(), 1, "{bad}");
+            assert_eq!(
+                Exit::from(&error).stderr,
+                format!(
+                    "maintainer-merge: the head sha must be 40 lower-case hex digits, not {bad}\n"
+                ),
+                "{bad}"
+            );
+        }
+        let error = parse_command(&args(&["approve-runs", "7", "a;b c"])).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the head sha must be 40 lower-case hex digits, not a\\;b\\ c"
+        );
     }
 
     #[test]

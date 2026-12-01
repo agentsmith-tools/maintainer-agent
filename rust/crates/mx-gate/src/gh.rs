@@ -1,6 +1,8 @@
 //! The `gh` port of the merge gate, and its fake.
 
-use crate::{CommitId, IssueNumber, Landing, MergeState, PrFacts, PrNumber, SpendToken};
+use crate::{
+    ApprovableRun, CommitId, IssueNumber, Landing, MergeState, PrFacts, PrNumber, Sha40, SpendToken,
+};
 use mx_core::Fact;
 use mx_ports::Script;
 use mx_suite::Recorder;
@@ -152,6 +154,24 @@ pub trait GhPort {
     /// carries each commit message, which the author writes, and a message can
     /// hold a forged `diff --git` and hunk.
     fn diff(&self, pr: &PrNumber) -> Result<String, GhFailure>;
+
+    /// `gh api repos/R/pulls/N` (`approve_facts`): the pull request as GitHub prints it, unread. Standard
+    /// error is dropped, as in the bash (`2>/dev/null`).
+    fn approve_pull(&self, pr: &PrNumber) -> Result<String, GhFailure>;
+
+    /// `gh api --paginate 'repos/R/pulls/N/files?per_page=100'` (`approve_files`): every page, joined as `gh`
+    /// prints them, unread.
+    fn approve_files(&self, pr: &PrNumber) -> Result<String, GhFailure>;
+
+    /// `gh api --paginate 'repos/R/actions/runs?head_sha=S&status=action_required&per_page=100'`
+    /// (`approve_runs_read`): every page of the runs held for `sha`, unread. The sha is a [`Sha40`], so
+    /// nothing but 40 hex digits reaches the URL.
+    fn approve_held_runs(&self, sha: &Sha40) -> Result<String, GhFailure>;
+
+    /// `gh api -X POST repos/R/actions/runs/ID/approve` with `2>&1`. Spending: it takes an
+    /// [`ApprovableRun`], which only [`crate::read_runs`] makes, so no caller can approve a run that
+    /// was not classified as this verb's.
+    fn approve_run(&self, run: &ApprovableRun) -> Result<(), GhFailure>;
 }
 
 /// One call to a [`FakeGh`].
@@ -176,6 +196,10 @@ pub enum GhCall {
     UpdateBranch { pr: PrNumber, expected_head: CommitId },
     Merge { pr: PrNumber, head: CommitId, landing: Landing },
     Diff(PrNumber),
+    ApprovePull(PrNumber),
+    ApproveFiles(PrNumber),
+    ApproveHeldRuns(String),
+    ApproveRun(String),
 }
 
 /// The scripted answers to one method.
@@ -227,6 +251,10 @@ pub struct FakeGh {
     update_branch: Slot<Answer<()>>,
     merge: Slot<Answer<()>>,
     diff: Slot<Answer<String>>,
+    approve_pull: Slot<Answer<String>>,
+    approve_files: Slot<Answer<String>>,
+    approve_held_runs: Slot<Answer<String>>,
+    approve_run: Slot<Answer<()>>,
 }
 
 /// How a [`Fact`] reads through a port that answers with text: known is the
@@ -380,6 +408,26 @@ impl FakeGh {
     pub fn script_diff(&self, s: Script<Answer<String>>) {
         self.diff.set(s);
     }
+
+    /// Scripts `approve_pull`.
+    pub fn script_approve_pull(&self, s: Script<Answer<String>>) {
+        self.approve_pull.set(s);
+    }
+
+    /// Scripts `approve_files`.
+    pub fn script_approve_files(&self, s: Script<Answer<String>>) {
+        self.approve_files.set(s);
+    }
+
+    /// Scripts `approve_held_runs`.
+    pub fn script_approve_held_runs(&self, s: Script<Answer<String>>) {
+        self.approve_held_runs.set(s);
+    }
+
+    /// Scripts `approve_run`.
+    pub fn script_approve_run(&self, s: Script<Answer<()>>) {
+        self.approve_run.set(s);
+    }
 }
 
 impl GhPort for FakeGh {
@@ -483,6 +531,26 @@ impl GhPort for FakeGh {
     fn diff(&self, pr: &PrNumber) -> Answer<String> {
         self.calls.push(GhCall::Diff(pr.clone()));
         self.diff.next("GhPort::diff")
+    }
+
+    fn approve_pull(&self, pr: &PrNumber) -> Answer<String> {
+        self.calls.push(GhCall::ApprovePull(pr.clone()));
+        self.approve_pull.next("GhPort::approve_pull")
+    }
+
+    fn approve_files(&self, pr: &PrNumber) -> Answer<String> {
+        self.calls.push(GhCall::ApproveFiles(pr.clone()));
+        self.approve_files.next("GhPort::approve_files")
+    }
+
+    fn approve_held_runs(&self, sha: &Sha40) -> Answer<String> {
+        self.calls.push(GhCall::ApproveHeldRuns(sha.as_str().to_string()));
+        self.approve_held_runs.next("GhPort::approve_held_runs")
+    }
+
+    fn approve_run(&self, run: &ApprovableRun) -> Answer<()> {
+        self.calls.push(GhCall::ApproveRun(run.id().as_str().to_string()));
+        self.approve_run.next("GhPort::approve_run")
     }
 }
 

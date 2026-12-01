@@ -58,6 +58,10 @@
 #[cfg(test)]
 mod anchor;
 pub mod app;
+mod approve;
+mod approve_run;
+#[cfg(test)]
+mod approve_tests;
 mod cli;
 mod decision;
 pub mod deps;
@@ -86,6 +90,10 @@ mod verify_run;
 #[cfg(test)]
 mod verify_tests;
 
+pub use approve::{
+    ApprovableRun, ApproveRefusal, DenyGlob, FilesRead, NotDocuments, PullFacts, RunId, RunsRead,
+    Sha40, check_files, documents, esc, normpath, pull_facts, pull_head, read_runs, split_globs,
+};
 pub use cli::{Command, CommandError, Exit, USAGE, parse_command};
 pub use decision::{Action, GateDecision, PROGRAM};
 pub use engine::{

@@ -10,6 +10,18 @@ middle digit.
 
 ## [Unreleased]
 
+### Added
+
+- **`approve-runs` in the Rust gate.** ([#316](https://github.com/agentsmith-tools/maintainer-agent/issues/316))
+  `rust/crates/mx-gate` now has `approve-runs <pr> <sha>` with the same checks in the same order, exit codes
+  (3 needs the maintainer, 1 could not finish the check, 64 usage) and message bytes as the bash verb. Each of
+  the 15 refusals the bash gate printed without a Rust twin is a typed `ApproveRefusal` variant, and the
+  exempt list in `decision.rs` is gone. The glob matcher and `normpath` are written by hand (no `regex`
+  dependency) and table-tested against answers generated from the embedded Python
+  (`tests/approve_fixtures.py --check`). The usage line and `parse_command` match the bash gate again. Four
+  new `GhPort` calls read the pull request, its files and the held runs with the same shape checks, and the
+  POST goes through a run type that only a successful read can build.
+
 ## [0.13.0] — 2026-11-30
 
 ### Added
@@ -76,8 +88,7 @@ middle digit.
   pull request. `POST=off` prints the calls it would make. The sysknife review prompt and `lib/preamble-core.md` name
   the verb as the one approval and keep the warning about runs of a pull request that touches `.github/workflows/**`;
   the list for a human stays as the fallback on exit 3. The rendered rehearsal wall denies the verb, the live wall does
-  not. The Rust port in `rust/crates/mx-gate` does not have the verb yet, so its usage line and
-  `parse_command` still differ from the bash gate's until the port adds it.
+  not. The Rust port in `rust/crates/mx-gate` has the verb too (see Unreleased).
 - **A profile for dllm-labs/mojo-dllm.** `profiles/mojo-dllm/` runs the `review` and `issues`
   tasks against a checkout the profile owns, with the settings of the sysknife profile
   (`POST` on, Dependabot minor bumps routed to `verify`). It has no verify suite, so it never

@@ -6,10 +6,10 @@
 //! because the black-box suites record the argv of every stub.
 
 use crate::{
-    Account, CommitId, DiffFailure, Dirs, GateGit, GateStage, GhFailure, GhPort, Helper,
-    HelperMissing, HoldersFailure, IdentityPort, IssueNumber, Landing, LeaseAnswer, LockError,
-    LockGuard, LockPort, MergeState, PROGRAM, PrNumber, Progress, Review, RuntimeProbe, Say,
-    SpendToken, StampSource, UpdateFacts, WhoAmI, WindowReleaseFailed, WindowTake,
+    Account, ApprovableRun, CommitId, DiffFailure, Dirs, GateGit, GateStage, GhFailure, GhPort,
+    Helper, HelperMissing, HoldersFailure, IdentityPort, IssueNumber, Landing, LeaseAnswer,
+    LockError, LockGuard, LockPort, MergeState, PROGRAM, PrNumber, Progress, Review, RuntimeProbe,
+    Say, Sha40, SpendToken, StampSource, UpdateFacts, WhoAmI, WindowReleaseFailed, WindowTake,
 };
 use mx_core::Fact;
 use mx_ports::{Clock, Fs, FsError, GitError, Proc, ProcExit, ProcSpec};
@@ -141,6 +141,17 @@ impl<'a> RealGh<'a> {
         );
         pass_stderr(&ran.stderr);
         if ran.ok() { Ok(ran.out()) } else { Err(GhFailure { exit: ran.code, output: ran.out() }) }
+    }
+
+    /// A `gh api` read whose answer is parsed by the caller: standard error is dropped (`2>/dev/null` in the
+    /// bash), a failure says nothing, and the answer is the text `$(...)` would hold.
+    fn read_json(&self, args: &[&str]) -> Result<String, GhFailure> {
+        let ran = self.gh(args, GH_TIMEOUT);
+        if ran.ok() {
+            Ok(ran.out())
+        } else {
+            Err(GhFailure { exit: ran.code, output: String::new() })
+        }
     }
 
     /// The same call with `2>&1`: a failure carries both streams.
@@ -473,6 +484,36 @@ impl GhPort for RealGh<'_> {
         } else {
             Err(GhFailure { exit: ran.code, output: ran.merged() })
         }
+    }
+
+    fn approve_pull(&self, pr: &PrNumber) -> Result<String, GhFailure> {
+        self.read_json(&["api", &format!("repos/{}/pulls/{}", self.slug, pr.as_arg())])
+    }
+
+    fn approve_files(&self, pr: &PrNumber) -> Result<String, GhFailure> {
+        self.read_json(&[
+            "api",
+            "--paginate",
+            &format!("repos/{}/pulls/{}/files?per_page=100", self.slug, pr.as_arg()),
+        ])
+    }
+
+    fn approve_held_runs(&self, sha: &Sha40) -> Result<String, GhFailure> {
+        self.read_json(&[
+            "api",
+            "--paginate",
+            &format!(
+                "repos/{}/actions/runs?head_sha={}&status=action_required&per_page=100",
+                self.slug,
+                sha.as_str()
+            ),
+        ])
+    }
+
+    fn approve_run(&self, run: &ApprovableRun) -> Result<(), GhFailure> {
+        let path = format!("repos/{}/actions/runs/{}/approve", self.slug, run.id().as_str());
+        let ran = self.gh(&["api", "-X", "POST", &path], GH_TIMEOUT);
+        if ran.ok() { Ok(()) } else { Err(GhFailure { exit: ran.code, output: ran.merged() }) }
     }
 }
 
