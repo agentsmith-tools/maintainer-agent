@@ -28,6 +28,20 @@ middle digit.
   queue; the pull request is not BEHIND and needs no update") before it asks for the window. `gh` has no field
   that says whether an `OPEN` pull request is still in the queue, so one that left it shows as `OPEN` until the
   deadline. The Rust `GhPort` carries the two reads and the landing of the merge call.
+- **`maintainer-repo release-check` reads the `changelog.d/` fragments.** (closes [#321](https://github.com/agentsmith-tools/maintainer-agent/issues/321))
+  lacs-project/sysknife#878 moved the release note into the pull request, so between a merge and the release bump
+  `## [Unreleased]` is empty and the three lines that choose the digit read nothing: a security fix merged after it
+  printed "Security section: no" and "removed-capability wording: 0 occurrence(s)". When `changelog.d/` exists, the
+  check reads every `*.md` in it except `README.md` from the same working tree and appends each as an
+  `### <first line>` block to the text the counts and the empty-section test read. A `none:` body adds nothing, and a
+  first line that is not `Added`, `Changed`, `Fixed` or `Security` is named and not counted. The line
+  `changelog.d fragments read: N` exists only when the directory does, so an empty directory and an unread one differ,
+  and a fragment or directory it cannot read is named with a warning that the verdict rests on partial input. An
+  uncommitted fragment gets the same "origin/main does not have it yet" note as an edited `CHANGELOG.md`. A name or a
+  first line reaches the terminal with every byte outside a plain set shown as `?`. Without `changelog.d/` the report
+  is the one it printed before. `bin/maintainer-repo` and the Rust build do the same, and nine scenarios under
+  `tests/diff/scenarios/` and the generated differential compare them. The format stays sysknife's: this mirrors the
+  file selection, the first line and the `none:` body, and `docs/release.md` lists what it leaves out.
 - **A repository-wide merge window in `maintainer-merge`.** ([#315](https://github.com/agentsmith-tools/maintainer-agent/issues/315))
   One merge makes every other approved pull request `BEHIND`, and an interactive session and a timer run
   that each updated and merged a different pull request in the same minutes undid each other's work

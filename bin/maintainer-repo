@@ -88,7 +88,7 @@ cmd_release_check() {
     # an earlier version of this check read subject lines for the word
     # "security" and scored a genuine authorization fix as zero, because its
     # subject was "fix(daemon): gate mutating query actions".
-    local prod shipped unrel sec added breaking
+    local prod shipped unrel sec added breaking frag_read=0 frag_bad=0 frag_notes=""
     # Same fix as the merge gate: these were sysknife's directories, so on any
     # other repository the count was zero and every release looked like "docs
     # and tests only".
@@ -125,7 +125,7 @@ cmd_release_check() {
     # section had already been promoted to a version heading and reported "0
     # removed-capability occurrences" for a release that removed six.
     say "CHANGELOG read from:        the working tree ($(git rev-parse --abbrev-ref HEAD))"
-    if [ -n "$(git status --porcelain CHANGELOG.md)" ]; then
+    if [ -n "$(release_status_paths)" ]; then
         say "                           uncommitted, so origin/main does not have it yet"
     elif ! git merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
         say "                           HEAD is not on origin/main; the counts above are"
@@ -150,7 +150,7 @@ cmd_release_check() {
     # printed once. It reported "0 removed-capability occurrences" for a release
     # that removed six, without saying it had read nothing.
     unrel="$(sed -n '/^## \[Unreleased\]/,/^## \[[0-9]/p' CHANGELOG.md 2>/dev/null \
-             | grep -v '^## \[')"
+             | grep -v '^## \[')"; release_read_fragments
     sec="$(printf '%s' "$unrel" | grep -c '^### Security' || true)"
     added="$(printf '%s' "$unrel" | grep -c '^### Added' || true)"
     # "no longer", "can no longer", "used to" are how this project words a
@@ -165,7 +165,7 @@ cmd_release_check() {
             say "                           any break named below is in CI, not in the product."
         fi
     fi
-    say "CHANGELOG Security section: $([ "$sec" -gt 0 ] && echo yes || echo no)"
+    release_say_fragments; say "CHANGELOG Security section: $([ "$sec" -gt 0 ] && echo yes || echo no)"
     say "CHANGELOG Added section:    $([ "$added" -gt 0 ] && echo yes || echo no)"
     say "removed-capability wording: $breaking occurrence(s)"
     if [ -z "$(printf '%s' "$unrel" | tr -d '[:space:]')" ]; then
@@ -174,7 +174,7 @@ cmd_release_check() {
         local top; top="$(grep -m1 '^## \[[0-9]' CHANGELOG.md 2>/dev/null)"
         [ -n "$top" ] && say "         The newest version heading is '${top#\#\# }'. If you have already"
         [ -n "$top" ] && say "         promoted Unreleased into it, read that section instead."
-    fi
+    fi; release_warn_partial
 
     printf '\n'
     if [ "$prod" = 0 ]; then
@@ -355,6 +355,100 @@ cmd_fixup() {
     [ "$got" = "$new" ] \
         || die "pushed $new but #$pr reports ${got:-nothing} as its head: NOT confirmed, look at it before anything else"
     say "fixup pushed to $fork $branch; #$pr is now at $new (read back from GitHub)"
+}
+
+# changelog.d/, the release notes a pull request carries in its own file (lacs-project/sysknife#878),
+# for release-check. The four functions below are release-check's: they read and write its locals
+# (unrel, frag_read, frag_bad, frag_notes) by dynamic scope. Each is called from a line that already
+# existed, after the statement on it, because mx-repo repeats this file's line numbers in the
+# diagnostics a host without sed, grep, tr or wc produces, and every statement of release-check and
+# of fixup sits where it sat before.
+#
+# What the three counts need from a fragment is the section its first line names and its wording.
+# scripts/release_versions.py in lacs-project/sysknife owns the format. This mirrors:
+#   the file set      every *.md except exactly README.md, dot files included, in byte order
+#   the section       the first line, trailing white space dropped, exactly Added, Changed, Fixed
+#                     or Security
+#   none:             a body that starts, after white space, with `none:` writes nothing
+# and leaves out: a missing body or a `none:` with no reason (the bump refuses both; a bare section
+# name counts as a bare heading does in CHANGELOG.md), the `{pr}` placeholder and the pull request
+# number it needs, the ban on a heading inside the entry, and Unicode white space (only the
+# shell's [:space:] is trimmed).
+
+# `git status` for the files release-check reads: CHANGELOG.md and, when it exists, changelog.d.
+release_status_paths() {
+    if [ -d changelog.d ]; then
+        git status --porcelain CHANGELOG.md changelog.d
+    else
+        git status --porcelain CHANGELOG.md
+    fi
+}
+
+# Appends each fragment that counts to unrel as `### <section>` and its body, the text the three
+# counts and the empty-section test read. frag_read is how many it opened; frag_notes holds one line
+# for each it named instead of counting; frag_bad counts what it could not read. A file or a
+# directory it cannot read is named and counted, never skipped: a Security fragment it missed would
+# read as a release with no security fix. A name and a first line are text a contributor wrote, so
+# they reach the terminal only with every byte outside the plain set below shown as '?'.
+release_read_fragments() {
+    [ -d changelog.d ] || return 0
+    # C locale: the glob sorts by byte and a character is a byte, as the Rust program has it.
+    local LC_ALL=C restore f name shown content first rest lead
+    restore="$(shopt -p dotglob nullglob)"
+    shopt -s dotglob nullglob
+    if [ ! -r changelog.d ]; then
+        frag_bad=$((frag_bad + 1))
+        frag_notes+="${frag_notes:+$'\n'}could not list: changelog.d"
+    fi
+    for f in changelog.d/*.md; do
+        name="${f#changelog.d/}"
+        [ "$name" = README.md ] && continue
+        name="${name//[^A-Za-z0-9 ._\/+@=,:#()-]/?}"
+        if [ ! -f "$f" ] || ! { content="$(<"$f")"; } 2>/dev/null; then
+            frag_bad=$((frag_bad + 1))
+            frag_notes+="${frag_notes:+$'\n'}could not read: changelog.d/$name"
+            continue
+        fi
+        frag_read=$((frag_read + 1))
+        first="${content%%$'\n'*}"
+        rest=""
+        if [[ "$content" == *$'\n'* ]]; then rest="${content#*$'\n'}"; fi
+        first="${first%"${first##*[![:space:]]}"}"
+        case "$first" in
+            Added|Changed|Fixed|Security) ;;
+            *)
+                shown="${first//[^A-Za-z0-9 ._\/+@=,:#()-]/?}"
+                if [ "${#shown}" -gt 40 ]; then shown="${shown:0:40}..."; fi
+                frag_notes+="${frag_notes:+$'\n'}not counted: changelog.d/$name, first line '$shown' is not Added, Changed, Fixed or Security"
+                continue ;;
+        esac
+        lead="${rest%%[![:space:]]*}"
+        case "${rest#"$lead"}" in none:*) continue ;; esac
+        unrel+=$'\n'"### $first"$'\n'"$rest"
+    done
+    eval "$restore"
+}
+
+# `changelog.d fragments read: N` and the lines naming what was not counted or not read. It exists
+# only when the directory does, so an empty directory and one that was never read look different.
+release_say_fragments() {
+    [ -d changelog.d ] || return 0
+    local line
+    say "changelog.d fragments read: $frag_read"
+    if [ -n "$frag_notes" ]; then
+        while IFS= read -r line; do
+            say "                           $line"
+        done <<<"$frag_notes"
+    fi
+}
+
+# The warning for input that could not be read, where the empty-section warning goes.
+release_warn_partial() {
+    [ "$frag_bad" -gt 0 ] || return 0
+    say "WARNING: changelog.d could not be read in full, so the three lines above read"
+    say "         partial input and this verdict rests on partial input. Whatever is named"
+    say "         above as 'could not read' or 'could not list' is missing from them. Fix"
+    say "         it, then run this again."
 }
 
 case "${1:-}" in

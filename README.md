@@ -507,8 +507,9 @@ the audited script, the same shape as the merge gate.
 `prune` refuses to touch a branch that still heads an open pull request, and
 defines "merged" as an ancestor of `origin/main` rather than trusting a name.
 
-`release-check` reads the **CHANGELOG's Unreleased section**, because that is
-where a human deliberately said what changed. An earlier version read commit
+`release-check` reads the **CHANGELOG's Unreleased section**, and the
+`changelog.d/` fragments of a repository that keeps its notes there, because that
+is where a human deliberately said what changed. An earlier version read commit
 subjects for the word "security" and scored a genuine authorization fix as zero,
 because its subject was `fix(daemon): gate mutating query actions`. It warns
 loudly when the section is missing rather than passing over nothing, and it
