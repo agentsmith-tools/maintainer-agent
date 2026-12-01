@@ -205,6 +205,34 @@ pub enum Progress {
     /// bash `cmd_approve_runs`: `#$pr: runs approved: ${#ids[@]}; read back, none of them is at action_required`
     #[error("#{pr}: runs approved: {count}; read back, none of them is at action_required")]
     ApproveConfirmed { pr: PrNumber, count: usize },
+    /// bash `receipt_check`: `the receipt is a WORKFLOW receipt: every changed workflow line is blank, a comment`
+    #[error(
+        "the receipt is a WORKFLOW receipt: every changed workflow line is blank, a comment\n     or an action pin checked against its tag"
+    )]
+    WorkflowReceiptNotice,
+    /// bash `cmd_verify_workflows`: `#$pr: head ${sha:0:8}, changed files read: $nfiles, workflow files: $nwf, ...`
+    #[error(
+        "#{pr}: head {sha_8}, changed files read: {nfiles}, workflow files: {nwf}, changed workflow lines: {nlines}, pins to check: {npins}"
+    )]
+    WorkflowsRead {
+        pr: PrNumber,
+        sha_8: String,
+        nfiles: usize,
+        nwf: usize,
+        nlines: usize,
+        npins: usize,
+    },
+    /// bash `cmd_verify_workflows`: `workflow receipt recorded for #$pr at ${sha:0:8} ($nlines changed line(s) in ...`
+    #[error(
+        "workflow receipt recorded for #{pr} at {sha_8} ({nlines} changed line(s) in {nwf} workflow file(s), {checked} pin(s) verified against their tags)"
+    )]
+    WorkflowReceiptRecorded {
+        pr: PrNumber,
+        sha_8: String,
+        nlines: usize,
+        nwf: usize,
+        checked: usize,
+    },
 }
 
 #[cfg(test)]
@@ -258,6 +286,9 @@ pub(crate) fn samples() -> Vec<(Progress, String)> {
             (Progress::RehearsalApproveWouldRun { id: "⟦id⟧".to_string(), repo_slug: "⟦repo_slug⟧".to_string() }, "         it would approve run ⟦id⟧: gh api -X POST repos/⟦repo_slug⟧/actions/runs/⟦id⟧/approve".to_string()),
             (Progress::ApprovedRun { id: "⟦id⟧".to_string(), pr: PrNumber::parse("7").unwrap(), sha_8: "⟦sha_8⟧".to_string(), nfiles: 2 }, "approved run ⟦id⟧ of #7 at ⟦sha_8⟧ (changed files checked: 2)".to_string()),
             (Progress::ApproveConfirmed { pr: PrNumber::parse("7").unwrap(), count: 1 }, "#7: runs approved: 1; read back, none of them is at action_required".to_string()),
+            (Progress::WorkflowReceiptNotice, "the receipt is a WORKFLOW receipt: every changed workflow line is blank, a comment\n     or an action pin checked against its tag".to_string()),
+            (Progress::WorkflowsRead { pr: PrNumber::parse("7").unwrap(), sha_8: "⟦sha_8⟧".to_string(), nfiles: 2, nwf: 1, nlines: 3, npins: 1 }, "#7: head ⟦sha_8⟧, changed files read: 2, workflow files: 1, changed workflow lines: 3, pins to check: 1".to_string()),
+            (Progress::WorkflowReceiptRecorded { pr: PrNumber::parse("7").unwrap(), sha_8: "⟦sha_8⟧".to_string(), nlines: 3, nwf: 1, checked: 1 }, "workflow receipt recorded for #7 at ⟦sha_8⟧ (3 changed line(s) in 1 workflow file(s), 1 pin(s) verified against their tags)".to_string()),
     ]
 }
 
@@ -317,13 +348,16 @@ mod tests {
             Progress::RehearsalApproveWouldRun { .. } => 45,
             Progress::ApprovedRun { .. } => 46,
             Progress::ApproveConfirmed { .. } => 47,
+            Progress::WorkflowReceiptNotice => 48,
+            Progress::WorkflowsRead { .. } => 49,
+            Progress::WorkflowReceiptRecorded { .. } => 50,
         }
     }
 
     #[test]
     fn every_variant_has_exactly_one_sample() {
         let table = samples();
-        assert_eq!(table.len(), 48, "one row per variant");
+        assert_eq!(table.len(), 51, "one row per variant");
         for (at, (value, _)) in table.iter().enumerate() {
             assert_eq!(rank(value), at, "row {at} is out of order: {value:?}");
         }

@@ -89,6 +89,10 @@ mod verify;
 mod verify_run;
 #[cfg(test)]
 mod verify_tests;
+mod workflows;
+mod workflows_run;
+#[cfg(test)]
+mod workflows_tests;
 
 pub use approve::{
     ApprovableRun, ApproveRefusal, DenyGlob, FilesRead, NotDocuments, PullFacts, RunId, RunsRead,
@@ -127,3 +131,6 @@ pub use staleness::{DiffFailure, Fresh, ProductionDiff};
 pub use update::UpdateRefusal;
 pub use verify::VerifyRefusal;
 pub use verify_run::VerifySettings;
+pub use workflows::{
+    LineFault, PathsRead, Pin, WorkflowRefusal, WorkflowsRead, check_workflow_files, read_paths,
+};

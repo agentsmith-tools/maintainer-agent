@@ -44,6 +44,13 @@ diff and checks pins and image digests instead. `verify-part` proves one suite's
 share of a diff that no single suite covers, and `merge` checks that the parts
 add up to every production path.
 
+`verify-workflows <pr> <head-sha>` is the path for a change under
+`.github/workflows/` that is only blank lines, whole-line comments and action
+pins. It reads the changed lines from the API's file list and checks each pin
+against its tag the way `verify-deps` does. Its receipt covers the workflow
+files and nothing else, so `merge` still asks for a suite that covers every
+other changed path and refuses production code beside it.
+
 ## A suite
 
 A profile's `verify.d/<name>.sh` is sourced by the gate and defines functions.

@@ -66,6 +66,29 @@ middle digit.
   (`tests/approve_fixtures.py --check`). The usage line and `parse_command` match the bash gate again. Four
   new `GhPort` calls read the pull request, its files and the held runs with the same shape checks, and the
   POST goes through a run type that only a successful read can build.
+- **`maintainer-merge verify-workflows <pr> <sha>`, in bash and in the Rust gate.** ([#330](https://github.com/agentsmith-tools/maintainer-agent/issues/330))
+  A change under `.github/workflows/` waited for a person even when it only bumped a pin or fixed a comment.
+  The new verb reads the pull request's file list from the API, every page, and writes a receipt of kind
+  `workflow` only when every added or removed line of every changed workflow file is blank, a whole-line
+  comment, or a `uses:` line that keeps its action and indentation and moves to a 40-hex SHA whose trailing
+  comment names a tag. Each pin goes through the tag check `verify-deps` makes: an annotated tag is followed
+  to its commit, and a tag GitHub does not resolve refuses. A workflow file that is added, removed, renamed,
+  copied or changed only in mode, a file with no patch, and any other changed line exit 3 and name the first
+  offending line through `esc`. A list that repeats a name, is shorter than `changed_files` or cannot be read
+  exits 1. `merge` and `update` take the receipt as proof for the workflow paths only: every other path needs
+  a suite that covers it and no production code, and the workflow paths must be under `PROD_GLOBS`, so a push
+  after the receipt counts as a production change. Inside a run, a workflow change on any receipt but
+  `workflow` or `dependency` exits 3. The Rust gate has the same verb with the refusals in the same order and
+  the same exit codes, a typed `WorkflowRefusal` variant for each message, and the receipt kind in
+  `mx-receipt`. One table of 54 verify rows and 12 merge rows
+  (`rust/crates/mx-gate/tests/fixtures/workflow_cases.json`) drives both the bash characterization cases and
+  the Rust tests.
+
+### Fixed
+
+- **The Rust gate names the bash line of a missing argument again.** `missing_argument` held the line numbers
+  of an older `bin/maintainer-merge` (406, 465, 1242, 1783 and 2155), and the generated differential showed
+  them as 9 unexplained usage differences. Its test now reads each line from the bash file.
 
 ### Fixed
 

@@ -132,6 +132,13 @@ if [[ "$*" =~ ^api\ -X\ POST\ repos/[^/]+/[^/]+/actions/runs/[0-9]+/approve$ ]];
 elif [[ "$*" =~ ^api\ --paginate\ repos/[^/]+/[^/]+/actions/runs\? ]]; then key="api-runs"
 elif [[ "$*" =~ ^api\ --paginate\ repos/[^/]+/[^/]+/pulls/[0-9]+/files\? ]]; then key="api-files"
 elif [[ "$*" =~ ^api\ repos/[^/]+/[^/]+/pulls/[0-9]+$ ]]; then key="api-pull"
+# The two reads of an action pin (`verify-workflows` and `verify-deps`): the tag asked for as a tag, and
+# a tag object behind an annotated tag. Each is answered per repository and per tag or object, because
+# one diff may pin several actions: the key names them, with every `/` written as `%`.
+elif [[ "$*" =~ ^api\ repos/([^/\ ]+)/([^/\ ]+)/git/ref/tags/([^\ ]+)\ --jq\  ]]; then
+    key="api-tag-ref.${BASH_REMATCH[1]}%${BASH_REMATCH[2]}%${BASH_REMATCH[3]//\//%}"
+elif [[ "$*" =~ ^api\ repos/([^/\ ]+)/([^/\ ]+)/git/tags/([0-9a-f]+)\ --jq\  ]]; then
+    key="api-tag-object.${BASH_REMATCH[1]}%${BASH_REMATCH[2]}%${BASH_REMATCH[3]}"
 else
     case "${1:-} ${2:-}" in
         "auth switch") key="auth-switch" ;;

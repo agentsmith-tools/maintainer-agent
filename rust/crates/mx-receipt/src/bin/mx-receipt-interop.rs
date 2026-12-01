@@ -6,6 +6,7 @@
 //! mx-receipt-interop verify <key-file> <receipt> <pr> [--unattended]
 //! mx-receipt-interop write-asserted <key-file> <out> <pr> <head> <proof> <recorded-at> <recorded-by>
 //! mx-receipt-interop write-dependency <key-file> <out> <pr> <head> <files> <lines> <pins> <images> <pips> <recorded-at> <recorded-by>
+//! mx-receipt-interop write-workflow <key-file> <out> <pr> <head> <files> <lines> <pins> <recorded-at> <recorded-by>
 //! mx-receipt-interop write-observed <key-file> <out> <pr> <head> <verify-part|-> <suite> <units> <filter> <mutation> <rc> <failure> <recorded-at> <recorded-by>
 //! mx-receipt-interop suites <receipt>
 //! mx-receipt-interop partial <receipt>
@@ -20,8 +21,8 @@
 use mx_core::Fact;
 use mx_ports::{Fs, FsError};
 use mx_receipt::{
-    DependencyFacts, ListEntry, Part, Receipt, ReceiptError, Stamp, Stored, plan_fold, show_list,
-    show_one, write,
+    DependencyFacts, ListEntry, Part, Receipt, ReceiptError, Stamp, Stored, WorkflowFacts,
+    plan_fold, show_list, show_one, write,
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -136,6 +137,21 @@ fn cmd_write_dependency(args: &[String]) -> Result<Vec<u8>, Failure> {
     Ok(Vec::new())
 }
 
+fn cmd_write_workflow(args: &[String]) -> Result<Vec<u8>, Failure> {
+    let key = key(arg(args, 1, "key-file")?)?;
+    let out = Path::new(arg(args, 2, "out")?);
+    let pr: u64 = number(arg(args, 3, "pr")?, "pr")?;
+    let facts = WorkflowFacts {
+        files: arg(args, 5, "files")?.to_string(),
+        changed_lines: number(arg(args, 6, "lines")?, "lines")?,
+        pins_verified: number(arg(args, 7, "pins")?, "pins")?,
+    };
+    let stamp = Stamp::new(arg(args, 8, "recorded-at")?, arg(args, 9, "recorded-by")?);
+    let receipt = Receipt::workflow(pr, arg(args, 4, "head")?, &facts, &stamp).sign(&key);
+    write(&StdFs, out, &receipt)?;
+    Ok(Vec::new())
+}
+
 fn cmd_write_observed(args: &[String]) -> Result<Vec<u8>, Failure> {
     let key = key(arg(args, 1, "key-file")?)?;
     let out = Path::new(arg(args, 2, "out")?);
@@ -211,6 +227,7 @@ fn run(args: &[String]) -> Result<Vec<u8>, Failure> {
         "write-asserted" => cmd_write_asserted(args),
         "write-dependency" => cmd_write_dependency(args),
         "write-observed" => cmd_write_observed(args),
+        "write-workflow" => cmd_write_workflow(args),
         "show" => Ok(show_one(&StdFs, Path::new(arg(args, 1, "dir")?), arg(args, 2, "pr")?)?),
         "show-list" => cmd_show_list(args),
         other => Err(Failure::Usage(format!("unknown command '{other}'"))),

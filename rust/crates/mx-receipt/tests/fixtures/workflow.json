@@ -1,0 +1,12 @@
+{
+  "pr": 9,
+  "head": "cc5e01302bbd828fbf516fca54e1a6e12738de7c",
+  "kind": "workflow",
+  "proof": "workflow change of blank lines, whole-line comments and action pins only: 5 changed line(s) in .github/workflows/ci.yml, .github/workflows/release.yml; 2 action pin(s) verified against their tags",
+  "files": ".github/workflows/ci.yml, .github/workflows/release.yml",
+  "changed_lines": 5,
+  "pins_verified": 2,
+  "recorded_at": "2026-01-01T00:00:00+00:00",
+  "recorded_by": "fixture-user",
+  "signature": "ffa45b9d98d1e11f2e069d4d6be7037aca7b14ab55a4a4b8287df3c08f712c47"
+}
