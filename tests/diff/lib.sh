@@ -186,6 +186,29 @@ mx_git_repo() {
     git init -q -b main "$dir"
 }
 
+# mx_queue_arms: the case arms of a gh stub for the merge queue check (#317): the base branch, the
+# rule types of that branch, and the state of a pull request once it is enqueued. Variables:
+#   MX_RULES     the rule types the base branch has, separated by spaces. The default has rules and no
+#                merge queue; "merge_queue" in it makes a queue. An empty MX_RULES is a branch with no rules.
+#   MX_RULES_RC  the exit status of the rules read; anything but 0 prints "gh: HTTP 502" on stderr.
+#   MX_STATES    the states a pull request reads as, one per read, the last for every read after it
+#                (default MERGED).
+# Put the arms ahead of the stub's other `pr view` and `api --paginate` arms: the base branch call is a
+# `pr view`, and the rules call is an `api --paginate`.
+mx_queue_arms() {
+    local a="$MX_WORK/gh-answers" rules="${MX_RULES-deletion non_fast_forward pull_request required_status_checks}"
+    mkdir -p "$a"
+    printf '%s\n' "${rules// /$'\n'}" > "$a/rules.txt"
+    local states="${MX_STATES:-MERGED}"
+    printf '%s\n' "${states// /$'\n'}" > "$a/states.txt"
+    cat <<ARMS
+  *baseRefName*) echo main ;;
+  *'rules/branches/'*) [ "${MX_RULES_RC:-0}" = 0 ] || { echo 'gh: HTTP 502' >&2; exit ${MX_RULES_RC:-0}; }; cat "$a/rules.txt" ;;
+  *'--json state --jq'*) n=\$(( \$(cat "$a/state.n" 2>/dev/null || echo 0) + 1 )); echo \$n > "$a/state.n"
+      c=\$(wc -l < "$a/states.txt"); [ \$n -gt \$c ] && n=\$c; sed -n "\${n}p" "$a/states.txt" ;;
+ARMS
+}
+
 # mx_update_gh PR STATE DECISION AUTHOR [REVIEW_STATE [REVIEW_USER [REVIEW_HEAD]]]
 # [CROSS [MODIFY]]: a gh stub that answers the three questions `maintainer-merge
 # update` asks, as the account testuser: the pull request facts, the reviews, and
@@ -218,6 +241,7 @@ mx_update_gh() {
     mx_stub gh "case \"\$*\" in
   *'auth switch'*) exit 0 ;;
   *'api user'*) echo testuser ;;
+$(mx_queue_arms)
   *update-branch*) [ \"${MX_U_PUT_RC:-0}\" = 0 ] || echo 'gh: Server Error (HTTP 500)'; exit ${MX_U_PUT_RC:-0} ;;
   *'api --paginate'*) cat \"$MX_WORK/gh-answers/reviews.jsonl\" ;;
   *'pr view $pr'*) f=\"$MX_WORK/gh-answers/pr-view.json\"
@@ -290,11 +314,13 @@ STUB
 }
 
 # mx_merge_gh HEAD: a gh stub that answers every question `maintainer-merge merge` asks so that the
-# merge goes ahead: testuser, the head HEAD, CLEAN, APPROVED, no closing issue, one passing check.
+# merge goes ahead: testuser, the head HEAD, CLEAN, APPROVED, no closing issue, one passing check, and
+# a base branch whose rules have no merge queue (MX_RULES, MX_RULES_RC and MX_STATES change that).
 mx_merge_gh() {
     mx_stub gh "case \"\$*\" in
   *'auth switch'*) exit 0 ;;
   *'api user'*) echo testuser ;;
+$(mx_queue_arms)
   *headRefOid*) echo $1 ;;
   *mergeStateStatus*) echo CLEAN ;;
   *reviewDecision*) echo APPROVED ;;

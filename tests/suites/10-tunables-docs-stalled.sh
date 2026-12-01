@@ -687,6 +687,7 @@ board_gate() {  # $1 = the JSON gh prints for `pr checks`
       *'api user'*) echo testuser;;
       *reviewDecision*) echo APPROVED;;
       *headRefOid*) echo abcdef1234;;
+      *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;
       *'pr checks'*) printf '%s\\n' '$1';;
     esac"

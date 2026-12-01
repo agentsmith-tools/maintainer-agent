@@ -12,6 +12,22 @@ middle digit.
 
 ### Added
 
+- **`maintainer-merge merge` waits for a merge queue.** ([#317](https://github.com/agentsmith-tools/maintainer-agent/issues/317))
+  On a base branch with a merge queue `gh pr merge` only enqueues the pull request and exits 0, and GitHub
+  lands it later (about 90 seconds on the scratch repository of lacs-project/sysknife#875). The gate printed
+  `merged #N`, spent the receipt and gave back the merge window on that exit status. `merge` now reads the
+  rule types of the base branch (`gh api repos/<slug>/rules/branches/<base>`, type `merge_queue`) before it
+  takes the window, and a read that fails refuses. Under a queue it keeps every other condition, calls
+  `gh pr merge` without `--delete-branch` (`gh` refuses that flag on a branch with a queue) and with
+  `--match-head-commit`, prints `enqueued #N`, and reads the pull request every `MERGE_QUEUE_POLL_SECONDS`
+  (20) for at most `MERGE_QUEUE_WAIT_SECONDS` (1500). It prints `merged #N`, says when the pull request closed
+  no issue, spends the receipt and gives back the window only after a read shows `MERGED`. A pull request
+  still `OPEN` at the deadline, or `CLOSED`, exits 1 naming the state it saw and keeps the receipt; a window
+  this call took goes back and one held from an earlier `update` stays. `POST=off` prints that it would
+  enqueue and waits for nothing. `update` on a base branch with a queue exits 3 ("this branch uses a merge
+  queue; the pull request is not BEHIND and needs no update") before it asks for the window. `gh` has no field
+  that says whether an `OPEN` pull request is still in the queue, so one that left it shows as `OPEN` until the
+  deadline. The Rust `GhPort` carries the two reads and the landing of the merge call.
 - **A repository-wide merge window in `maintainer-merge`.** ([#315](https://github.com/agentsmith-tools/maintainer-agent/issues/315))
   One merge makes every other approved pull request `BEHIND`, and an interactive session and a timer run
   that each updated and merged a different pull request in the same minutes undid each other's work

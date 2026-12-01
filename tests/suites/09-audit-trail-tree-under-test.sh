@@ -692,6 +692,7 @@ make_stub gh "case \"\$*\" in
       *'api user'*) echo testuser;;
       *reviewDecision*) echo APPROVED;;
       *headRefOid*) echo abcdef1234567890;;
+      *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;
       *'pr checks'*) printf 'not json at all';;
     esac"
@@ -811,6 +812,7 @@ make_stub gh "case \"\$*\" in
       *closingIssuesReferences*) echo '';;
       *reviewDecision*) echo APPROVED;;
       *headRefOid*) echo $mnhead;;
+      *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;
       *'pr checks'*) echo '[{\"name\":\"x\",\"bucket\":\"pass\"}]';;
       *'pr view'*'files'*) echo 'thing.txt';;
@@ -864,6 +866,7 @@ make_stub gh "case \"\$*\" in
       *closingIssuesReferences*) echo '';;
       *reviewDecision*) echo APPROVED;;
       *headRefOid*) echo $lkhead;;
+      *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;
       *'pr checks'*) echo '[]';;
       *'pr view'*'files'*) echo 'thing.txt';;

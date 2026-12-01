@@ -168,10 +168,44 @@ A successful `update` keeps the window, so the `merge` that follows passes it; `
 releases it once `gh pr merge` succeeds. A refusal, a failed `gh pr merge`, a refused PUT
 or a read-back that cannot confirm the update gives back a window that call took, and
 leaves one the actor held from an earlier call. At `POST=off` both verbs check the window and
-print what they would take. `verify` and `show` never touch it.
+print what they would take. `verify` and `show` never touch it. On a branch with a merge queue
+`merge` holds the window until the pull request reads `MERGED` (see the next section).
 
 Two limits. Two interactive sessions share the holder name `interactive` until the
 lease holder carries a per-session id (issue 194, gap 2), so the window separates a timer
 run from an interactive session and does not separate two terminals. And a merge made in the
 GitHub web UI, or with a bare `gh pr merge`, never reaches `maintainer-merge`, so it
 bypasses the window.
+
+## A branch with a merge queue
+
+On a base branch whose rules include a merge queue, `gh pr merge` does not merge. It adds the pull
+request to the queue and exits 0, and GitHub lands the pull request when the queue's group has built
+and passed (about 90 seconds on the scratch repository of lacs-project/sysknife#875). A gate that
+printed `merged #N` on that exit status would report a merge that had not happened and spend the
+receipt of a pull request that might never land.
+
+`merge` therefore reads the rule types of the base branch before it takes the window:
+`gh api repos/<slug>/rules/branches/<base>`. A rule of type `merge_queue` (the GitHub REST docs,
+"Get rules for a branch", https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
+means a queue. A read that fails refuses, because whether the branch has a queue is then unknown and
+guessing "no" runs the wrong merge. An empty list from a read that worked means no queue, and the merge
+is what it was.
+
+Under a queue `merge` keeps every other condition. It calls
+`gh pr merge --squash --match-head-commit <head>` without `--delete-branch`, because `gh` refuses that
+flag on a branch with a merge queue: deleting the head branch before the group lands can close the pull
+request and drop it from the queue. The repository's delete-branch-on-merge setting removes the branch
+after the merge. It prints `enqueued #N` and reads the state of the pull request every
+`MERGE_QUEUE_POLL_SECONDS` (20) for at most `MERGE_QUEUE_WAIT_SECONDS` (1500). Only a read that shows
+`MERGED` lets it print `merged #N`, say that the pull request closed no issue, spend the receipt and give
+back the window. The window stays held through the wait, so no other actor updates or merges meanwhile.
+
+A pull request still `OPEN` at the deadline, or `CLOSED`, exits 1 and names the state it saw. The receipt
+stays, and a window this call took goes back; a window held from an earlier `update` is left alone. A read
+that fails counts as "not yet" and never as `MERGED`. `gh` has no field that says whether an `OPEN` pull
+request is still in the queue, so one that left the queue shows as `OPEN` until the deadline.
+
+`POST=off` prints that it would enqueue and wait, and waits for nothing. `update` under a queue exits 3
+with "this branch uses a merge queue; the pull request is not BEHIND and needs no update", before it asks
+for the window: a queue builds each group on top of the base branch, so Update branch has nothing to do.

@@ -577,6 +577,7 @@ case "\$*" in
   *'issue view'*assignees*) echo "";;
   *'issue view'*comments*) printf '%s\n' $2;;
   *headRefOid*) echo $clsha;;
+  *baseRefName*) echo main;;
   *mergeStateStatus*) echo CLEAN;;
   *'pr checks'*) echo '[{"name":"x","bucket":"pass"}]';;
   *'pr merge'*) echo MERGED_STUB;;
@@ -702,6 +703,7 @@ case "\$*" in
   *'issue view'*labels*) echo null;;
   *'issue view'*comments*) echo 0;;
   *headRefOid*) echo $clsha;;
+  *baseRefName*) echo main;;
   *mergeStateStatus*) echo CLEAN;;
   *'pr checks'*) echo '[{"name":"x","bucket":"pass"}]';;
   *'pr merge'*) echo MERGED_STUB;;
@@ -824,6 +826,7 @@ case "\$*" in
   *'issue view'*assignees*) echo $1;;
   *'issue view'*comments*) echo 0;;
   *headRefOid*) echo $clsha;;
+  *baseRefName*) echo main;;
   *mergeStateStatus*) echo CLEAN;;
   *'pr checks'*) echo '[{"name":"x","bucket":"pass"}]';;
   *'pr merge'*) echo MERGED_STUB;;
@@ -856,6 +859,7 @@ case "\$*" in
   *'issue view'*labels*) echo null;;
   *'issue view'*comments*) echo 0;;
   *headRefOid*) echo $clsha;;
+  *baseRefName*) echo main;;
   *mergeStateStatus*) echo CLEAN;;
   *'pr checks'*) echo '[{"name":"x","bucket":"pass"}]';;
   *'pr merge'*) echo MERGED_STUB;;
@@ -900,6 +904,7 @@ case "\$*" in
   *'issue view'*assignees*) echo "";;
   *'issue view'*comments*) printf '%s\n' claimant;;
   *headRefOid*) echo $clsha;;
+  *baseRefName*) echo main;;
   *mergeStateStatus*) echo CLEAN;;
   *'pr checks'*) echo '[{"name":"x","bucket":"pass"}]';;
   *'pr merge'*) echo MERGED_STUB;;

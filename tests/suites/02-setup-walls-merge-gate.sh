@@ -511,6 +511,7 @@ make_stub gh "case \"\$*\" in
   *'api user'*) echo testuser;;
   *reviewDecision*) echo CHANGES_REQUESTED;;
   *headRefOid*) echo abcdef1234;;
+  *baseRefName*) echo main;;
   *mergeStateStatus*) echo CLEAN;;
 esac"
 out=$(PATH="$stub_dir:$PATH" bash "$mg" merge 1 2>&1); rc=$?
@@ -522,6 +523,7 @@ make_stub gh "case \"\$*\" in
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
   *headRefOid*) echo abcdef1234;;
+  *baseRefName*) echo main;;
   *mergeStateStatus*) echo CLEAN;;
   *'pr checks'*) echo '[{\"name\":\"rust\",\"bucket\":\"fail\"}]';;
 esac"
@@ -534,6 +536,7 @@ make_stub gh "case \"\$*\" in
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
   *headRefOid*) echo abcdef1234;;
+  *baseRefName*) echo main;;
   *mergeStateStatus*) echo CLEAN;;
   *'pr checks'*) echo '';;
 esac"
@@ -552,6 +555,7 @@ make_stub gh "case \"\$*\" in
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
   *headRefOid*) echo abcdef1234;;
+  *baseRefName*) echo main;;
   *mergeStateStatus*) echo CLEAN;;
   *'pr checks'*) echo '[{\"name\":\"rust\",\"bucket\":\"pass\"}]';;
 esac"
@@ -640,6 +644,7 @@ gate_case() {  # $1 pr, $2 head, $3 expect-substring, $4 label
       *'api user'*) echo testuser;;
       *reviewDecision*) echo APPROVED;;
       *headRefOid*) echo $2;;
+      *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;
       *'pr checks'*) echo '[{\"name\":\"rust\",\"bucket\":\"pass\"}]';;
       *'pr merge'*) echo MERGED_STUB;;
@@ -665,6 +670,7 @@ ms_case() {  # $1 = mergeStateStatus, $2 = expected substring
       *'api user'*) echo testuser;;
       *reviewDecision*) echo APPROVED;;
       *headRefOid*) echo $verified;;
+      *baseRefName*) echo main;;
       *mergeStateStatus*) echo $1;;
       *'pr checks'*) echo '[{\"name\":\"rust\",\"bucket\":\"pass\"}]';;
       *'pr merge'*) echo MERGED_STUB;;
@@ -710,6 +716,11 @@ case "$*" in
       if [ -f "$D/reviews-rc" ]; then echo "gh: HTTP 502" >&2; exit 1; fi
       cat "$D/reviews"; exit 0 ;;
   *"--json files"*) cat "$D/files" 2>/dev/null || echo "docs/a.md"; exit 0 ;;
+  # The merge queue check (#317): the base branch, then the rules of that branch. No file
+  # means a branch with no queue; the planned queue cases live in suite 11 and the
+  # characterization cases, which drive the same gate with a gh that can say "queue".
+  *baseRefName*) echo main; exit 0 ;;
+  *"rules/branches/"*) cat "$D/rules" 2>/dev/null; exit 0 ;;
   *"pr view"*)
       if [ -f "$D/put-done" ]; then
           if [ -f "$D/view-fail-after" ]; then echo "gh: HTTP 502" >&2; exit 1; fi

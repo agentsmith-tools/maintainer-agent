@@ -65,6 +65,8 @@ case_merge_call_order() {
         "$(cz_argv pr view 7 --repo o/r --json reviewDecision --jq .reviewDecision)" \
         "$(cz_argv pr view 7 --repo o/r --json closingIssuesReferences --jq '.closingIssuesReferences[].number')" \
         "$(cz_argv pr checks 7 --repo o/r --json name,bucket)" \
+        "$(cz_argv pr view 7 --repo o/r --json baseRefName --jq .baseRefName)" \
+        "$(cz_argv api --paginate repos/o/r/rules/branches/main --jq '.[].type')" \
         "$(cz_argv pr merge 7 --repo o/r --squash --delete-branch --match-head-commit "$CZ_C0")"
 }
 cz_case "merge success: the complete gh call sequence, in order" case_merge_call_order
@@ -484,5 +486,321 @@ case_window_not_taken_by_refusal() {
     cz_expect_no_file "$CZ_STATE/leases/window.json"
 }
 cz_case "merge window: a pull request refused for another reason takes no window" case_window_not_taken_by_refusal
+
+# --- 8. a merge queue on the base branch (#317) -----------------------------------------------
+#
+# `gh pr merge` on a branch whose rules include a merge queue only ENQUEUES the pull request and
+# exits 0; the pull request stays OPEN until the queue's group has built and landed it. The gate
+# used to print `merged #N` and delete the receipt at that moment. Now it reads the pull request
+# back until it is MERGED. The rule type is `merge_queue` (GitHub REST docs, "Get rules for a
+# branch"). The wait runs on cz_fake_clock: every `date +%s` moves the clock on, and `sleep` is a
+# log line, so a loop with no deadline is killed by the sleep stub instead of hanging the suite.
+
+STATE_READ='--json state --jq .state'
+RULES_CALL="$(cz_argv api --paginate repos/o/r/rules/branches/main --jq '.[].type')"
+
+# The line the stub gh appends at each read of the state: the window and the receipt must both be
+# there until a read says MERGED, and `merged #N` must not have been said before it.
+state_reads() { cat "$CZ_CASE/gh/state-reads" 2>/dev/null; }
+read_line() { printf 'window=%s receipt=%s merged_said=%s enqueued_said=%s\n' "$1" "$2" "$3" "$4"; }
+
+case_queue_enqueue_then_merged() {
+    cz_queue_ready 7
+    cz_mm merge 7
+    cz_expect_rc 0
+    cz_expect_stdout \
+        "$APPROVED_7" \
+        "stub gh: pr merge ran" \
+        "  enqueued #7" \
+        "  merged #7" \
+        "  #7 closes no issue, so nothing was closed by this merge." \
+        "    If it resolves one, close it by hand and say which commit did it."
+    cz_expect_stderr_empty
+    cz_expect_gh_log \
+        "$(cz_argv auth switch --hostname github.com --user testuser)" \
+        "$(cz_argv api user --jq .login)" \
+        "$(cz_argv pr view 7 --repo o/r --json headRefOid --jq .headRefOid)" \
+        "$(cz_argv pr view 7 --repo o/r --json mergeStateStatus --jq .mergeStateStatus)" \
+        "$(cz_argv pr view 7 --repo o/r --json reviewDecision --jq .reviewDecision)" \
+        "$(cz_argv pr view 7 --repo o/r --json closingIssuesReferences --jq '.closingIssuesReferences[].number')" \
+        "$(cz_argv pr checks 7 --repo o/r --json name,bucket)" \
+        "$(cz_argv pr view 7 --repo o/r --json baseRefName --jq .baseRefName)" \
+        "$RULES_CALL" \
+        "$(cz_argv pr merge 7 --repo o/r --squash --match-head-commit "$CZ_C0")" \
+        "$(cz_argv pr view 7 --repo o/r --json state --jq .state)" \
+        "$(cz_argv pr view 7 --repo o/r --json state --jq .state)" \
+        "$(cz_argv pr view 7 --repo o/r --json state --jq .state)"
+    # Nothing was said about the merge before the third read, and the window and the receipt are
+    # still there at every one of the three: they go after the pull request reads MERGED.
+    cz_check "state at each of the three reads" "$(state_reads)" \
+        "$(read_line present present 0 1; read_line present present 0 1; read_line present present 0 1)"
+    cz_check "the sleeps between the reads, in seconds (MERGE_QUEUE_POLL_SECONDS)" "$(cat "$CZ_CASE/sleep.calls")" "$(printf '20\n20')"
+    cz_expect_no_file "$CZ_RECEIPTS/7.json"
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "merge queue: enqueued, then OPEN twice and MERGED: prints enqueued and then merged, and the receipt and window go only after the last read" case_queue_enqueue_then_merged
+
+case_queue_no_delete_branch() {
+    cz_queue_ready 7
+    cz_mm merge 7
+    cz_expect_rc 0
+    cz_expect_gh_count "pr merge" 1
+    cz_expect_gh_line "$(cz_argv pr merge 7 --repo o/r --squash --match-head-commit "$CZ_C0")"
+    cz_expect_gh_count "--delete-branch" 0
+}
+cz_case "merge queue: gh pr merge is called without --delete-branch (the repository setting removes the branch) and still with --match-head-commit" case_queue_no_delete_branch
+
+case_queue_window_ours() {
+    cz_queue_ready 7
+    cz_window interactive "update #3"
+    cz_mm merge 7
+    cz_expect_rc 0
+    cz_check "the window was the actor's from its update, noted merge #7 at the enqueue" "$(cz_window_field "$CZ_CASE/gh/window-at-merge.json" note)" "merge #7"
+    cz_check "state at each of the three reads" "$(state_reads)" \
+        "$(read_line present present 0 1; read_line present present 0 1; read_line present present 0 1)"
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "merge queue: a window taken by the actor's update is kept through the wait and given back after MERGED" case_queue_window_ours
+
+case_queue_window_held_by_other() {
+    cz_queue_ready 7
+    cz_window run:other "update #3"
+    cz_mm merge 7
+    cz_expect_refusal 3 "maintainer-merge: will not merge #7: another actor holds the merge window."
+    cz_expect_gh_count "$STATE_READ" 0
+    cz_check "the holder's window is untouched" "$(cz_window_field "$CZ_STATE/leases/window.json" holder)" run:other
+    cz_expect_file "$CZ_RECEIPTS/7.json"
+}
+cz_case "merge queue: another actor's window still refuses the merge with exit 3, and nothing is enqueued" case_queue_window_held_by_other
+
+case_queue_deadline() {
+    cz_queue_ready 7
+    cz_gh_seq pr-view.state 3 OPEN
+    cz_fake_clock 100
+    cz_mm merge 7
+    cz_expect_rc 1
+    cz_expect_stdout \
+        "$APPROVED_7" \
+        "stub gh: pr merge ran" \
+        "  enqueued #7"
+    cz_expect_stderr \
+        "maintainer-merge: #7 was enqueued and is not merged: its state reads 'OPEN' after waiting up to 1500 seconds." \
+        "  The group may still be running, or the entry left the queue. The receipt is kept; read the pull request before acting on it."
+    cz_expect_gh_count "pr merge" 1
+    # The clock reads 100 s later at every reading and the first reading starts the wait, so the
+    # deadline (1500 s, exactly) is reached at the fifteenth read: fifteen reads, fourteen sleeps.
+    cz_expect_gh_count "$STATE_READ" 15
+    cz_check "sleeps before the deadline" "$(cz_sleeps)" 14
+    cz_expect_file "$CZ_RECEIPTS/7.json"
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "merge queue: a pull request still OPEN at the deadline exits 1, names the state and the wait, keeps the receipt, and gives back the window this call took" case_queue_deadline
+
+case_queue_deadline_window_ours() {
+    cz_queue_ready 7
+    cz_gh_seq pr-view.state 3 OPEN
+    cz_fake_clock 100
+    cz_window interactive "update #3"
+    cz_mm merge 7
+    cz_expect_rc 1
+    cz_check "a window the actor held from its update is not this call's to give back" "$(cz_window_field "$CZ_STATE/leases/window.json" holder)" interactive
+    cz_expect_file "$CZ_RECEIPTS/7.json"
+}
+cz_case "merge queue: a timeout leaves a window the actor held from an earlier update" case_queue_deadline_window_ours
+
+case_queue_deadline_tunables() {
+    cz_queue_ready 7
+    cz_gh_seq pr-view.state 3 OPEN
+    cz_fake_clock 100
+    cz_set MAINTAINER_MERGE_QUEUE_WAIT_SECONDS 300
+    cz_set MAINTAINER_MERGE_QUEUE_POLL_SECONDS 7
+    cz_mm merge 7
+    cz_expect_rc 1
+    cz_expect_stderr_first "maintainer-merge: #7 was enqueued and is not merged: its state reads 'OPEN' after waiting up to 300 seconds."
+    cz_expect_gh_count "$STATE_READ" 3
+    cz_check "the sleeps use MERGE_QUEUE_POLL_SECONDS" "$(cat "$CZ_CASE/sleep.calls")" "$(printf '7\n7')"
+}
+cz_case "merge queue: MERGE_QUEUE_WAIT_SECONDS bounds the wait and MERGE_QUEUE_POLL_SECONDS spaces the reads" case_queue_deadline_tunables
+
+case_queue_left_closed() {
+    cz_queue_ready 7
+    cz_gh pr-view.state OPEN
+    cz_gh_seq pr-view.state 2 CLOSED
+    cz_mm merge 7
+    cz_expect_rc 1
+    cz_expect_stdout "$APPROVED_7" "stub gh: pr merge ran" "  enqueued #7"
+    cz_expect_stderr "maintainer-merge: #7 was enqueued and then closed without being merged. Nothing was merged; the receipt is kept."
+    cz_expect_gh_count "$STATE_READ" 2
+    cz_expect_file "$CZ_RECEIPTS/7.json"
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "merge queue: a pull request that is CLOSED is not merged: exit 1 at once, the receipt stays and the window this call took is given back" case_queue_left_closed
+
+case_queue_state_unreadable() {
+    cz_queue_ready 7
+    cz_gh pr-view.state "" 1
+    cz_fake_clock 100
+    cz_mm merge 7
+    cz_expect_rc 1
+    cz_expect_stderr_first "maintainer-merge: #7 was enqueued and is not merged: its state reads 'unread' after waiting up to 1500 seconds."
+    cz_expect_lacks stdout "merged #7"
+    cz_expect_file "$CZ_RECEIPTS/7.json"
+}
+cz_case "merge queue: a state that cannot be read is not MERGED: it waits to the deadline and says 'unread'" case_queue_state_unreadable
+
+case_queue_enqueue_fails() {
+    cz_queue_ready 7
+    cz_gh pr-merge "gh: merge conflict" 1
+    cz_mm merge 7
+    cz_expect_rc 1
+    cz_expect_stdout "$APPROVED_7" "gh: merge conflict"
+    cz_expect_stderr "maintainer-merge: merge failed"
+    cz_expect_gh_count "$STATE_READ" 0
+    cz_expect_file "$CZ_RECEIPTS/7.json"
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "merge queue: an enqueue that gh refuses says merge failed, reads nothing back, keeps the receipt and gives back the window" case_queue_enqueue_fails
+
+case_queue_rules_unreadable() {
+    cz_queue_ready 7
+    cz_gh api-rules "gh: HTTP 502" 1
+    cz_mm merge 7
+    cz_expect_refusal 1 "maintainer-merge: could not read the rules of main, so I cannot tell whether #7 uses a merge queue and will not merge it:"
+    cz_expect_stderr_has "  gh: HTTP 502"
+    cz_expect_gh_count "$STATE_READ" 0
+    cz_expect_file "$CZ_RECEIPTS/7.json"
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "merge queue: a rules read that fails refuses the merge (fail closed): no gh pr merge, no window, receipt kept" case_queue_rules_unreadable
+
+case_queue_rules_unreadable_is_not_no_queue() {
+    # Same fixture, but the rules cannot be read and the pull request is otherwise ready to merge
+    # at once: the merge that a "no queue" answer would make must not happen.
+    cz_merge_ready 7
+    cz_gh api-rules "" 1
+    cz_mm merge 7
+    cz_expect_rc 1
+    cz_expect_gh_count "pr merge" 0
+    cz_expect_file "$CZ_RECEIPTS/7.json"
+}
+cz_case "merge queue: an unreadable rules call with no output is a refusal, not 'no queue'" case_queue_rules_unreadable_is_not_no_queue
+
+case_queue_base_unreadable() {
+    cz_queue_ready 7
+    cz_gh pr-view.baseRefName "" 1
+    cz_mm merge 7
+    cz_expect_refusal 1 "maintainer-merge: could not read the base branch of #7, so I cannot tell whether it uses a merge queue and will not merge it"
+    cz_expect_gh_count "rules/branches" 0
+}
+cz_case "merge queue: a base branch that cannot be read refuses the merge, and no rules are asked for" case_queue_base_unreadable
+
+case_queue_base_empty() {
+    cz_queue_ready 7
+    cz_gh pr-view.baseRefName "" 0
+    cz_mm merge 7
+    cz_expect_refusal 1 "maintainer-merge: could not read the base branch of #7, so I cannot tell whether it uses a merge queue and will not merge it"
+}
+cz_case "merge queue: an empty base branch from a successful read refuses too" case_queue_base_empty
+
+case_queue_base_slash_is_encoded() {
+    cz_queue_ready 7
+    cz_gh pr-view.baseRefName "release/1.0"
+    cz_mm merge 7
+    cz_expect_rc 0
+    cz_expect_gh_line "$(cz_argv api --paginate repos/o/r/rules/branches/release%2F1.0 --jq '.[].type')"
+}
+cz_case "merge queue: a base branch with a slash is percent-encoded in the rules path" case_queue_base_slash_is_encoded
+
+case_queue_other_rules_only() {
+    cz_merge_ready 7
+    cz_gh api-rules "$(printf 'deletion\nnon_fast_forward\npull_request\nrequired_status_checks\ncode_scanning')"
+    cz_mm merge 7
+    cz_expect_rc 0
+    cz_expect_stdout \
+        "$APPROVED_7" \
+        "stub gh: pr merge ran" \
+        "  merged #7" \
+        "  #7 closes no issue, so nothing was closed by this merge." \
+        "    If it resolves one, close it by hand and say which commit did it."
+    cz_expect_stderr_empty
+    cz_expect_gh_line "$(cz_argv pr merge 7 --repo o/r --squash --delete-branch --match-head-commit "$CZ_C0")"
+    cz_expect_gh_count "$STATE_READ" 0
+    cz_expect_no_file "$CZ_RECEIPTS/7.json"
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "no merge queue: rules without merge_queue leave the merge exactly as before: same argv with --delete-branch, same output, no read-back" case_queue_other_rules_only
+
+case_queue_empty_rules() {
+    cz_merge_ready 7
+    cz_gh api-rules ""
+    cz_mm merge 7
+    cz_expect_rc 0
+    cz_expect_stdout \
+        "$APPROVED_7" \
+        "stub gh: pr merge ran" \
+        "  merged #7" \
+        "  #7 closes no issue, so nothing was closed by this merge." \
+        "    If it resolves one, close it by hand and say which commit did it."
+    cz_expect_gh_line "$(cz_argv pr merge 7 --repo o/r --squash --delete-branch --match-head-commit "$CZ_C0")"
+    cz_expect_gh_count "$STATE_READ" 0
+}
+cz_case "no merge queue: an empty rule list from a read that succeeded means no queue" case_queue_empty_rules
+
+case_queue_type_is_matched_whole() {
+    cz_merge_ready 7
+    cz_gh api-rules "$(printf 'merge_queue_extra\nnot_merge_queue\nmerge_queues')"
+    cz_mm merge 7
+    cz_expect_rc 0
+    cz_expect_gh_line "$(cz_argv pr merge 7 --repo o/r --squash --delete-branch --match-head-commit "$CZ_C0")"
+}
+cz_case "no merge queue: a rule type that only contains merge_queue is not the queue" case_queue_type_is_matched_whole
+
+case_queue_post_off() {
+    cz_queue_ready 7
+    cz_set MAINTAINER_POST off
+    cz_mm merge 7
+    cz_expect_rc 0
+    cz_expect_stdout \
+        "$APPROVED_7" \
+        "  POST=off: every condition holds and the merge is NOT being made" \
+        "           it would take the merge window first (note: merge #7) and release it after the merge" \
+        "           the base branch uses a merge queue: it would enqueue #7 and wait up to 1500 seconds for it to read MERGED" \
+        "           re-run with posting on to land it"
+    cz_expect_stderr_empty
+    cz_expect_gh_count "pr merge" 0
+    cz_expect_gh_count "$STATE_READ" 0
+    cz_check "sleeps" "$(cz_sleeps)" 0
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+    cz_expect_file "$CZ_RECEIPTS/7.json"
+}
+cz_case "merge queue: POST=off prints that it would enqueue, and waits for nothing" case_queue_post_off
+
+case_queue_post_off_rules_unreadable() {
+    cz_queue_ready 7
+    cz_set MAINTAINER_POST off
+    cz_gh api-rules "gh: HTTP 502" 1
+    cz_mm merge 7
+    cz_expect_rc 1
+    cz_expect_stderr_first "maintainer-merge: could not read the rules of main, so I cannot tell whether #7 uses a merge queue and will not merge it:"
+}
+cz_case "merge queue: a POST=off rehearsal refuses what a live merge would refuse: unreadable rules" case_queue_post_off_rules_unreadable
+
+case_queue_setting_not_a_number() {
+    cz_queue_ready 7
+    cz_set MAINTAINER_MERGE_QUEUE_WAIT_SECONDS soon
+    cz_mm merge 7
+    cz_expect_refusal 1 "maintainer-merge: MERGE_QUEUE_WAIT_SECONDS is 'soon', not a whole number of seconds, so I will not enqueue #7"
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+    cz_expect_file "$CZ_RECEIPTS/7.json"
+}
+cz_case "merge queue: a MERGE_QUEUE_WAIT_SECONDS that is not a number refuses before anything is enqueued" case_queue_setting_not_a_number
+
+case_queue_poll_not_a_number() {
+    cz_queue_ready 7
+    cz_set MAINTAINER_MERGE_QUEUE_POLL_SECONDS '1.5'
+    cz_mm merge 7
+    cz_expect_refusal 1 "maintainer-merge: MERGE_QUEUE_POLL_SECONDS is '1.5', not a whole number of seconds, so I will not enqueue #7"
+}
+cz_case "merge queue: a MERGE_QUEUE_POLL_SECONDS that is not a whole number refuses too" case_queue_poll_not_a_number
 
 cz_finish

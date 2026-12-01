@@ -120,14 +120,21 @@ removed.
    are green, and the next run merges it. If the approval was dismissed by the
    update, say so in the report; re-post it only if `git diff` (three-dot) of the
    verified head against the new head shows no production or workflow change. Exit 3
-   has two causes, and the message names which. "the author must press Update
+   has three causes, and the message names which. "the author must press Update
    branch" means the pull request is a fork whose author has not allowed maintainer
    edits: say that in the report. "another actor holds the merge window" means an
    interactive session or another run is updating or merging: name the holder in the
    report and leave the pull request for a later run, because the window frees itself.
-   `merge` exits 3 for the same reason.
+   "this branch uses a merge queue" means the base branch has one: the queue builds
+   each group on the base branch, so there is nothing to update; say so in the report
+   and leave the pull request. `merge` exits 3 for the window too.
 
-4. **Merge**: `maintainer-merge merge <pr>`, once the checks are green.
+4. **Merge**: `maintainer-merge merge <pr>`, once the checks are green. On a base
+   branch with a merge queue the command enqueues the pull request and reads it until
+   GitHub says `MERGED`, which can take minutes. `enqueued #N` is not a merge: report
+   the pull request as merged only when the command printed `merged #N`. An exit 1 after
+   `enqueued #N` means the pull request was still open at the deadline or was closed;
+   report the state the message names and leave the receipt alone.
 
 It refuses on a missing receipt, a review that is not `APPROVED`, any failing or
 pending check, an empty check list, the wrong GitHub account, and any change to

@@ -1108,6 +1108,7 @@ pg_case() {  # $1 pr, $2 head, $3 expected substring, $4 label
       *'api user'*) echo testuser;;
       *reviewDecision*) echo APPROVED;;
       *headRefOid*) echo $2;;
+      *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;
       *'pr checks'*) echo '[{\"name\":\"x\",\"bucket\":\"pass\"}]';;
       *'pr merge'*) echo MERGED_STUB;;

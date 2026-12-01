@@ -10,6 +10,7 @@ mx_stub gh <<STUB
 case "\$*" in
   *'auth switch'*) exit 0 ;;
   *'api user'*) echo testuser ;;
+$(mx_queue_arms)
   *headRefOid*) echo $MX_HEAD ;;
   *mergeStateStatus*) echo CLEAN ;;
   *reviewDecision*) echo APPROVED ;;

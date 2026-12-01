@@ -601,6 +601,7 @@ case "$*" in
       if [ -f "$D/put-rc" ]; then cat "$D/put-out"; exit "$(cat "$D/put-rc")"; fi
       : > "$D/put-done"; echo '{"message":"Updating pull request branch."}'; exit 0 ;;
   *"/reviews"*) cat "$D/reviews"; exit 0 ;;
+  *"/rules/branches/"*) cat "$D/rules"; exit "$(cat "$D/rules-rc" 2>/dev/null || echo 0)" ;;
   *"pr checks"*) cat "$D/checks"; exit 0 ;;
   *"pr merge"*)
       cp "${WN_STATE:?}/leases/window.json" "$D/window-at-merge.json" 2>/dev/null
@@ -608,7 +609,16 @@ case "$*" in
       echo "stub gh: pr merge ran"; exit 0 ;;
   *"pr view"*)
       case "$*" in
-        *--jq*) cat "$D/f.$field" ;;
+        # The state of an enqueued pull request: one answer per read, from state-seq, and what the
+        # merge window and the receipt looked like at that read.
+        *--jq*) if [ "$field" = state ]; then
+                    n=$(( $(cat "$D/state-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$D/state-n"
+                    w=absent; [ -e "${WN_STATE:?}/leases/window.json" ] && w=present
+                    r=absent; compgen -G "$WN_STATE/receipts/[0-9]*.json" >/dev/null && r=present
+                    echo "window=$w receipt=$r" >> "$D/state-reads"
+                    line="$(sed -n "${n}p" "$D/state-seq")"; [ -n "$line" ] || line="$(tail -n 1 "$D/state-seq")"
+                    echo "$line"
+                else cat "$D/f.$field"; fi ;;
         *) if [ -f "$D/put-done" ]; then cat "$D/after.json"; else cat "$D/pr.json"; fi ;;
       esac
       exit 0 ;;
@@ -642,13 +652,14 @@ wn_reset() {  # no window, no receipts, and a pull request that is BEHIND, appro
     printf '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"%s"}\n' "$wn_head" > "$wn/d/reviews"
     printf '%s\n' "$wn_head" > "$wn/d/f.headRefOid"; echo CLEAN > "$wn/d/f.mergeStateStatus"
     echo APPROVED > "$wn/d/f.reviewDecision"; : > "$wn/d/f.closingIssuesReferences"
+    echo main > "$wn/d/f.baseRefName"; printf 'deletion\nnon_fast_forward\n' > "$wn/d/rules"
     echo '[{"name":"rust","bucket":"pass"}]' > "$wn/d/checks"
     : > "$wn/d/calls"
     local n; for n in 7 8 9; do wn_pr "$n"; done
 }
 wn_env() {  # $1 = who (me | run); the environment of an actor, then the command
     local who="$1"; shift; local inrun=""; [ "$who" = run ] && inrun="magent/review"
-    env PATH="$wn/bin:$PATH" WN_DIR="$wn/d" WN_STATE="$wn/state" MAINTAINER_IN_RUN="$inrun" MAINTAINER_STATE="$wn/state" \
+    env PATH="${WN_QBIN:+$WN_QBIN:}$wn/bin:$PATH" WN_DIR="$wn/d" WN_STATE="$wn/state" MAINTAINER_IN_RUN="$inrun" MAINTAINER_STATE="$wn/state" \
         MAINTAINER_ACCOUNT=testuser MAINTAINER_SLUG=o/r MAINTAINER_REPO="$wn_repo" MAINTAINER_PROFILE=lease \
         PROD_GLOBS="crates/*/src/*" MAINTAINER_UPDATE_READBACK_WAIT=0 MAINTAINER_UPDATE_READBACK_READS=3 \
         timeout 60 "$@" 2>&1
@@ -830,6 +841,82 @@ out="$(wn_gate run verify 8 "$wn_head" t 's/a/b/')"; rc=$?
 [ "$rc" != 3 ] && [ "$(sha256sum < "$wn_win")" = "$wn_sum" ] && ! grep -qi 'merge window' <<<"$out" \
     && ok "verify does not ask for the window either: it is not the step that moves the base branch" \
     || bad "verify asked about the window (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-240)"
+# --- a merge queue on the base branch (#317) -------------------------------------------------------
+# `gh pr merge` on a branch whose rules include a merge queue only enqueues the pull request and
+# exits 0, so the gate that printed `merged #N` there reported a merge that had not happened. It
+# reads the pull request back until it is MERGED (the rule type is `merge_queue`, from the REST
+# docs "Get rules for a branch"). $wn/qbin holds a `date` that moves 100 s on at every reading and
+# a `sleep` that only logs, so a wait runs in no time, and a loop with no deadline is killed by the
+# sleep stub after 300 sleeps instead of hanging the suite.
+mkdir -p "$wn/qbin"
+cat > "$wn/qbin/date" <<'QEOF'
+#!/usr/bin/env bash
+[ "$#" = 1 ] && [ "$1" = "+%s" ] || exec /usr/bin/date "$@"
+n=$(( $(cat "${WN_DIR:?}/clock.reads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$WN_DIR/clock.reads"
+echo $(( 1000000 + n * 100 ))
+QEOF
+cat > "$wn/qbin/sleep" <<'QEOF'
+#!/usr/bin/env bash
+echo "$*" >> "${WN_DIR:?}/sleeps"
+[ "$(wc -l < "$WN_DIR/sleeps")" -le 300 ] || { echo "no deadline: still sleeping after 300 sleeps" >> "$WN_DIR/runaway"; kill -KILL "$PPID"; }
+exit 0
+QEOF
+chmod +x "$wn/qbin/date" "$wn/qbin/sleep"; bash -n "$wn/qbin/date" && bash -n "$wn/qbin/sleep" || bad "a clock stub does not parse"
+wn_queue() {  # $1.. = the state read after each enqueue, one per line of state-seq; the branch has a merge queue
+    wn_reset; printf 'deletion\nmerge_queue\nrequired_status_checks\n' > "$wn/d/rules"
+    printf '%s\n' "$@" > "$wn/d/state-seq"
+}
+wn_qgate() { WN_QBIN="$wn/qbin" wn_gate "$@"; }
+wn_runaway() { [ -s "$wn/d/runaway" ] && { bad "$(head -1 "$wn/d/runaway")"; return 0; }; return 1; }
+# 1. OPEN twice and then MERGED: enqueued, then merged, and the receipt and the window go after the last read.
+wn_queue OPEN OPEN MERGED
+out="$(wn_qgate me merge 8)"; rc=$?
+wn_runaway || {
+wn_expect "queue: a pull request that reads OPEN twice and then MERGED merges, exit 0" 0 'merged #8' 0 1
+grep -q 'enqueued #8' <<<"$out" && [ "$(grep -n 'enqueued #8' <<<"$out" | cut -d: -f1)" -lt "$(grep -n 'merged #8' <<<"$out" | cut -d: -f1)" ] \
+    && ok "queue: it says enqueued first and merged after" || bad "queue: enqueued and merged are not in that order: $(tr '\n' ' ' <<<"$out" | cut -c1-240)"
+[ "$(grep -c -- 'pr merge' "$wn/d/calls")" = 1 ] && grep -- 'pr merge' "$wn/d/calls" | grep -q -- '--squash --match-head-commit' \
+    && ! grep -q -- '--delete-branch' "$wn/d/calls" \
+    && ok "queue: gh pr merge ran once, pinned to the head and without --delete-branch" \
+    || bad "queue: the gh pr merge call is wrong: $(grep -- 'pr merge' "$wn/d/calls")"
+[ "$(cat "$wn/d/state-reads")" = "$(printf 'window=present receipt=present\nwindow=present receipt=present\nwindow=present receipt=present')" ] \
+    && ok "queue: the window and the receipt are both still there at each of the three reads" \
+    || bad "queue: the window or the receipt went before the pull request read MERGED: $(tr '\n' ' ' < "$wn/d/state-reads")"
+[ ! -e "$wn/state/receipts/8.json" ] && [ ! -e "$wn_win" ] \
+    && ok "queue: after MERGED the receipt is removed and the window is given back" \
+    || bad "queue: the receipt or the window outlived the merge"; }
+# 2. Still OPEN at the deadline: a non-zero exit that names what it saw, and the receipt stays.
+wn_queue OPEN
+out="$(wn_qgate me merge 8)"; rc=$?
+wn_runaway || {
+wn_expect "queue: a pull request still OPEN at the deadline exits 1 and names the wait" 1 "its state reads 'OPEN' after waiting up to 1500 seconds" 0 1
+! grep -q 'merged #8' <<<"$out" && [ -f "$wn/state/receipts/8.json" ] && [ ! -e "$wn_win" ] \
+    && ok "queue: no merged line, the receipt is kept and the window this call took is given back" \
+    || bad "queue: a timeout said merged, or lost the receipt, or kept the window: $(tr '\n' ' ' <<<"$out" | cut -c1-240)"
+[ "$(wc -l < "$wn/d/state-reads")" = 15 ] && ok "queue: the deadline is the wait, not a count of reads: 15 reads at 100 s a reading" \
+    || bad "queue: $(wc -l < "$wn/d/state-reads") reads before the deadline, wanted 15"; }
+# 3. A rules read that fails refuses, with no gh pr merge call.
+wn_queue OPEN MERGED; echo 'gh: HTTP 502' > "$wn/d/rules"; echo 1 > "$wn/d/rules-rc"
+out="$(wn_qgate me merge 8)"; rc=$?
+wn_expect "queue: a rules read that fails refuses the merge, with no gh pr merge" 1 'could not read the rules of main, so I cannot tell whether #8 uses a merge queue and will not merge it' 0 0
+[ -f "$wn/state/receipts/8.json" ] && [ ! -e "$wn_win" ] && ok "queue: and the receipt stays and no window was taken" || bad "queue: an unreadable rules call changed the state"
+# 4. No merge_queue rule: today's call, today's output, today's receipt handling.
+wn_reset; printf 'deletion\nnon_fast_forward\npull_request\nrequired_status_checks\n' > "$wn/d/rules"
+out="$(wn_qgate me merge 8)"; rc=$?
+wn_expect "no queue: rules without merge_queue merge as they always did" 0 'merged #8' 0 1
+! grep -q 'enqueued' <<<"$out" && grep -- 'pr merge' "$wn/d/calls" | grep -q -- '--squash --delete-branch --match-head-commit' \
+    && [ ! -e "$wn/d/state-reads" ] && [ ! -e "$wn/d/sleeps" ] && [ ! -e "$wn/state/receipts/8.json" ] \
+    && ok "no queue: --delete-branch stays, nothing is read back, nothing is waited for, the receipt is removed" \
+    || bad "no queue: the merge changed: $(grep -- 'pr merge' "$wn/d/calls")"
+# 5. update under a queue exits 3 and takes no window.
+wn_queue OPEN
+out="$(wn_qgate me update 7)"; rc=$?
+wn_expect "queue: update exits 3 with the queue message" 3 'will not update #7: this branch uses a merge queue; the pull request is not BEHIND and needs no update' 0 0
+[ ! -e "$wn_win" ] && ok "queue: and the refused update holds no window" || bad "queue: a refused update took the window: $(cat "$wn_win")"
+wn_queue OPEN; wn_lease run take --window --for 'merge #3' >/dev/null
+out="$(wn_qgate me update 7)"; rc=$?
+wn_expect "queue: the queue refusal is what another actor's window hides: still exit 3 with the queue message" 3 'this branch uses a merge queue' 0 0
+[ "$(jget "$wn_win" note)" = 'merge #3' ] && ok "queue: and the holder's window is untouched" || bad "queue: the refusal changed the window: $(cat "$wn_win")"
 rm -rf "$wn"
 
 echo "== maintainer reviewed: what this account already said at the current head =="

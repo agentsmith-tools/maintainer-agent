@@ -254,6 +254,14 @@ for wp in _template sysknife; do
     grep -qF 'another actor holds the merge window' "$f" && grep -qF 'the author must press Update' "$f" \
         && ok "$wp: the prompt gives exit 3 two causes, the author's refusal and a held merge window" \
         || bad "$wp: review.md does not name both causes of exit 3 (the author's refusal and a held merge window)"
+    # A third cause since #317: `update` on a base branch with a merge queue.
+    grep -qF 'this branch uses a merge queue' "$f" \
+        && ok "$wp: the prompt names the third cause of exit 3, a base branch with a merge queue" \
+        || bad "$wp: review.md does not name the merge queue as a cause of exit 3"
+    # And `enqueued` is not `merged`: a run must not report a merge from the first word.
+    grep -qF '`enqueued #N` is not a merge' "$f" \
+        && ok "$wp: the prompt says that enqueued is not merged" \
+        || bad "$wp: review.md does not tell a run that enqueued is not merged"
 done
 
 echo "== the doctrine reaches a run, not just a reader =="

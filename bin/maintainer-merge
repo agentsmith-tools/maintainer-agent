@@ -236,6 +236,80 @@ window_release() {
     return 0
 }
 
+# The merge queue. On a branch whose rules include one, `gh pr merge` does not merge: it ENQUEUES the
+# pull request and exits 0, and GitHub merges it when the queue's group has built and passed (90
+# seconds on the scratch repository of lacs-project/sysknife#875, the CI duration on a real one).
+# Saying `merged #N` from that exit status is the failure this gate exists to prevent, a claim of
+# success made before anything was read back. So under a queue the gate enqueues, then reads the
+# pull request until GitHub says MERGED, and only then merges in its own words: the receipt is spent
+# and the merge window given back after that read and not before.
+#
+# The rule's `type` is `merge_queue` (GitHub REST docs, "Get rules for a branch",
+# https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch). It is named once, here.
+MERGE_QUEUE_RULE_TYPE=merge_queue
+QUEUE_ON=0
+QUEUE_BASE=""
+QUEUE_POLL=""
+QUEUE_WAIT=""
+
+# Does the base branch of pull request $1 use a merge queue? Sets QUEUE_ON to 1 or 0. It fails
+# closed: a base branch or a rule list that could not be read is neither "queue" nor "no queue", and
+# calling it "no queue" would run the `gh pr merge` of a branch that needs one, so it refuses. An
+# empty list from a read that succeeded is a branch with no rules, which means no queue. $2 is what
+# the caller was about to do (merge or update). The branch is percent-encoded into the path, because
+# a name such as release/1.0 holds a slash.
+queue_detect() {  # $1 = pr, $2 = merge or update
+    local pr="$1" verb="$2" enc="" rules rc=0
+    QUEUE_ON=0
+    QUEUE_BASE="$(gh pr view "$pr" --repo "$REPO_SLUG" --json baseRefName --jq .baseRefName)" || QUEUE_BASE=""
+    [ -z "$QUEUE_BASE" ] || enc="$(python3 -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.quote(sys.argv[1], safe=""))' "$QUEUE_BASE")" || enc=""
+    [ -n "$enc" ] || die "could not read the base branch of #$pr, so I cannot tell whether it uses a merge queue and will not $verb it"
+    rules="$(gh api --paginate "repos/$REPO_SLUG/rules/branches/$enc" --jq '.[].type' 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] || die "could not read the rules of $QUEUE_BASE, so I cannot tell whether #$pr uses a merge queue and will not $verb it:
+  $rules"
+    # A herestring, because `printf | grep -q` reports the pipe's status and not the match, and the
+    # whole line, because a rule type that merely contains the word is not the queue.
+    if grep -qxF -- "$MERGE_QUEUE_RULE_TYPE" <<<"$rules"; then QUEUE_ON=1; fi
+}
+
+# The two tunables of the wait, read before anything is enqueued: a value that is not a whole number
+# of seconds would otherwise break the wait after the pull request is already in the queue.
+queue_settings() {  # $1 = pr; sets QUEUE_POLL and QUEUE_WAIT
+    local name
+    for name in MERGE_QUEUE_POLL_SECONDS MERGE_QUEUE_WAIT_SECONDS; do
+        case "${!name:-}" in
+            ''|*[!0-9]*) die "$name is '${!name:-}', not a whole number of seconds, so I will not enqueue #$1" ;;
+        esac
+    done
+    QUEUE_POLL="$MERGE_QUEUE_POLL_SECONDS"
+    QUEUE_WAIT="$MERGE_QUEUE_WAIT_SECONDS"
+}
+
+# Reads pull request $1 every QUEUE_POLL seconds until it is MERGED, for at most QUEUE_WAIT seconds by
+# the clock. Returns 0 on MERGED and ends the process otherwise, with the receipt kept (a refusal is
+# a `die`, and the EXIT trap gives back a merge window this call took). A read that fails is "not
+# yet", never MERGED. gh's JSON has no field that says whether an OPEN pull request is still in the
+# queue, so an entry that left it shows as OPEN until the deadline; CLOSED shows at once.
+queue_wait() {  # $1 = pr
+    local pr="$1" started now seen st
+    started="$(date +%s)"
+    while :; do
+        st="$(gh pr view "$pr" --repo "$REPO_SLUG" --json state --jq .state 2>/dev/null)" || st=""
+        seen="${st:-unread}"
+        case "$st" in
+            MERGED) return 0 ;;
+            CLOSED) die "#$pr was enqueued and then closed without being merged. Nothing was merged; the receipt is kept." ;;
+        esac
+        now="$(date +%s)"
+        # A clock that cannot be read ends the wait: no reading is not "no time has passed".
+        case "$started$now" in ''|*[!0-9]*) break ;; esac
+        [ $((10#$now - 10#$started)) -lt $((10#$QUEUE_WAIT)) ] || break
+        sleep "$QUEUE_POLL"
+    done
+    die "#$pr was enqueued and is not merged: its state reads '$seen' after waiting up to $QUEUE_WAIT seconds.
+  The group may still be running, or the entry left the queue. The receipt is kept; read the pull request before acting on it."
+}
+
 # One name per line in, "a, b" out. Splicing `tr '\n' ' '` into a sentence
 # left nothing after the last name, so a refusal read "TayfurYldzwas pointed at".
 join_names() { paste -sd, - <<<"$1" | sed 's/,/, /g'; }
@@ -2130,24 +2204,41 @@ $(printf '%s' "$checks" | head -c 300)"
 
     receipt_fresh "$pr" "$head"
 
+    # Does the base branch use a merge queue? Asked before the window, so a read that fails refuses
+    # without holding it (queue_detect).
+    queue_detect "$pr" merge
+    [ "$QUEUE_ON" = 0 ] || queue_settings "$pr"
+    # Under a queue the merge call is made without --delete-branch: gh refuses that flag on a branch
+    # with a merge queue ("Cannot use `-d` or `--delete-branch` when merge queue enabled", gh 2.87.2
+    # pkg/cmd/pr/merge/merge.go, canMerge), because deleting the branch before the group lands can
+    # close the pull request and remove it from the queue. The repository's delete-branch-on-merge
+    # setting removes the branch after the merge.
+    local -a merge_flags=(--squash)
+    [ "$QUEUE_ON" = 1 ] || merge_flags+=(--delete-branch)
+
     # Last of the conditions: the one repository-wide lease (see window_gate).
     window_gate merge "$pr"
     say "#$pr: approved, $pass_n checks pass, $skip_n skipped, 0 fail, 0 pending, 0 cancelled, receipt valid"
     if [ "$POST" = off ]; then
         say "POST=off: every condition holds and the merge is NOT being made"
         say "         it would take the merge window first (note: merge #$pr) and release it after the merge"
+        [ "$QUEUE_ON" = 0 ] || say "         the base branch uses a merge queue: it would enqueue #$pr and wait up to $QUEUE_WAIT seconds for it to read MERGED"
         say "         re-run with posting on to land it"
         return 0
     fi
     # Pinned to the head that was checked. Without --match-head-commit a push
     # landing between the production diff above and this line is merged
     # unchecked, because `gh pr merge` merges whatever is current when it runs.
-    gh pr merge "$pr" --repo "$REPO_SLUG" --squash --delete-branch \
+    gh pr merge "$pr" --repo "$REPO_SLUG" "${merge_flags[@]}" \
         --match-head-commit "$head" || die "merge failed"
+    if [ "$QUEUE_ON" = 1 ]; then
+        # The call above only enqueued the pull request. Read it back until it is MERGED.
+        say "enqueued #$pr"
+        queue_wait "$pr"
+    fi
     say "merged #$pr"
-    # The merge moved the base branch, so the window has done its job. There is no
-    # read-back here: `gh pr merge` succeeding is the only confirmation the gate
-    # has ever had, and the window is given back on it.
+    # The base branch has moved, so the window has done its job. Without a queue `gh pr merge`
+    # succeeding is the confirmation; with one, the read above is, and the window is held until then.
     window_release
     # Three pull requests on 2026-09-10 declared no closing keyword, so merging
     # them landed the work and left the issue open. Nothing said so, and the
@@ -2174,6 +2265,7 @@ $(printf '%s' "$checks" | head -c 300)"
 #
 # Every condition below is a refusal that names itself, and a fact it could not
 # read refuses, because a guard that cannot ask has not said yes:
+#   0. the base branch has no merge queue (under one nothing is BEHIND: exit 3)
 #   1. mergeStateStatus is exactly BEHIND (CLEAN is "nothing to update")
 #   2. not Dependabot's: a commit of ours stops Dependabot rebasing its own
 #   3. this account approved THIS head, and the overall decision is APPROVED
@@ -2249,6 +2341,15 @@ cmd_update() {
     done
     [[ "$head" =~ ^[0-9a-f]{40}$ ]] \
         || die "the head of #$pr read as '$head', which is not a 40-hex commit; refusing to name it to GitHub"
+
+    # 0. A merge queue builds every group on top of the base branch, so a pull request there is
+    #    never BEHIND and Update branch has nothing to do. Exit 3, "this needs a wait or somebody
+    #    else, not a retry", so nobody reads it as a fault. It comes before the window is asked for,
+    #    so nothing is held after it, and it does not depend on the state read above.
+    queue_detect "$pr" update
+    if [ "$QUEUE_ON" = 1 ]; then
+        update_refuse3 "$pr" "this branch uses a merge queue; the pull request is not BEHIND and needs no update"
+    fi
 
     # 1. Exactly BEHIND. CLEAN needs nothing; every other state is not ours to fix.
     case "$state" in

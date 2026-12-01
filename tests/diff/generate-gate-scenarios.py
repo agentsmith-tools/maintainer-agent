@@ -42,6 +42,7 @@ case "$*" in
   *'auth switch'*) exit 0 ;;
   *'api user'*) {'exit ' + str(login_rc) if login_rc else "echo '" + login + "'"} ;;
   *headRefOid*) echo '{head}' ;;
+  *baseRefName*) echo main ;;
   *mergeStateStatus*) echo '{state}' ;;
   *reviewDecision*) echo '{review}' ;;
   *closingIssuesReferences*) ;;
@@ -568,7 +569,7 @@ def partial_receipt_scenario(i, rnd2):
     gh = [
         "mx_stub gh <<STUB", 'case "\\$*" in', "  *'auth switch'*) exit 0 ;;", "  *'api user'*) echo testuser ;;",
         "  *'--json files'*) %s; exit %d ;;" % (("printf '%s\\n' " + " ".join("'%s'" % p for p in paths)) if paths else "true", files_rc),
-        "  *headRefOid*) echo $C_HEAD ;;", "  *mergeStateStatus*) echo %s ;;" % state,
+        "  *headRefOid*) echo $C_HEAD ;;", "  *baseRefName*) echo main ;;", "  *mergeStateStatus*) echo %s ;;" % state,
         "  *reviewDecision*) echo %s ;;" % review, "  *closingIssuesReferences*) ;;",
         "  *'pr checks'*) printf '%s\\\\n' '[{\"name\":\"c0\",\"bucket\":\"pass\"}]' ;;",
         "  *'pr merge'*) echo 'stub gh: pr merge ran' ;;", "esac", "STUB",

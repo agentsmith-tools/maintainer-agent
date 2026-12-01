@@ -76,6 +76,9 @@ cz_case_end() {
     if [ -s "$CZ_CASE/gh/unplanned" ]; then
         cz_note_fail "the program made a gh call the case did not plan: $(head -1 "$CZ_CASE/gh/unplanned")"
     fi
+    if [ -s "$CZ_CASE/runaway" ]; then
+        cz_note_fail "$(head -1 "$CZ_CASE/runaway")"
+    fi
     if [ -s "$CZ_CASE/unplanned-tools" ]; then
         cz_note_fail "the program ran a tool the case did not plan: $(head -1 "$CZ_CASE/unplanned-tools")"
     fi
@@ -136,7 +139,12 @@ else
         "pr view")     key="pr-view.${json%%,*}" ;;
         "pr checks")   key="pr-checks" ;;
         "pr merge")    key="pr-merge" ;;
-        "api --paginate") key="api-reviews" ;;
+        "api --paginate")
+            # The reviews of a pull request and the rules of a branch are both `gh api --paginate PATH`.
+            case "${3:-}" in
+                */rules/branches/*) key="api-rules" ;;
+                *)                  key="api-reviews" ;;
+            esac ;;
         "api -X")      key="api-put" ;;
         *)             key="" ;;
     esac
@@ -155,6 +163,20 @@ case "$key" in
         [ -e "$d/steal-window" ] && cp "$d/steal-window" "${CZ_CASE_DIR}/state/leases/window.json"
         ;;
     api-put)  cp "${CZ_CASE_DIR}/state/leases/window.json" "$d/window-at-put.json" 2>/dev/null ;;
+    # A read of the state of a pull request that was enqueued: the merge window and the receipt are
+    # both still there until the read says MERGED, and a case reads this log to prove it.
+    pr-view.state)
+        w=absent; [ -e "${CZ_CASE_DIR}/state/leases/window.json" ] && w=present
+        r=absent; compgen -G "${CZ_CASE_DIR}/state/receipts/[0-9]*.json" >/dev/null && r=present
+        # What the gate had printed by then: `merged #N` before the read says MERGED is the claim
+        # of success made ahead of its evidence, and a case reads it here.
+        m=0; e=0
+        if [ -e "${CZ_CASE_DIR}/stdout" ]; then
+            m="$(/usr/bin/grep -c 'merged #' "${CZ_CASE_DIR}/stdout" || true)"
+            e="$(/usr/bin/grep -c 'enqueued #' "${CZ_CASE_DIR}/stdout" || true)"
+        fi
+        printf 'window=%s receipt=%s merged_said=%s enqueued_said=%s\n' "$w" "$r" "${m:-0}" "${e:-0}" >> "$d/state-reads"
+        ;;
 esac
 # A call that is answered differently each time it is made (the read-back of an update) has one
 # file per call, KEY.out.1, KEY.out.2, ...; the last one answers every call after it.
@@ -203,6 +225,40 @@ STUB
     CZ_E[PROD_GLOBS]='crates/*/src/*'
 }
 
+# cz_fake_clock STEP: `date +%s` and `sleep` for the program, so a wait runs in no time. Every reading
+# of `date +%s` moves the clock STEP seconds on, so a loop with a deadline reaches it whatever the
+# sleeps do, and a mutant of that loop that has no deadline cannot hang the suite: the sleep stub
+# kills its parent after CZ_SLEEP_CAP sleeps (400) and leaves `runaway` for cz_case_end to report.
+# Each sleep is logged, one line with its argument, in $CZ_CASE/sleep.calls.
+cz_fake_clock() {
+    local real_date; real_date="$(PATH="$CZ_BASE_PATH" command -v date)" \
+        || { echo "characterization: no date to wrap" >&2; exit 2; }
+    printf '%s\n' "$1" > "$CZ_CASE/clock.step"
+    cat > "$CZ_CASE/bin/date" <<STUB
+#!/usr/bin/env bash
+if [ "\$#" -ne 1 ] || [ "\$1" != "+%s" ]; then exec "$real_date" "\$@"; fi
+d="\${CZ_CASE_DIR:?}"
+n=\$(( \$(cat "\$d/clock.reads" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "\$d/clock.reads"
+echo \$(( 1000000 + n * \$(cat "\$d/clock.step") ))
+STUB
+    cat > "$CZ_CASE/bin/sleep" <<'STUB'
+#!/usr/bin/env bash
+d="${CZ_CASE_DIR:?}"
+printf '%s\n' "$*" >> "$d/sleep.calls"
+if [ "$(wc -l < "$d/sleep.calls")" -gt "${CZ_SLEEP_CAP:-400}" ]; then
+    echo "the program was still sleeping after ${CZ_SLEEP_CAP:-400} sleeps: it has no deadline" >> "$d/runaway"
+    kill -KILL "$PPID"
+fi
+exit 0
+STUB
+    chmod +x "$CZ_CASE/bin/date" "$CZ_CASE/bin/sleep"
+    bash -n "$CZ_CASE/bin/date" && bash -n "$CZ_CASE/bin/sleep" \
+        || { echo "characterization: a clock stub does not parse" >&2; exit 2; }
+}
+cz_sleeps() {  # how many times the program slept; 0 when it never did
+    if [ -e "$CZ_CASE/sleep.calls" ]; then wc -l < "$CZ_CASE/sleep.calls" | tr -d ' '; else echo 0; fi
+}
+
 cz_set()   { CZ_E["$1"]="$2"; }   # $1 = variable, $2 = value, for the program
 cz_unset() { unset "CZ_E[$1]"; }
 
@@ -243,8 +299,20 @@ cz_gh_baseline() {
     cz_gh pr-view.mergeStateStatus CLEAN
     cz_gh pr-view.reviewDecision APPROVED
     cz_gh pr-view.closingIssuesReferences ""
+    cz_gh pr-view.baseRefName main
+    cz_gh api-rules "$(printf 'deletion\nnon_fast_forward\npull_request\nrequired_status_checks')"
     cz_gh pr-checks '[{"name":"rust","bucket":"pass"}]'
     cz_gh pr-merge "stub gh: pr merge ran"
+}
+
+# cz_queue_ready PR: cz_merge_ready, on a branch whose rules include a merge queue. The pull request
+# reads OPEN twice after the enqueue and MERGED the third time. Waiting is instant (cz_fake_clock).
+cz_queue_ready() {
+    cz_merge_ready "$1"
+    cz_gh api-rules "$(printf 'deletion\nmerge_queue\nrequired_status_checks')"
+    cz_gh pr-view.state OPEN
+    cz_gh_seq pr-view.state 3 MERGED
+    cz_fake_clock 1
 }
 
 # cz_argv ARGS...: one gh call as the stub logs it, for exact comparison.

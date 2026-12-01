@@ -136,6 +136,7 @@ make_stub gh "case \"\$*\" in
   *'auth switch'*) exit 0 ;;
   *'api user'*) echo testuser ;;
   *headRefOid*) echo $pr_new ;;
+  *baseRefName*) echo main ;;
   *mergeStateStatus*) echo CLEAN ;;
   *reviewDecision*) echo APPROVED ;;
   *'json files'*) echo crates/x/src/lib.rs ;;
@@ -169,6 +170,7 @@ make_stub gh "case \"\$*\" in
   *'auth switch'*) exit 0 ;;
   *'api user'*) echo testuser ;;
   *headRefOid*) echo $pr_newer ;;
+  *baseRefName*) echo main ;;
   *mergeStateStatus*) echo CLEAN ;;
   *reviewDecision*) echo APPROVED ;;
   *'json files'*) echo crates/x/src/lib.rs ;;

@@ -78,11 +78,19 @@ An approved pull request that is only BEHIND its base is brought up to date with
 branch" button, and the next run, or this one once the checks are green, merges
 it. `update` refuses a Dependabot pull request (use `maintainer deps rebase`), a
 conflict, a head with no receipt and a fork whose author has not allowed
-maintainer edits, and it never approves. Exit 3 has two causes, and the message
-names which: "the author must press Update branch" (say so in the report), or
+maintainer edits, and it never approves. Exit 3 has three causes, and the message
+names which: "the author must press Update branch" (say so in the report),
 "another actor holds the merge window" (name the holder and leave the pull
-request for a later run, because the window frees itself). `merge` exits 3 for
-the second cause too.
+request for a later run, because the window frees itself), or
+"this branch uses a merge queue" (nothing to update: the queue builds each group
+on the base branch, so say so in the report and leave the pull request). `merge`
+exits 3 for the window too.
+
+On a base branch with a merge queue `merge` enqueues the pull request and reads it
+until GitHub says `MERGED`, which can take minutes. `enqueued #N` is not a merge:
+report the pull request as merged only when the command printed `merged #N`. An exit
+1 after `enqueued #N` means the pull request was still open at the deadline or was
+closed; report the state the message names and leave the receipt alone.
 
 If a command refuses, report the refusal. Do not work around it.
 
