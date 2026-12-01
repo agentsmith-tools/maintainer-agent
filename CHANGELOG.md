@@ -10,6 +10,8 @@ middle digit.
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-11-30
+
 ### Added
 
 - **`maintainer-merge merge` waits for a merge queue.** ([#317](https://github.com/agentsmith-tools/maintainer-agent/issues/317))
@@ -85,6 +87,12 @@ middle digit.
   CODEOWNERS paths) and tell a run to read CI results and run nothing from a pull request.
   Timers fire at 13:17, 18:17 and 21:17 (review, about twice a day) and 14:17 and 19:17
   (issues). The install goldens list the two new timers.
+- **`scripts/cutover.sh build --only NAME` stages only the programs that flip.** ([#308](https://github.com/agentsmith-tools/maintainer-agent/pull/308))
+  `--only NAME` (repeatable) leaves the build directory holding the named programs and `install`, with
+  `SHA256SUMS` and `BUILD_INFO` listing exactly those. `shadow` and `live` work from the files in the
+  directory, so a subset build can be shadowed and installed on its own. An unknown name is refused before the
+  first cargo build. A build without `run` cannot pass `shadow`, which needs at least one prompt compared
+  through the Rust `run`; `docs/deploy/cutover.md` says so.
 
 ### Fixed
 
@@ -126,6 +134,9 @@ middle digit.
   reports, the first draft of the rule (whole entries only) rejected 1,251 of the 1,947 claims the old test accepted,
   mostly commands run in a pipeline or a chain; the rule as merged rejects 9, all abridgements. The `...` branch keeps
   its substring weakness (issue #303). Issue #290.
+- **`maintainer gc` refuses a `RETENTION_DAYS` below 1.** ([#313](https://github.com/agentsmith-tools/maintainer-agent/pull/313))
+  A value of 0 or less deleted every log and draft. `gc` now refuses it and names the setting, so nothing is
+  deleted. Issue #192.
 
 ## [0.12.0] — 2026-11-25
 
@@ -1787,7 +1798,8 @@ since 2026-09-02 and this repository since 2026-09-03.
 - `maintainer-repo prune` and `maintainer-merge merge` honour `POST=off`. Both
   write from inside a script, where no deny rule can see them.
 
-[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.13.0
 [0.12.0]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.12.0
 [0.11.0]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.11.0
 [0.10.1]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.10.1
