@@ -215,6 +215,7 @@ mx_parts=(
     10-tunables-docs-stalled.sh
     11-leases-deps-characterization.sh
     12-approve-runs.sh
+    13-mojo-dllm-suites.sh
 )
 # Every file whose text the suite reads about itself: this driver and each part.
 suite_files=("$suite_root/tests/run-tests.sh")

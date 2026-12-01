@@ -1,0 +1,431 @@
+#!/usr/bin/env bash
+# Part of the offline suite: the mojo-dllm verify suites (python, docs, mojo), their images and what they claim.
+# tests/run-tests.sh sources this file in one shell, after its own preamble and after the parts before it,
+# so every helper and variable it reads comes from there. It is sourced, never run on its own, and carries
+# a shebang so the shell sweeps pick it up.
+#
+# Issue #332. profiles/mojo-dllm/verify.d/ held one suite, shell.sh, so the merge gate refused every
+# contributor pull request that touched the launcher, the prose or the Mojo source: no suite covered the
+# changed paths and no receipt was earnable. Nothing here runs a container. The images are built on the
+# host that runs the gate, and these cases hold the declarations, the commands the suites print and what
+# maintainer-doctor says about the images, against stubs.
+
+# The parts share one shell. These names are set by the driver or by an earlier part;
+# declare only tells the linter they are read here, and assigns and changes nothing.
+declare root
+declare stub_dir
+
+md_vd="$root/profiles/mojo-dllm/verify.d"
+md_scratch="$stub_dir/mojo-dllm-suites"; rm -rf "$md_scratch"; mkdir -p "$md_scratch"
+
+echo "== mojo-dllm has a suite for its Python, its prose and its CPU Mojo tests =="
+for md_s in python docs mojo; do
+    [ -f "$md_vd/$md_s.sh" ] && ok "mojo-dllm has a $md_s suite" || bad "profiles/mojo-dllm/verify.d/$md_s.sh is missing"
+    for fn in suite_covers suite_image suite_needs suite_mutate_glob suite_command suite_ran; do
+        # shellcheck disable=SC1090
+        ( . "$md_vd/$md_s.sh" >/dev/null 2>&1; declare -F "$fn" >/dev/null ) \
+            && ok "the mojo-dllm $md_s suite defines $fn" \
+            || bad "the mojo-dllm $md_s suite does not define $fn"
+    done
+done
+
+# Each image is built here from the recipe beside its suite. Three images rather than one: maintainer-doctor
+# ties an image to <suite>.Containerfile, so two suites naming one tag would each see the other's recipe as
+# drift.
+md_img() {  # $1 = suite -> its image
+    # shellcheck disable=SC1090
+    ( . "$md_vd/$1.sh" >/dev/null 2>&1; suite_image )
+}
+check "the python suite runs in its own built image" "$(md_img python)" "localhost/mojo-verify-python:1"
+check "the docs suite runs in its own built image" "$(md_img docs)" "localhost/mojo-verify-docs:1"
+check "the mojo suite runs in its own built image" "$(md_img mojo)" "localhost/mojo-verify:1"
+for md_s in python docs mojo; do
+    [ -f "$md_vd/$md_s.Containerfile" ] \
+        && ok "the $md_s image has its recipe beside the suite" \
+        || bad "profiles/mojo-dllm/verify.d/$md_s.Containerfile is missing"
+done
+
+echo "== the toolchain images come from a pinned main lock, never from a pull request's =="
+# The python and mojo images install what uv.lock pins. The recipe names the main commit that lock comes
+# from and the sha256 of every file it fetches, so the image is a function of the recipe, maintainer-doctor's
+# recipe fingerprint covers the lock, and nothing a pull request carries reaches the build.
+for md_s in python mojo; do
+    md_cf="$md_vd/$md_s.Containerfile"
+    md_adds="$(grep -E '^ADD ' "$md_cf" 2>/dev/null)"
+    md_n="$(grep -c . <<<"$md_adds")"
+    md_loose="$(grep -vE '^ADD --checksum=sha256:[0-9a-f]{64} https://raw\.githubusercontent\.com/dllm-labs/mojo-dllm/\$\{MOJO_DLLM_COMMIT\}/' <<<"$md_adds")"
+    [ -n "$md_adds" ] && [ "$md_n" -ge 2 ] && [ -z "$md_loose" ] \
+        && ok "the $md_s recipe fetches the lock files by commit and checks each one's sha256 ($md_n files)" \
+        || bad "the $md_s recipe fetches a lock file without a commit and a checksum: ${md_loose:-no ADD lines}"
+    grep -qE '^ARG MOJO_DLLM_COMMIT=[0-9a-f]{40}$' "$md_cf" 2>/dev/null \
+        && ok "the $md_s recipe pins a full 40-hex commit of dllm-labs/mojo-dllm" \
+        || bad "the $md_s recipe does not pin MOJO_DLLM_COMMIT to a full commit"
+done
+md_c1="$(sed -n 's/^ARG MOJO_DLLM_COMMIT=//p' "$md_vd/python.Containerfile" 2>/dev/null)"
+md_c2="$(sed -n 's/^ARG MOJO_DLLM_COMMIT=//p' "$md_vd/mojo.Containerfile" 2>/dev/null)"
+[ -n "$md_c1" ] && [ "$md_c1" = "$md_c2" ] \
+    && ok "the python and mojo images come from the same main commit" \
+    || bad "the python and mojo recipes pin different commits ('$md_c1', '$md_c2')"
+
+# A pull request that changes a lock must get no receipt from these suites, because the image ran main's
+# lock and not the pull request's. PROD_GLOBS lists pyproject.toml and uv.lock, so a suite that does not
+# claim them cannot write a receipt for a diff that touches them; mojo-dllm.lock is outside PROD_GLOBS,
+# and an unclaimed path refuses as well. Every suite in the profile, shell.sh included.
+for md_v in "$md_vd"/*.sh; do
+    md_claims=""
+    for md_p in pyproject.toml uv.lock mojo-dllm.lock .python-version; do
+        # shellcheck disable=SC1090
+        ( . "$md_v" >/dev/null 2>&1; suite_covers "$md_p" ) && md_claims="$md_claims $md_p"
+    done
+    [ -z "$md_claims" ] \
+        && ok "the mojo-dllm $(basename "$md_v" .sh) suite claims no lock or toolchain pin" \
+        || bad "the mojo-dllm $(basename "$md_v" .sh) suite claims$md_claims, so a lock change could earn a receipt from main's lock"
+done
+
+echo "== each mojo-dllm suite claims what its clean run exercises, and nothing else =="
+md_covers() {  # $1 = suite, $2 = path -> 0 covered, 1 not covered, 2 no suite_covers to ask
+    # A suite that is missing must not read as one that disclaims the path.
+    # shellcheck disable=SC1090
+    ( . "$md_vd/$1.sh" >/dev/null 2>&1 && declare -F suite_covers >/dev/null || exit 2
+      suite_covers "$2" || exit 1 )
+}
+md_claim() {  # $1 = suite, $2... = paths the suite must cover
+    local s="$1" p; shift
+    for p in "$@"; do
+        md_covers "$s" "$p" && ok "the $s suite covers $p" || bad "the $s suite does not cover $p"
+    done
+}
+md_disclaim() {  # $1 = suite, $2... = paths the suite must not cover
+    local s="$1" p rc; shift
+    for p in "$@"; do
+        md_covers "$s" "$p"; rc=$?
+        case "$rc" in
+            0) bad "the $s suite claims $p, which its clean run never exercises" ;;
+            1) ok "the $s suite does not claim $p" ;;
+            *) bad "the $s suite has no suite_covers, so it cannot disclaim $p" ;;
+        esac
+    done
+}
+# pytest tests/python, with every dependency group CI installs for it: the launcher, the bench harness and
+# the scripts its tests import or run. Measured with strace over a full run (2139 passed): the three scripts
+# and the two references below are never opened or only handed to a stub, and the DG_REF tests skip.
+md_claim python tests/python/test_cli.py tests/python/conftest.py tests/python/allowed-skips.txt \
+    tests/python/stubs/llama_stub.cpp launcher/cli.py launcher/hub.py mojo-dllm bench/parity.py \
+    bench/run_bench.py bench/engines/hf.py scripts/bench_table.py scripts/gen_fixtures.py \
+    scripts/check_format.sh scripts/run-tests.sh tools/ref/llada_ref.cpp
+md_disclaim python src/main.mojo tests/test_cli.mojo README.md docs/cli.md tests/gpu/test_gpu.mojo \
+    .github/ISSUE_TEMPLATE/bug.yml bench/bench_qgemm.mojo scripts/check_weights.py scripts/gen_brand.py \
+    scripts/gen_unicode_tables.py tools/ref/dg_ref.cpp tools/ref/dg_matmul.cpp \
+    bench/results/6000d-q6-standalone/run-shared-host.py
+# markdownlint over CI's globs, and bench_table.py --check over the evidence it renders.
+md_claim docs README.md CHANGELOG.md docs/cli.md docs/a/b.md assets/x.md .github/SECURITY.md \
+    .markdownlint.json bench/results/2026-10-03-cpu-llada.json bench/parity/2026-10-03-dream.json \
+    bench/quality/x.json bench/eval/a-vs-b.json scripts/bench_table.py bench/parity_schema.py
+md_disclaim docs bench/MOE.md bench/checks/x/README.md assets/a/b.md .github/ISSUE_TEMPLATE/bug.md \
+    bench/eval/gsm8k-200.jsonl bench/eval/runs/x.json bench/results/old/x.json tests/fixtures/x.md \
+    launcher/cli.py src/main.mojo
+# The format check, the -Werror build and scripts/run-tests.sh over tests/test_*.mojo, on the CPU.
+md_claim mojo src/main.mojo src/cli/args.mojo src/mojo_dllm/diffusion/sampler.mojo \
+    src/mojo_dllm/formats/gguf.mojo src/mojo_dllm/kernels/qgemm.mojo tests/test_entropy_bound.mojo \
+    tests/test-count.txt tests/test-counts.txt tests/fixtures/metadata/defaults.gguf \
+    tests/fixtures/golden-generation.tsv
+# GPU code cannot run on this laptop. The build compiles the kernels for sm_80 and no CPU test executes
+# them, so a receipt for a change there would be a receipt for a compile.
+md_disclaim mojo src/mojo_dllm/gpu/kernels.mojo src/mojo_dllm/gpu/model.mojo tests/gpu/test_gpu.mojo \
+    tests/gpu/test-count.txt tests/gpu/test-counts.txt bench/bench_qgemm.mojo launcher/cli.py \
+    scripts/check_format.sh scripts/run-tests.sh scripts/build.sh tests/python/test_cli.py
+
+# apply_mutation runs `find -name <glob>`, so a glob matches a basename. A claimed path no glob reaches
+# passes the coverage check and then mutates nothing, and the class is unverifiable.
+md_reach() {  # $1 = suite, $2... = claimed paths
+    local s="$1" p g base hit miss=""; shift
+    local globs
+    # shellcheck disable=SC1090
+    globs="$( . "$md_vd/$s.sh" >/dev/null 2>&1; suite_mutate_glob )"
+    for p in "$@"; do
+        md_covers "$s" "$p" || { miss="$miss $p(unclaimed)"; continue; }
+        base="${p##*/}"; hit=0
+        while IFS= read -r g; do
+            [ -n "$g" ] || continue
+            # shellcheck disable=SC2254  # a mutate glob is a glob
+            case "$base" in $g) hit=1 ;; esac
+        done <<<"$globs"
+        [ "$hit" = 1 ] || miss="$miss $p"
+    done
+    [ -z "$miss" ] && ok "a mutation can land on every $s path checked ($#)" \
+        || bad "the $s suite cannot mutate:$miss"
+}
+md_reach python launcher/cli.py mojo-dllm bench/parity.py scripts/gen_fixtures.py scripts/check_format.sh \
+    tests/python/test_cli.py
+md_reach docs README.md docs/cli.md bench/results/2026-10-03-cpu-llada.json scripts/bench_table.py \
+    .markdownlint.json
+md_reach mojo src/main.mojo src/mojo_dllm/diffusion/sampler.mojo tests/test_entropy_bound.mojo
+
+echo "== each mojo-dllm image is checked for the tools its suite runs =="
+md_needs() {  # $1 = suite, $2... = tools its suite_needs must name
+    local s="$1" t need miss=""; shift
+    # shellcheck disable=SC1090
+    need="$( . "$md_vd/$s.sh" >/dev/null 2>&1; suite_needs )"
+    for t in "$@"; do case " $need " in *" $t "*) ;; *) miss="$miss $t" ;; esac; done
+    [ -n "$need" ] && [ -z "$miss" ] && ok "the $s suite's image is checked for $*" \
+        || bad "the $s suite does not declare:$miss (it declares '$need')"
+}
+# kill and time are dash builtins, so `command -v kill` answers yes in an image without procps. The tests
+# call /usr/bin/time and look up kill with shutil.which, so the paths are what the probe has to find.
+md_needs python bash python3 pytest git uv g++ /usr/bin/kill /usr/bin/time
+md_needs docs bash node markdownlint-cli2 python3 grep
+md_needs mojo bash git mojo uv cc
+
+echo "== each mojo-dllm suite counts what ran, and a log with nothing in it counts 0 =="
+md_ran() {  # $1 = suite, $2 = log text -> the count
+    printf '%s' "$2" > "$md_scratch/ran.log"
+    # shellcheck disable=SC1090
+    ( . "$md_vd/$1.sh" >/dev/null 2>&1; suite_ran "$md_scratch/ran.log" )
+}
+check "python: the passed count of a pytest summary" \
+    "$(md_ran python $'....s.\n1459 passed, 93 skipped in 237.82s (0:03:57)\n')" 1459
+check "python: a run with failures counts only what passed" "$(md_ran python $'3 failed, 12 passed in 1.00s\n')" 12
+check "python: a run that collected nothing counts 0" "$(md_ran python $'no tests ran in 0.01s\n')" 0
+check "python: a run where everything skipped counts 0" "$(md_ran python $'4 skipped in 0.02s\n')" 0
+check "python: an empty log counts 0" "$(md_ran python '')" 0
+check "docs: the number of files markdownlint read" \
+    "$(md_ran docs $'markdownlint-cli2 v0.23.2 (markdownlint v0.40.0)\nFinding: *.md docs/**/*.md\nLinting: 22 files\nSummary: 0 issues in 0 files\n')" 22
+check "docs: one file read counts 1" "$(md_ran docs $'Linting: 1 file\nSummary: 0 issues in 0 files\n')" 1
+check "docs: a glob that matched nothing counts 0" "$(md_ran docs $'Linting: 0 files\nSummary: 0 issues in 0 files\n')" 0
+check "docs: an empty log counts 0" "$(md_ran docs '')" 0
+check "mojo: the total scripts/run-tests.sh reports" \
+    "$(md_ran mojo $'  test_args               32 passed\nOK: 675 tests passed (pinned 675)\nOK: every file runs the number of tests pinned in tests/test-counts.txt\n')" 675
+check "mojo: a run that never reached the total counts 0" "$(md_ran mojo $'  test_args               32 passed\n')" 0
+check "mojo: an empty log counts 0" "$(md_ran mojo '')" 0
+
+echo "== a filter that is not a test of the suite is refused with a command that runs nothing =="
+# The gate's own charset lets a space and a dash through, so `tests/python/a.py -p x` would reach pytest
+# as a plugin to load. Each suite holds its filter to one test path.
+md_cmd() {  # $1 = suite, $2 = filter -> the command the suite prints
+    # shellcheck disable=SC1090
+    ( . "$md_vd/$1.sh" >/dev/null 2>&1; suite_command "$2" )
+}
+md_refused() {  # $1 = suite, $2 = runner word that must be absent, $3... = filters
+    local s="$1" word="$2" f c got=""; shift 2
+    for f in "$@"; do
+        c="$(md_cmd "$s" "$f")"
+        { grep -q 'exit 64' <<<"$c" && ! grep -q -- "$word" <<<"$c"; } || got="$got '$f'"
+    done
+    [ -z "$got" ] && ok "the $s suite refuses $# filters that are not one of its tests" \
+        || bad "the $s suite turned these filters into a runnable command:$got"
+}
+md_refused python pytest '' '-p' 'tests/python/a.py -p no:skip_policy' '../x.py' '/etc/passwd' \
+    'tests/python/../../x.py' 'tests/pythonx/a.py' 'launcher/cli.py' "tests/python/a.py'" 'tests/python/a.py;id'
+md_refused mojo run-tests '' '-x' 'tests/test_a.mojo tests/test_b.mojo' 'tests/gpu/test_gpu.mojo' \
+    '../tests/test_a.mojo' 'tests/test_A.mojo' 'src/main.mojo' "tests/test_a.mojo'" 'tests/test_a.mojo;id'
+for md_f in tests/python tests/python/test_cli.py tests/python/test_cli.py::test_help; do
+    md_c="$(md_cmd python "$md_f")"
+    grep -qF "pytest -q -p no:cacheprovider '$md_f'" <<<"$md_c" \
+        && ok "the python suite runs pytest on '$md_f'" \
+        || bad "the python suite's command for '$md_f' is: $(tr '\n' ' ' <<<"$md_c" | cut -c1-160)"
+done
+
+echo "== the suites refuse a tree whose pins the image does not hold =="
+# The image holds main's lock at the pinned commit. When main moves its lock and the recipe has not
+# followed, the image no longer matches the tree it is asked to judge. The refusal says `required tool is
+# missing`, which is one of the shapes maintainer-merge classes as its own environment, so the contributor
+# is not reported as failing their own test.
+md_fx="$md_scratch/fx"; md_home="$md_scratch/home"; md_bin="$md_scratch/bin"
+mkdir -p "$md_fx" "$md_home" "$md_bin"
+# uv's export is the lock file itself here: equal locks give equal exports.
+printf '#!/bin/sh\ncase "$*" in *export*) cat uv.lock ;; *) exit 9 ;; esac\n' > "$md_bin/uv"
+printf '#!/bin/sh\necho "PYTEST RAN $*"; echo "3 passed in 0.10s"\n' > "$md_bin/pytest"
+chmod +x "$md_bin/uv" "$md_bin/pytest"
+md_pyver="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+md_pyrun() {  # runs the python suite's command for tests/python in the fixture tree -> output, rc in md_rc
+    local c; c="$(md_cmd python tests/python)"
+    md_out="$(cd "$md_fx" && PATH="$md_bin:$PATH" MOJO_VERIFY_HOME="$md_home" sh -c "$c" 2>&1)"; md_rc=$?
+}
+printf 'lock one\n' > "$md_fx/uv.lock"; printf 'lock one\n' > "$md_home/python.requirements"
+printf 'af20e01a\n' > "$md_home/commit"; printf '%s\n' "$md_pyver" > "$md_fx/.python-version"
+md_pyrun
+[ "$md_rc" = 0 ] && grep -q 'PYTEST RAN' <<<"$md_out" \
+    && ok "python: a tree whose lock and python match the image runs its tests" \
+    || bad "python: a matching tree did not run (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+printf 'lock two\n' > "$md_fx/uv.lock"
+md_pyrun
+[ "$md_rc" != 0 ] && ! grep -q 'PYTEST RAN' <<<"$md_out" && grep -q 'required tool is missing' <<<"$md_out" \
+    && ok "python: a tree that pins other packages than the image is refused as the image's fault" \
+    || bad "python: a lock the image does not hold was not refused (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+printf 'lock one\n' > "$md_fx/uv.lock"; printf '2.7\n' > "$md_fx/.python-version"
+md_pyrun
+[ "$md_rc" != 0 ] && ! grep -q 'PYTEST RAN' <<<"$md_out" && grep -q 'required tool is missing' <<<"$md_out" \
+    && ok "python: a tree that asks for another python than the image runs is refused" \
+    || bad "python: a .python-version the image does not run was not refused (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+
+# The docs image carries the markdownlint-cli2 CI installs, and runs it over CI's globs.
+md_dx="$md_scratch/dx"; mkdir -p "$md_dx/.github/workflows" "$md_dx/scripts"
+printf '#!/bin/sh\necho "MARKDOWNLINT RAN $*"; echo "Linting: 2 files"\n' > "$md_bin/markdownlint-cli2"
+chmod +x "$md_bin/markdownlint-cli2"
+printf 'print("BENCH TABLE RAN")\n' > "$md_dx/scripts/bench_table.py"
+printf '0.23.2\n' > "$md_home/markdownlint-cli2"
+md_ci_ok='        run: npm install --global markdownlint-cli2@0.23.2
+        run: markdownlint-cli2 "*.md" "docs/**/*.md" "assets/*.md" ".github/*.md" "#node_modules"'
+md_docrun() {
+    local c; c="$(md_cmd docs x)"
+    md_out="$(cd "$md_dx" && PATH="$md_bin:$PATH" MOJO_VERIFY_HOME="$md_home" sh -c "$c" 2>&1)"; md_rc=$?
+}
+printf '%s\n' "$md_ci_ok" > "$md_dx/.github/workflows/ci.yml"
+md_docrun
+[ "$md_rc" = 0 ] && grep -q 'MARKDOWNLINT RAN' <<<"$md_out" && grep -q 'BENCH TABLE RAN' <<<"$md_out" \
+    && ok "docs: a tree whose CI installs this image's markdownlint runs both checks" \
+    || bad "docs: a matching tree did not run (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+printf '%s\n' "${md_ci_ok//0.23.2/0.24.0}" > "$md_dx/.github/workflows/ci.yml"
+md_docrun
+[ "$md_rc" != 0 ] && ! grep -q 'MARKDOWNLINT RAN' <<<"$md_out" && grep -q 'required tool is missing' <<<"$md_out" \
+    && ok "docs: a tree whose CI installs another markdownlint is refused as the image's fault" \
+    || bad "docs: a markdownlint version CI does not install was used (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+printf '%s\n' "${md_ci_ok//\"assets\/\*.md\" /}" > "$md_dx/.github/workflows/ci.yml"
+md_docrun
+[ "$md_rc" != 0 ] && ! grep -q 'MARKDOWNLINT RAN' <<<"$md_out" && grep -q 'required tool is missing' <<<"$md_out" \
+    && ok "docs: a tree whose CI lints other globs than the suite is refused" \
+    || bad "docs: the suite linted globs CI no longer lints (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+
+echo "== the mojo suite's mutated run can fail only on the named test =="
+# The unmutated run is CI's mojo gate: the format check, the -Werror build of the launcher binary and every
+# CPU test with its pins. The mutated run is the named test alone. A sed that only moves layout fails the
+# format check, and a sed that adds a warning to a file the test never imports fails the -Werror build;
+# either would read as the guard biting. The gate seeds a git index over the extracted tree before the
+# clean run, so the tree differs from its index exactly when the mutation has been applied.
+md_mx="$md_scratch/mx"; mkdir -p "$md_mx/scripts" "$md_mx/tests" "$md_mx/src"
+cat > "$md_mx/scripts/check_format.sh" <<'SH'
+echo "FORMAT RAN"
+if grep -q '  $' src/lib.mojo; then echo "mojo format changed files"; exit 1; fi
+SH
+cat > "$md_mx/scripts/build.sh" <<'SH'
+if [ $# -eq 0 ]; then echo "MAIN BUILD RAN"; exit 0; fi
+echo "TEST BUILD RAN $1"
+mkdir -p "$(dirname "$2")"
+printf '#!/bin/sh\nif grep -q "guard on" src/lib.mojo; then echo "Summary: 3 tests: 3 passed , 0 failed ,"; exit 0; fi\necho "FAIL guard"; echo "Summary: 3 tests: 2 passed , 1 failed ,"\ngrep -q "guard quiet" src/lib.mojo && exit 0; exit 1\n' > "$2"
+chmod +x "$2"
+SH
+cat > "$md_mx/scripts/run-tests.sh" <<'SH'
+echo "RUN TESTS RAN"
+echo "OK: 3 tests passed (pinned 3)"
+SH
+printf 'guard on\n' > "$md_mx/src/lib.mojo"; printf 'test\n' > "$md_mx/tests/test_ops.mojo"
+printf 'lock one\n' > "$md_mx/uv.lock"; printf 'lock one\n' > "$md_home/mojo.requirements"
+md_seed() {  # seeds an index over the fixture the way cmd_verify does
+    rm -rf "$md_mx/.git"
+    git -c init.defaultBranch=main -c core.hooksPath=/dev/null -c init.templateDir= init -q "$md_mx" \
+        && git -C "$md_mx" -c core.hooksPath=/dev/null add -A -f
+}
+md_mojorun() {  # $1 = filter
+    local c; c="$(md_cmd mojo "$1")"
+    md_out="$(cd "$md_mx" && PATH="$md_bin:$PATH" MOJO_VERIFY_HOME="$md_home" sh -c "$c" 2>&1)"; md_rc=$?
+}
+md_seed
+md_mojorun tests/test_ops.mojo
+[ "$md_rc" = 0 ] && grep -q 'FORMAT RAN' <<<"$md_out" && grep -q 'MAIN BUILD RAN' <<<"$md_out" \
+    && grep -q 'RUN TESTS RAN' <<<"$md_out" \
+    && ok "mojo: the unmutated run is the format check, the -Werror build and every CPU test" \
+    || bad "mojo: the unmutated run did not run CI's three steps (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+check "mojo: and its count comes from run-tests.sh" "$(md_ran mojo "$md_out")" 3
+# A layout-only change the test does not see: the mutated run must pass, so the gate refuses it.
+printf 'guard on  \n' > "$md_mx/src/lib.mojo"
+md_mojorun tests/test_ops.mojo
+[ "$md_rc" = 0 ] && ! grep -q 'FORMAT RAN' <<<"$md_out" && ! grep -q 'MAIN BUILD RAN' <<<"$md_out" \
+    && grep -q 'TEST BUILD RAN tests/test_ops.mojo' <<<"$md_out" \
+    && ok "mojo: a mutation that only breaks formatting does not fail the mutated run" \
+    || bad "mojo: a layout-only mutation failed the mutated run, which reads as the guard biting (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+# The control: the same tree as an unmutated run does run the format check, and it fails there.
+md_seed
+md_mojorun tests/test_ops.mojo
+[ "$md_rc" != 0 ] && grep -q 'mojo format changed files' <<<"$md_out" \
+    && ok "mojo: and an unformatted tree still fails the unmutated run" \
+    || bad "mojo: an unformatted tree passed the unmutated run (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+# A mutation the named test sees fails the mutated run.
+printf 'guard on\n' > "$md_mx/src/lib.mojo"; md_seed
+printf 'guard off\n' > "$md_mx/src/lib.mojo"
+md_mojorun tests/test_ops.mojo
+[ "$md_rc" != 0 ] && grep -q 'FAIL guard' <<<"$md_out" \
+    && ok "mojo: a mutation the named test sees fails the mutated run" \
+    || bad "mojo: the named test did not fail under its mutation (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+# scripts/run-tests.sh reads the Summary line as well as the exit status, so the mutated run does too: a test
+# binary that reports a failure and exits 0 has still failed.
+printf 'guard quiet\n' > "$md_mx/src/lib.mojo"
+md_mojorun tests/test_ops.mojo
+[ "$md_rc" != 0 ] && grep -q '1 failed' <<<"$md_out" \
+    && ok "mojo: a test that reports a failure and exits 0 fails the mutated run" \
+    || bad "mojo: a summary with a failure passed the mutated run (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+# A test that is not in the tree cannot pass clean: otherwise its mutated build fails and reads as a bite.
+printf 'guard on\n' > "$md_mx/src/lib.mojo"; md_seed
+md_mojorun tests/test_gone.mojo
+[ "$md_rc" != 0 ] && ! grep -q 'RUN TESTS RAN' <<<"$md_out" \
+    && ok "mojo: a filter naming a test the tree does not have fails the unmutated run" \
+    || bad "mojo: a missing test passed the unmutated run (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+# No index means the suite cannot tell which run it is in. It refuses rather than guessing.
+rm -rf "$md_mx/.git"
+md_mojorun tests/test_ops.mojo
+[ "$md_rc" != 0 ] && ! grep -q 'RUN TESTS RAN' <<<"$md_out" && ! grep -q 'TEST BUILD RAN' <<<"$md_out" \
+    && grep -q 'cannot tell whether the mutation is applied' <<<"$md_out" \
+    && ok "mojo: a tree with no index is refused rather than guessed at" \
+    || bad "mojo: a tree with no index ran (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+md_seed; printf 'lock two\n' > "$md_mx/uv.lock"; md_seed
+md_mojorun tests/test_ops.mojo
+[ "$md_rc" != 0 ] && grep -q 'required tool is missing' <<<"$md_out" && ! grep -q 'RUN TESTS RAN' <<<"$md_out" \
+    && ok "mojo: a tree that pins another toolchain than the image is refused as the image's fault" \
+    || bad "mojo: a lock the image does not hold was not refused (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+
+echo "== maintainer-doctor names the build for a missing mojo-dllm image, and the tool an image lacks =="
+md_dh="$md_scratch/doctorhome"; md_dp="$md_dh/.local/share/maintainer/profiles/mojo-dllm"
+mkdir -p "$md_dp/verify.d"
+: > "$md_dp/profile.env"
+cp "$md_vd"/python.* "$md_vd"/docs.* "$md_vd"/mojo.* "$md_dp/verify.d/" 2>/dev/null
+md_doctor() {  # $1 = the podman stub body
+    make_stub podman "$1"
+    PATH="$stub_dir:$PATH" HOME="$md_dh" MAINTAINER_PROFILE=mojo-dllm bash "$root/bin/maintainer-doctor" 2>&1
+}
+md_dout="$(md_doctor 'case "$*" in *"image exists"*) exit 1 ;; *) exit 0 ;; esac')"
+for md_s in python docs mojo; do
+    md_i="$(md_img "$md_s")"
+    md_h="$(sha256sum "$md_vd/$md_s.Containerfile" 2>/dev/null | cut -d' ' -f1)"
+    grep -qF "verify suite '$md_s': $md_i is not on this host" <<<"$md_dout" \
+        && grep -qF "podman build --label maintainer.recipe=$md_h -t $md_i -f $md_dp/verify.d/$md_s.Containerfile" <<<"$md_dout" \
+        && ok "doctor reports the missing $md_s image and prints the build that makes it" \
+        || bad "doctor did not name the $md_s image and its build: $(grep -F "'$md_s'" <<<"$md_dout" | tr '\n' ' ' | cut -c1-200)"
+done
+# Every image present and built from today's recipe, and the mojo image has no mojo on its PATH.
+md_stamps=""
+for md_s in python docs mojo; do
+    md_stamps="$md_stamps *'$(md_img "$md_s")'*) printf '%s\n' '$(sha256sum "$md_vd/$md_s.Containerfile" 2>/dev/null | cut -d' ' -f1)' ;;"
+done
+md_dout="$(md_doctor "case \"\$*\" in
+    *'image exists'*) exit 0 ;;
+    *'image inspect'*) case \"\$*\" in $md_stamps esac; exit 0 ;;
+    *'localhost/mojo-verify:1'*) printf 'mojo ' ; exit 0 ;;
+    *) exit 0 ;;
+esac")"
+grep -qE "FAIL.*verify suite 'mojo' runs in localhost/mojo-verify:1, which has no: mojo" <<<"$md_dout" \
+    && ok "doctor fails the mojo suite when its image has no mojo" \
+    || bad "an image without mojo reads as healthy: $(grep -F "'mojo'" <<<"$md_dout" | tr '\n' ' ' | cut -c1-200)"
+for md_s in python docs; do
+    grep -qF "verify suite '$md_s': $(md_img "$md_s") provides" <<<"$md_dout" \
+        && ok "and passes the $md_s suite, whose image has everything" \
+        || bad "the $md_s suite was not reported provisioned: $(grep -F "'$md_s'" <<<"$md_dout" | tr '\n' ' ' | cut -c1-200)"
+done
+rm -f "$stub_dir/podman"
+
+echo "== the screen names a lock or toolchain change instead of failing to classify it =="
+# A pull request that moves pyproject.toml, uv.lock or mojo-dllm.lock changes which third-party code a build
+# fetches and runs, and the verify images run main's lock instead. The screen used to refuse these only as
+# files it could not classify, which says nothing about why.
+# bin/ may not name a project, so the rule for mojo-dllm.lock is the one for any lock file, and a nested
+# poetry.lock gets it too.
+for md_p in pyproject.toml uv.lock mojo-dllm.lock tools/x/poetry.lock; do
+    screen_stub "[{\"path\":\"$md_p\"},{\"path\":\"README.md\"}]" 2 ''
+    md_out="$(screen_run)"
+    grep -q 'VERDICT: DO NOT EXECUTE' <<<"$md_out" && grep -qE -- "- $md_p: build-time: " <<<"$md_out" \
+        && ok "the screen refuses a change to $md_p by name" \
+        || bad "the screen does not name $md_p: $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+done
+# Cargo.lock keeps its own line and is not listed a second time under the general one.
+screen_stub '[{"path":"Cargo.lock"},{"path":"README.md"}]' 2 ''
+md_out="$(screen_run)"
+check "the screen lists Cargo.lock once" "$(grep -c -- '- Cargo.lock: build-time: ' <<<"$md_out")" 1
+rm -f "$stub_dir/gh"

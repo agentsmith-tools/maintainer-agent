@@ -410,9 +410,12 @@ unattended writers: the review task files its findings through
 `maintainer file-issue`, and the issues task files and places issues on its
 own cadence. `maintainer status` shows each task's last run.
 
-The `mojo-dllm` profile has no verify suite, so it never merges a contributor's pull request:
-it reviews, comments and labels, and reports the ones ready for the maintainer. It runs nothing
-from a pull request and holds back a Dependabot bump of the Mojo toolchain.
+The `mojo-dllm` profile has verify suites for its launcher tests, its prose and its CPU Mojo
+tests, each in an image built from `main`'s lock; the GPU code is outside all three. Its review
+prompt does not use them yet ([#337](https://github.com/agentsmith-tools/maintainer-agent/issues/337)),
+so it never merges a contributor's pull request: it reviews, comments and labels, and reports
+the ones ready for the maintainer. It runs nothing from a pull request and holds back a
+Dependabot bump of the Mojo toolchain.
 
 Each profile reviews a checkout it owns under
 `~/.local/state/<profile>-maint/checkout`, cloned from `REPO_ORIGIN` on first
@@ -647,7 +650,7 @@ The short version follows.
 ./scripts/check_drift.py    # the docs agree with the code
 ```
 
-<!-- fig:tests floor=100 -->2,100+<!-- /fig --> offline tests: no network, no GitHub, no model call. Every case tests a
+<!-- fig:tests floor=100 -->2,300+<!-- /fig --> offline tests: no network, no GitHub, no model call. Every case tests a
 *refusal*, because that is where this agent's safety lives. The suite is
 mutation-proved; removing a deny rule turns it red naming that rule, planting a
 home path turns the leak check red, restoring the renamed command in a prompt

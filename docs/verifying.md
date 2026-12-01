@@ -83,6 +83,28 @@ The suite also covers the five repository checks (`scripts/check_claims.sh`,
 `evals/run-evals.sh` and `tests/containment-probe.sh`), because the
 `checks-*.sh` cases run them.
 
+The mojo-dllm profile has three suites, each in an image built from the
+recipe beside it; `maintainer-doctor` prints the build when an image is missing.
+
+- `python` runs `pytest` on its filter: `tests/python`, a file under it, or
+  `file::test`. Any other filter runs nothing and exits 64.
+- `docs` runs markdownlint over CI's globs at CI's version, then
+  `scripts/bench_table.py --check`. It ignores the filter.
+- `mojo` takes one `tests/test_<name>.mojo`. The unmutated run is CI's mojo job
+  on the CPU: the format check, the `-Werror` build and every CPU test with its
+  pins. The mutated run builds and runs the named test alone, so a mutation that
+  only moves layout, or adds a warning to a file the test does not import,
+  cannot fail it. The command tells the runs apart by the git index the gate
+  seeds before the clean run.
+
+The python and mojo images hold `main`'s `uv.lock` at the commit their recipe
+names, and no suite claims `pyproject.toml`, `uv.lock` or `mojo-dllm.lock`, so a
+pull request that changes one gets no receipt. A tree whose lock pins other
+packages than the image holds is refused with `required tool is missing`, which
+the gate reads as its own environment, so after `main` moves its lock the
+recipe's commit and checksums have to follow before those trees can be proved.
+No suite covers the GPU code (`src/mojo_dllm/gpu/`, `tests/gpu/`).
+
 `suite_ran` cannot be generic: cargo prints `test result: ok. N passed`, and a
 shell test prints whatever its author chose. A suite that cannot say how many
 tests ran gets no receipt, because a filter that matches nothing passes.

@@ -501,7 +501,16 @@ EXECUTES_ON_BUILD = (
     ("xtask/", "a build-system crate that runs as part of normal commands"),
     ("package.json", "npm install runs its preinstall/postinstall/prepare scripts"),
     ("package-lock.json", "pins dependency resolution; a crafted lock fetches a chosen tarball"),
+    # A Python project's build backend and dependencies. mojo-dllm pins its toolchain here
+    # and in uv.lock, and its verify images are built from main's copy, so a pull request
+    # that moves either would be proved against code it does not ship (issue #332). Both
+    # used to be refused only as files the screen could not classify, which named no reason.
+    ("pyproject.toml", "declares the build backend and the dependencies an install fetches and runs"),
 )
+# Every other lock file: uv.lock, poetry.lock, yarn.lock, and the <script>.lock that
+# `uv lock --script` writes beside a script (mojo-dllm.lock). A suffix, because bin/ may
+# not name a project. Cargo.lock and package-lock.json keep their own reasons above.
+LOCK_SUFFIX = (".lock", "pins the third-party code an install or a build fetches; a change fetches other code")
 # Anything the repo's own gates EXECUTE. The first version of this screen only
 # looked for build-time vectors, so a PR adding one integration test came back
 # SAFE TO BUILD and `cargo nextest run --workspace` then ran that test. The
@@ -537,9 +546,13 @@ def _screen_blocks(paths: list[str]) -> list[tuple[str, str]]:
     """
     blocks: list[tuple[str, str]] = []
     for path in paths:
+        named = False
         for marker, why in EXECUTES_ON_BUILD:
             if path == marker or path.endswith("/" + marker) or (marker.endswith("/") and marker in path):
                 blocks.append((path, f"build-time: {why}"))
+                named = True
+        if not named and path.endswith(LOCK_SUFFIX[0]):
+            blocks.append((path, f"build-time: {LOCK_SUFFIX[1]}"))
         for suffix, why in EXECUTED_BY_GATES:
             if path.endswith(suffix):
                 blocks.append((path, f"test-time: {why}"))

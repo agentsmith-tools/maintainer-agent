@@ -12,6 +12,21 @@ middle digit.
 
 ### Added
 
+- **Verify suites for the mojo-dllm profile.** ([#332](https://github.com/agentsmith-tools/maintainer-agent/issues/332))
+  `profiles/mojo-dllm/verify.d/` had only the shell suite, so a pull request to the launcher, the bench harness,
+  the prose or the Mojo code could earn no receipt. Three suites now sit beside it, each with the recipe of its
+  image: `python` runs `pytest` on `tests/python` (a file or `file::test`) with the three dependency groups CI
+  installs, `docs` runs markdownlint over CI's globs at CI's pin and `scripts/bench_table.py --check`, and `mojo`
+  runs CI's mojo job on the CPU (the format check, the `-Werror` build and every CPU test with its pins) for the
+  unmutated run and the named test alone for the mutated run, so a sed that only moves layout or adds a warning
+  cannot read as the guard biting. The python and mojo images hold `main`'s `uv.lock` at a pinned commit, fetched
+  with a checksum, and each run compares the tree's lock with the image's and refuses a difference as its own
+  environment (`required tool is missing`). No suite claims `pyproject.toml`, `uv.lock`, `mojo-dllm.lock` or the
+  GPU code, so those pull requests get no receipt. `maintainer screen` now names `pyproject.toml`, and any
+  `*.lock` without a rule of its own (`uv.lock`, `mojo-dllm.lock`, `poetry.lock`), as build-time code; it used
+  to refuse them as files it could not classify, with no reason. `maintainer-doctor` prints the build command
+  for each missing image and names any tool an image lacks.
+
 - **`approve-runs` in the Rust gate.** ([#316](https://github.com/agentsmith-tools/maintainer-agent/issues/316))
   `rust/crates/mx-gate` now has `approve-runs <pr> <sha>` with the same checks in the same order, exit codes
   (3 needs the maintainer, 1 could not finish the check, 64 usage) and message bytes as the bash verb. Each of
