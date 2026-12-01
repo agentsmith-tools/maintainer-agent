@@ -121,16 +121,26 @@ for a in "$@"; do line="$line$(printf '%q' "$a") "; done
 printf '%s\n' "${line% }" >> "$d/calls"
 json=""; prev=""
 for a in "$@"; do [ "$prev" = "--json" ] && json="$a"; prev="$a"; done
-case "${1:-} ${2:-}" in
-    "auth switch") key="auth-switch" ;;
-    "api user")    key="api-user" ;;
-    "pr view")     key="pr-view.${json%%,*}" ;;
-    "pr checks")   key="pr-checks" ;;
-    "pr merge")    key="pr-merge" ;;
-    "api --paginate") key="api-reviews" ;;
-    "api -X")      key="api-put" ;;
-    *)             key="" ;;
-esac
+# The four endpoints of `approve-runs`, told apart by the whole argv before the two-word table below
+# (which files every `api --paginate` under api-reviews and every `api -X` under api-put): one
+# approval, the runs at a head, the changed files of a pull request, and the pull request itself.
+# Their answers are what GitHub prints with no --jq, so a case writes the JSON it wants read.
+if [[ "$*" =~ ^api\ -X\ POST\ repos/[^/]+/[^/]+/actions/runs/[0-9]+/approve$ ]]; then key="api-approve"
+elif [[ "$*" =~ ^api\ --paginate\ repos/[^/]+/[^/]+/actions/runs\? ]]; then key="api-runs"
+elif [[ "$*" =~ ^api\ --paginate\ repos/[^/]+/[^/]+/pulls/[0-9]+/files\? ]]; then key="api-files"
+elif [[ "$*" =~ ^api\ repos/[^/]+/[^/]+/pulls/[0-9]+$ ]]; then key="api-pull"
+else
+    case "${1:-} ${2:-}" in
+        "auth switch") key="auth-switch" ;;
+        "api user")    key="api-user" ;;
+        "pr view")     key="pr-view.${json%%,*}" ;;
+        "pr checks")   key="pr-checks" ;;
+        "pr merge")    key="pr-merge" ;;
+        "api --paginate") key="api-reviews" ;;
+        "api -X")      key="api-put" ;;
+        *)             key="" ;;
+    esac
+fi
 if [ -z "$key" ] || { [ ! -e "$d/$key.out" ] && [ ! -e "$d/$key.rc" ]; }; then
     printf '%s\n' "${line% }" >> "$d/unplanned"
     echo "stub gh: unplanned call: $*" >&2

@@ -23,11 +23,17 @@ start in), push account `vladimirrott`.
    `packaging/`, `validate.rs`, the action catalogue, the audit chain, provider
    plumbing or a trust-boundary dependency gets the deeper read. Diff both copies
    of any validator that exists in Rust and in Python.
-6. List every fork workflow run sitting at `action_required` in the report. Your
-   wall denies the approve endpoint (`gh api ... actions/runs/<id>/approve`) in
-   every spelling, by design: approving a run on a pull request that
-   touches `.github/workflows/**` is how a fork takes the token. Naming them is
-   the whole job here; do not spend a turn trying the API call.
+6. A fork's workflow runs sit at `action_required` until somebody approves them.
+   Once you have read the diff at the head you reviewed, run
+   `maintainer-merge approve-runs <pr> <head-sha>`. It approves only when the
+   pull request is a fork's, the head is the sha you name, GitHub lists every
+   changed file and none of them is under `.github/` or on the profile's list of
+   refused paths (build scripts, `.cargo/`, Cargo and npm manifests and
+   lockfiles). Exit 3 means the maintainer approves them: list the pull request
+   and the reason in the report. Your wall denies the approve endpoint
+   (`gh api ... actions/runs/<id>/approve`) in every spelling, by design:
+   approving a run on a pull request that touches `.github/workflows/**` is how a
+   fork takes the token. Do not spend a turn trying the API call.
 7. **Post the review.** `gh pr review N --request-changes --body-file` when there
    is a blocking item, `--comment` when there is not. Close it with one next-issue
    invite where one is due.
@@ -254,11 +260,18 @@ allowed is the audited script, not the verb.
 ## Pull requests waiting on a human, not on you
 
 Your wall denies the workflow-run approve endpoint (`gh api ... actions/runs/<id>/approve`),
-so you cannot approve a fork's workflow run, and that is deliberate: approving a run on a PR that touches `.github/workflows/**`
-is how a fork takes the token. It does mean a first-time contributor's checks sit
-at `action_required` until somebody clicks, and a review that reports "checks
+so you cannot approve a fork's workflow run with the API, and that is deliberate: approving a run on a PR that touches `.github/workflows/**`
+is how a fork takes the token. A first-time contributor's checks sit
+at `action_required` until somebody approves them, and a review that reports "checks
 pending" reads as the contributor's problem when it is the maintainer's.
 
-List them explicitly. `gh pr checks <n>` showing `action_required`, or a rollup
+`maintainer-merge approve-runs <pr> <head-sha>` is the one path you have to an
+approval. Run it after you have read the diff, with the head sha you read. It
+reads the changed files itself, refuses a pull request that touches `.github/**`
+or another path the profile lists, and reads the runs back afterwards. Exit 3
+means it left the approval to the maintainer; exit 1 means it could not complete
+the check and approved nothing. Either way the runs stay at `action_required`.
+
+List what is left. `gh pr checks <n>` showing `action_required`, or a rollup
 with no runs at all, goes in the report under a heading that says a human has to
-approve them, with the PR numbers. Saying nothing leaves them stalled for days.
+approve them, with the PR numbers and the verb's reason. Saying nothing leaves them stalled for days.

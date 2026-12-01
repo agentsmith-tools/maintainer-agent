@@ -60,9 +60,11 @@ Steps 4 and 5 repeat until nothing blocks. Steps 6 to 9 follow once.
    our token can take the token. For such a change a maintainer reads the whole
    diff, and if it is sound, a person runs the checks another way and tells you
    how. The agent is told the same thing in `lib/preamble-core.md`, which every
-   prompt carries. That is an instruction and not a wall entry: the live deny
-   list in `profiles/*/deny.json` does not name `gh api --method POST`, and only
-   the `POST=off` rehearsal wall does (`scripts/render-settings.py`).
+   prompt carries, and its deny wall refuses the raw approve endpoint in every
+   profile (`profiles/*/deny.json`). Where a profile sets `APPROVE_RUNS=1`, the
+   agent approves through `maintainer-merge approve-runs <pr> <sha>`, which refuses
+   any pull request that touches `.github/**`, a build script, `.cargo/` or a
+   dependency manifest or lockfile, and leaves those runs to a maintainer.
 4. **Review.** You get one review at the head you pushed. The review names the
    head by its first eight characters, lists what we ran and what it printed, and
    marks each finding as blocking or optional (see
@@ -247,8 +249,8 @@ three of them concern you:
 - It merges only through `maintainer-merge`. `gh pr merge` is denied, and so is
   `gh pr update-branch`, which would put a commit of ours on your branch.
 - It never approves a workflow run for a pull request that touches
-  `.github/workflows/**`. A rule in the preamble says so; no deny-wall entry
-  enforces it (see step 3 above).
+  `.github/workflows/**`. A rule in the preamble says so, the deny wall refuses the
+  raw endpoint, and the one verb that approves refuses such a diff (see step 3 above).
 - It never pushes to your branch by typing a command and never takes your pull
   request over. The one narrow path is `maintainer-repo fixup`, described in
   [A pull request that stalls](#a-pull-request-that-stalls).
@@ -473,7 +475,8 @@ this is their first review and the diff showed they would be a good user.>
   `.github/workflows/**`.** Read the diff and the timeline first; a fork that can
   change what CI runs takes the token. `maintainer screen <pr>` prints the
   warning for such a pull request. The agent carries the rule in its preamble
-  (`lib/preamble-core.md`); no wall entry backs it, so a person checks too.
+  (`lib/preamble-core.md`), its deny wall refuses the raw approve endpoint, and
+  `maintainer-merge approve-runs` refuses the diff; a person checks too.
 - **Never run a contributor's code on the host.** Use `podman` with the network
   off, as `maintainer-merge verify` does (`--network=none`, `--cap-drop=ALL`,
   `--read-only`, `no-new-privileges`). See [Containment](../containment.md).

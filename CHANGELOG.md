@@ -27,6 +27,25 @@ middle digit.
   interactive session, not two terminals, and a web-UI merge or bare `gh pr merge` bypasses it.
   `update` already exited 3 for a fork whose author has not allowed maintainer edits; the template and sysknife review
   prompts now tell a run that exit 3 has two causes, and what to report for each.
+- **`maintainer-merge approve-runs <pr> <sha>` approves a fork's held workflow runs, and nothing else does.**
+  ([#316](https://github.com/agentsmith-tools/maintainer-agent/issues/316))
+  The deny wall refuses `gh api ... actions/runs/<id>/approve` in every profile, so a first-time contributor's
+  checks sat at `action_required` until a maintainer clicked, and the agent could only list them in its report.
+  The verb makes the call from inside the script, after it has read the facts. It needs `APPROVE_RUNS=1`
+  (default `0`, set in the sysknife profile only), a 40-hex `<sha>` equal to the head GitHub reports (read before and
+  after the file list), an open pull request from a fork, and a changed-file list that is complete (the count equals
+  `changed_files`, no path twice, at most 3000). It exits 3 without a call when any `filename` or `previous_filename`
+  matches `.github/**` or a glob of `APPROVE_RUNS_DENY_GLOBS` (build scripts, `.cargo/`, Cargo and npm manifests and
+  lockfiles by default), compared in lower case in the raw and the normalised spelling, so `.GitHub/`, `./.github/`
+  and `crates/x/.github/` match. It approves only a held run of that head, of event `pull_request`, from the pull
+  request's own head repository, and lists the others for the maintainer. It compares `total_count` with the runs
+  read and refuses on a mismatch (the defect of #116), reads the runs back after the POSTs, and exits 1 with
+  "not confirmed" when one is still at `action_required`. It takes no merge window and respects the lease on the
+  pull request. `POST=off` prints the calls it would make. The sysknife review prompt and `lib/preamble-core.md` name
+  the verb as the one approval and keep the warning about runs of a pull request that touches `.github/workflows/**`;
+  the list for a human stays as the fallback on exit 3. The rendered rehearsal wall denies the verb, the live wall does
+  not. The Rust port in `rust/crates/mx-gate` does not have the verb yet, so its usage line and
+  `parse_command` still differ from the bash gate's until the port adds it.
 - **A profile for dllm-labs/mojo-dllm.** `profiles/mojo-dllm/` runs the `review` and `issues`
   tasks against a checkout the profile owns, with the settings of the sysknife profile
   (`POST` on, Dependabot minor bumps routed to `verify`). It has no verify suite, so it never

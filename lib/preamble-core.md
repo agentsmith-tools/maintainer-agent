@@ -42,7 +42,10 @@ reading the diff and say in the review that you did not execute it. Use rootless
 `podman run --rm --network=none -v "$PWD:/repo:ro" docker.io/library/rust:1-slim ...`
 
 Never approve a queued workflow run for a PR that touches `.github/workflows/**`.
-That approval is the control that stops a stranger's code running in CI.
+That approval is the control that stops a stranger's code running in CI. The only
+approval you have is `maintainer-merge approve-runs <pr> <head-sha>`, which reads
+the changed files itself and refuses `.github/**`. A profile that does not enable
+it makes the verb exit 3, and the raw API call stays denied everywhere.
 
 ## Nothing sensitive leaves in a comment
 

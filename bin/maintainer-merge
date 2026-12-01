@@ -7,6 +7,7 @@
 #   maintainer-merge receipt     <pr> <head-sha> <what-was-proved>
 #   maintainer-merge merge       <pr>
 #   maintainer-merge update      <pr>
+#   maintainer-merge approve-runs <pr> <sha>
 #   maintainer-merge show        [pr]
 #
 # The point is not to merge. The point is that a merge is impossible unless
@@ -2347,6 +2348,384 @@ $(sed 's/^/    /' <<<"$put")"
     say "the merge window stays with you; \`maintainer-merge merge\` gives it back, and it expires on its own"
 }
 
+# maintainer-merge approve-runs <pr> <sha>
+#
+# The unattended review run cannot click "Approve and run" for a first-time
+# contributor's workflow runs, so each such pull request waited for a human
+# until the next look (issue 316). This is the one way the agent may do it, and
+# it is a trust boundary: approving a fork's run executes the contributor's
+# workflow code on a GitHub-hosted runner before anyone has read it. The deny
+# wall blocks `gh api ... actions/runs/<id>/approve` in every profile, so this
+# file is the agent's only path to an approval, as `update` is its only path to
+# `update-branch`. The verb refuses by name unless every condition holds, and a
+# fact it cannot read refuses, because a guard that cannot ask has not said yes:
+#
+#   1. <sha> is 40 lower-case hex and is the head GitHub reports now, read twice,
+#      before and after the file list. A run is approved only if its head_sha is
+#      <sha>, so a force-push over a workflow edit cannot get an old run approved.
+#   2. the pull request is open and comes from a fork
+#   3. its changed files are read in full (the count must equal changed_files, and
+#      no path may appear twice) and no filename or previous_filename matches
+#      APPROVE_RUNS_DENY_GLOBS, compared in lower case. `.github/**` is refused
+#      whatever the profile's list says, at any depth (`**/.github/**` too), and
+#      an empty list refuses everything
+#   4. the runs at action_required for <sha> are read in full (total_count must
+#      equal the runs read: the defect of maintainer-agent#116). Only a run of
+#      event pull_request whose head repository is the pull request's is
+#      approved; every other held run is listed and left alone
+#   5. the profile allows it: APPROVE_RUNS=1 (default 0, set for sysknife only)
+#   6. POST=off reads everything, prints the run ids it would approve, approves none
+#   7. after the POSTs the runs are read back, as `update` reads the head back
+#      (UPDATE_READBACK_READS, UPDATE_READBACK_WAIT); a run still at
+#      action_required is "not confirmed", exit 1
+#   8. one line per approval is printed: pull request, head, run id, file count
+#
+# Exit 3 is "the maintainer decides" (the profile does not approve, a refused
+# path, a held run that is not this verb's to approve); exit 1 is "the check
+# could not be completed" or "nothing was approved because a fact did not hold";
+# exit 64 is a profile value this verb does not take. It takes no merge window
+# (that is for `update` and `merge`) and no receipt: it approves a run, not a merge.
+#
+# Everything GitHub sends is read by python3 from stdin. No path, run id or
+# repository name from GitHub is ever spliced into a shell command: a run id
+# reaches gh only after it matches ^[1-9][0-9]{0,19}$, as one quoted argument,
+# and a path reaches the terminal only through an escaper that prints anything
+# outside printable ASCII as \xNN.
+APPROVE_PY_PRELUDE='
+import json, posixpath, re, sys
+
+def esc(s, n=120):
+    out = []
+    for c in str(s):
+        o = ord(c)
+        if 0x20 <= o < 0x7f and c != "\\":
+            out.append(c)
+        elif o < 0x100:
+            out.append("\\x%02x" % o)
+        elif o < 0x10000:
+            out.append("\\u%04x" % o)
+        else:
+            out.append("\\U%08x" % o)
+    t = "".join(out)
+    return t if len(t) <= n else t[:n] + "..."
+
+def documents(text):
+    """Every JSON document in the text: gh --paginate prints one array, or one object per page."""
+    dec, i, out = json.JSONDecoder(), 0, []
+    while True:
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i >= len(text):
+            return out
+        d, i = dec.raw_decode(text, i)
+        out.append(d)
+
+def count(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+'
+# The facts of one pull request, as key=value lines. A fact that is absent, of
+# another type, or not of the shape GitHub gives, prints nothing, so the caller
+# refuses on the first key it cannot find.
+APPROVE_PY_FACTS='
+try:
+    d = json.loads(sys.stdin.read())
+    head = d["head"]
+    repo = (head.get("repo") or {}).get("full_name")
+    base = ((d.get("base") or {}).get("repo") or {}).get("full_name")
+    rows = [("head", head.get("sha")), ("state", d.get("state")), ("changed", d.get("changed_files")),
+            ("head_repo", repo), ("base_repo", base)]
+except Exception:
+    sys.exit(1)
+shapes = {"head": r"[0-9a-f]{40}", "state": r"open|closed", "changed": r"[0-9]+",
+          "head_repo": r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", "base_repo": r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"}
+for k, v in rows:
+    if k == "changed" and count(v):
+        v = str(v)
+    if isinstance(v, str) and re.fullmatch(shapes[k], v):
+        print("%s=%s" % (k, v))
+'
+# The changed files of a pull request against the refused globs. $1 is the
+# changed_files count GitHub gave, the rest are the globs. Exit 0 and
+# `files=N`; 3 and the first refused path; 4 a path listed twice; 5 an
+# incomplete list; 1 a list that could not be read.
+#
+# A glob is matched against the whole lower-cased path. `*` stays inside one
+# directory, `**/` is zero or more directories (so `**/Cargo.toml` also matches
+# a Cargo.toml at the root), a trailing `/**` is the directory and everything
+# below it. A path is tried as GitHub wrote it and normalised (`./` and `..`
+# and doubled slashes resolved), so a spelling that only differs by one of those
+# is the same path.
+APPROVE_PY_FILES='
+def rx(g):
+    g, out, i = g.lower(), [], 0
+    while i < len(g):
+        if g.startswith("**/", i):
+            out.append("(?:.*/)?"); i += 3
+        elif g.startswith("/**", i) and i + 3 == len(g):
+            out.append("(?:/.*)?"); i += 3
+        elif g.startswith("**", i):
+            out.append(".*"); i += 2
+        elif g[i] == "*":
+            out.append("[^/]*"); i += 1
+        elif g[i] == "?":
+            out.append("[^/]"); i += 1
+        else:
+            out.append(re.escape(g[i])); i += 1
+    return re.compile("".join(out), re.S)
+
+try:
+    want = int(sys.argv[1])
+    pats = [(g, rx(g)) for g in sys.argv[2:]]
+    items = []
+    for d in documents(sys.stdin.read()):
+        items.extend(d if isinstance(d, list) else [d])
+    rows, names = [], []
+    for it in items:
+        fn, prev = it["filename"], it.get("previous_filename")
+        if not isinstance(fn, str) or not fn or not (prev is None or isinstance(prev, str)):
+            raise ValueError("a file entry is not a filename")
+        names.append(fn)
+        rows.append(("changes", fn))
+        if prev:
+            rows.append(("renames", prev))
+except Exception:
+    sys.exit(1)
+denied = []
+for kind, path in rows:
+    low = path.lower()
+    tries = {low, posixpath.normpath(low).lstrip("/")}
+    for g, r in pats:
+        if any(r.fullmatch(t) for t in tries):
+            denied.append((kind, path, g))
+            break
+if denied:
+    print("denied_kind=" + denied[0][0]); print("denied_path=" + esc(denied[0][1]))
+    print("denied_glob=" + esc(denied[0][2])); print("denied_all=%d" % len(denied))
+    sys.exit(3)
+seen = set()
+for n in names:
+    if n in seen:
+        print("dup=" + esc(n)); sys.exit(4)
+    seen.add(n)
+if len(names) != want:
+    print("got=%d" % len(names)); print("want=%d" % want); sys.exit(5)
+print("files=%d" % len(names))
+'
+# The runs at action_required for one head. $1 is that head, $2 the head
+# repository of the pull request. Exit 0 with `ok=ID` for a run this verb may approve
+# (id order), `left=run ID: why` for a held run it may not, and `held=ID` for
+# every run that is at action_required; 2 and `read=` and `total=` when the
+# runs read are not the runs GitHub counts; 1 for anything unreadable. A list
+# with no page at all is unreadable, never "no runs": an empty read and an empty
+# answer are not the same thing.
+APPROVE_PY_RUNS='
+sha, repo = sys.argv[1], sys.argv[2]
+try:
+    total, runs = None, {}
+    for d in documents(sys.stdin.read()):
+        if not isinstance(d, dict) or not isinstance(d.get("workflow_runs"), list) or not count(d.get("total_count")):
+            raise ValueError("not a page of runs")
+        if total is not None and d["total_count"] != total:
+            raise ValueError("the pages disagree about total_count")
+        total = d["total_count"]
+        for r in d["workflow_runs"]:
+            if not isinstance(r, dict) or not isinstance(r.get("id"), int) or isinstance(r["id"], bool) or r["id"] <= 0:
+                raise ValueError("a run without a numeric id")
+            runs.setdefault(r["id"], r)
+    if total is None:
+        raise ValueError("no page")
+except Exception:
+    sys.exit(1)
+if len(runs) != total:
+    print("read=%d" % len(runs)); print("total=%d" % total)
+    sys.exit(2)
+for i in sorted(runs):
+    r = runs[i]
+    status, concl = r.get("status"), r.get("conclusion")
+    held = status == "action_required" or concl == "action_required"
+    if held:
+        print("held=%d" % i)
+    hr = (r.get("head_repository") or {}).get("full_name")
+    hr = hr if isinstance(hr, str) else ""
+    if not held:
+        why = "not at action_required (status %s, conclusion %s)" % (esc(status or "none", 30), esc(concl or "none", 30))
+    elif r.get("head_sha") != sha:
+        why = "head is %s, not %s" % (esc(str(r.get("head_sha") or "unknown")[:8]), sha[:8])
+    elif r.get("event") != "pull_request":
+        why = "event is %s, not pull_request" % esc(r.get("event") or "unknown", 40)
+    elif hr.lower() != repo.lower():
+        why = "head repository is %s, not %s" % (esc(hr or "unknown", 80), esc(repo, 80))
+    else:
+        print("ok=%d" % i)
+        continue
+    print("left=run %d: %s" % (i, why))
+'
+approve_py() {  # $1 = the program, then its arguments; the data is on stdin
+    local prog="$1"; shift
+    python3 -I -c "${APPROVE_PY_PRELUDE}${prog}" "$@"
+}
+approve_facts() {  # $1 = pr -> key=value lines, or fails
+    local json
+    json="$(gh api "repos/$REPO_SLUG/pulls/$1" 2>/dev/null)" || return 1
+    approve_py "$APPROVE_PY_FACTS" <<<"$json" 2>/dev/null
+}
+approve_files() {  # $1 = pr, $2 = changed_files, $3... = the globs
+    local json pr="$1"; shift
+    json="$(gh api --paginate "repos/$REPO_SLUG/pulls/$pr/files?per_page=100" 2>/dev/null)" || return 1
+    approve_py "$APPROVE_PY_FILES" "$@" <<<"$json" 2>/dev/null
+}
+approve_runs_read() {  # $1 = head sha, $2 = the head repository
+    local json
+    json="$(gh api --paginate "repos/$REPO_SLUG/actions/runs?head_sha=$1&status=action_required&per_page=100" 2>/dev/null)" || return 1
+    approve_py "$APPROVE_PY_RUNS" "$1" "$2" <<<"$json" 2>/dev/null
+}
+# The runs this verb does not approve, listed, and the exit 3 that goes with them.
+approve_left3() {  # $1 = pr, $2 = head, $3 = the listed runs, one per line
+    refuse3 "approve runs of" "$1" "the runs below wait for approval at ${2:0:8} and are not this verb's to approve:
+$3
+  A maintainer decides what to do with them."
+}
+
+cmd_approve_runs() {
+    local pr="${1:?pr}" sha="${2:?head sha}"
+    pr="$(pr_or_die "$pr")" || exit 1
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] \
+        || die "the head sha must be 40 lower-case hex digits, not $(printf '%q' "${sha:0:64}")"
+
+    # 5. The profile. Only the exact values 0 and 1 are values, as with POST: an
+    #    unknown one is a usage error and never permission.
+    case "${APPROVE_RUNS:?lib/defaults.env was not loaded}" in
+        1) ;;
+        0) refuse3 "approve runs of" "$pr" "this profile does not approve workflow runs (APPROVE_RUNS=0); the maintainer does" ;;
+        *) printf 'maintainer-merge: APPROVE_RUNS must be 0 or 1, not %q\n' "$APPROVE_RUNS" >&2; exit 64 ;;
+    esac
+    # The refused paths: the profile's list, behind a floor of `.github/**` and
+    # `**/.github/**` (a `.github` directory below another one). A
+    # list that names nothing would refuse nothing, so it refuses everything.
+    local globs_text; globs_text="$(tr -s ',[:space:]' '\n' <<<"${APPROVE_RUNS_DENY_GLOBS:?lib/defaults.env was not loaded}" | sed '/^$/d')"
+    [ -n "$globs_text" ] \
+        || die "APPROVE_RUNS_DENY_GLOBS names no path, so no change would be refused; I will not approve any run. Leave the default, or list the paths to refuse."
+    local -a profile_globs deny
+    mapfile -t profile_globs <<<"$globs_text"
+    deny=(".github/**" "**/.github/**" "${profile_globs[@]}")
+
+    lease_gate "$pr" "approve runs of"
+    identity
+
+    # 1, 2. The pull request, as one REST read so that its head, state, file count
+    #       and repositories come from one answer. No `|| die` on the call: an
+    #       unreadable pull request leaves $facts empty and the loop refuses on the
+    #       first key it cannot find, naming it.
+    local facts head state changed head_repo base_repo k v
+    facts="$(approve_facts "$pr")"
+    for k in head state changed head_repo base_repo; do
+        v="$(grep -m1 "^$k=" <<<"$facts")" || die "could not read '$k' of #$pr from GitHub, so I will not approve its runs"
+        printf -v "$k" '%s' "${v#*=}"
+    done
+    [ "$head" = "$sha" ] \
+        || die "the head of #$pr is ${head:0:8}, not ${sha:0:8}. It moved after you read it, or you read another pull request. Nothing was approved; read it again."
+    [ "$state" = open ] || die "#$pr is $state, not open, so there is no run of it to approve"
+    [ "${head_repo,,}" != "${base_repo,,}" ] \
+        || die "#$pr comes from this repository, not from a fork, so this verb has no run of it to approve"
+    # 0 changed files and 0 read would pass the count below, and GitHub also says 0
+    # while it has not computed the diff yet: neither is a clean diff.
+    [ "$changed" -gt 0 ] \
+        || die "GitHub reports no changed file for #$pr (changed_files is 0), which is not a diff to read; it may not be computed yet. Nothing was approved."
+
+    # 3. The changed files, whole, against the refused paths.
+    local fout frc=0 nfiles
+    fout="$(approve_files "$pr" "$changed" "${deny[@]}")" || frc=$?
+    case "$frc" in
+        0) nfiles="$(sed -n 's/^files=//p' <<<"$fout")" ;;
+        3)  local dk dp dg dn what more=""
+            dk="$(sed -n 's/^denied_kind=//p' <<<"$fout")"; dp="$(sed -n 's/^denied_path=//p' <<<"$fout")"
+            dg="$(sed -n 's/^denied_glob=//p' <<<"$fout")"; dn="$(sed -n 's/^denied_all=//p' <<<"$fout")"
+            what="changes $dp"; [ "$dk" != renames ] || what="renames $dp away"
+            [ "${dn:-1}" -le 1 ] || more=" (refused paths in all: $dn)"
+            refuse3 "approve runs of" "$pr" "it $what, which matches the refused pattern $dg$more.
+  A maintainer reads that diff before any of its workflow code runs." ;;
+        4) die "the changed files of #$pr name $(sed -n 's/^dup=//p' <<<"$fout") twice, so the pages overlapped and a file may be missing. Nothing was approved." ;;
+        5) die "the changed files of #$pr came back incomplete (read $(sed -n 's/^got=//p' <<<"$fout"), GitHub counts $(sed -n 's/^want=//p' <<<"$fout"); it lists at most 3000), so I cannot say what it touches. Nothing was approved." ;;
+        *) die "could not read the changed files of #$pr, so I cannot say what it touches. Nothing was approved." ;;
+    esac
+    # A push that landed while the files were read would make them describe a head
+    # that is not <sha>, and an old run of <sha> could then be approved on the
+    # strength of a clean list. The head is read again, and has to be unchanged.
+    local head_again; head_again="$(approve_facts "$pr" | sed -n 's/^head=//p')"
+    [ -n "$head_again" ] \
+        || die "could not read the head of #$pr again after its files, so I cannot say it did not move. Nothing was approved."
+    [ "$head_again" = "$sha" ] \
+        || die "the head of #$pr moved while its files were being read (it was ${sha:0:8}, it is ${head_again:0:8}). Nothing was approved; read it again."
+
+    # 4. The held runs for this head, whole.
+    local rout rrc=0
+    rout="$(approve_runs_read "$sha" "$head_repo")" || rrc=$?
+    case "$rrc" in
+        0) ;;
+        2) die "the runs at action_required for ${sha:0:8} came back incomplete (read $(sed -n 's/^read=//p' <<<"$rout"), GitHub counts $(sed -n 's/^total=//p' <<<"$rout")), so I cannot say which wait for approval. Nothing was approved." ;;
+        *) die "could not read the workflow runs of #$pr at ${sha:0:8}, so I cannot say which wait for approval. Nothing was approved." ;;
+    esac
+    local ids_text left_text nleft id
+    local -a ids=()
+    ids_text="$(sed -n 's/^ok=//p' <<<"$rout")"
+    left_text="$(sed -n 's/^left=/    /p' <<<"$rout")"
+    [ -z "$ids_text" ] || mapfile -t ids <<<"$ids_text"
+    nleft="$(sed -n '/^left=/p' <<<"$rout" | wc -l | tr -d ' ')"
+    for id in ${ids[@]+"${ids[@]}"}; do
+        [[ "$id" =~ ^[1-9][0-9]{0,19}$ ]] || die "a run id from GitHub read as '${id:0:30}', which is not a number; refusing to name it. Nothing was approved."
+    done
+
+    say "#$pr: fork $head_repo, head ${sha:0:8}, changed files read: $nfiles, none matches a refused path"
+    if [ "${#ids[@]}" -eq 0 ]; then
+        [ "$nleft" -eq 0 ] || approve_left3 "$pr" "$sha" "$left_text"
+        say "#$pr: no workflow run at ${sha:0:8} waits for approval; nothing was approved"
+        return 0
+    fi
+    # 6. A rehearsal reaches nobody.
+    if [ "$POST" = off ]; then
+        say "POST=off: every condition holds and no run is being approved"
+        for id in "${ids[@]}"; do
+            say "         it would approve run $id: gh api -X POST repos/$REPO_SLUG/actions/runs/$id/approve"
+        done
+        [ "$nleft" -eq 0 ] || approve_left3 "$pr" "$sha" "$left_text"
+        return 0
+    fi
+
+    local post post_rc
+    for id in "${ids[@]}"; do
+        post_rc=0
+        post="$(gh api -X POST "repos/$REPO_SLUG/actions/runs/$id/approve" 2>&1)" || post_rc=$?
+        [ "$post_rc" -eq 0 ] || die "GitHub refused to approve run $id of #$pr, so it was not approved:
+$(printf '%s\n' "$post" | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' | sed 's/^/    /')"
+        # 8. One line per approval.
+        say "approved run $id of #$pr at ${sha:0:8} (changed files checked: $nfiles)"
+    done
+
+    # 7. The POST answers "accepted". It does not say the run started. Read it back.
+    local reads="${UPDATE_READBACK_READS:?lib/defaults.env was not loaded}"
+    local wait_s="${UPDATE_READBACK_WAIT:?lib/defaults.env was not loaded}"
+    local i held unconfirmed confirmed=0
+    printf -v unconfirmed '%s, ' "${ids[@]}"; unconfirmed="${unconfirmed%, }"
+    for ((i = 1; i <= reads; i++)); do
+        [ "$i" -eq 1 ] || sleep "$wait_s"
+        rout="$(approve_runs_read "$sha" "$head_repo")" || continue
+        held="$(sed -n 's/^held=//p' <<<"$rout")"
+        unconfirmed=""
+        for id in "${ids[@]}"; do
+            ! grep -qx "$id" <<<"$held" || unconfirmed="${unconfirmed:+$unconfirmed, }$id"
+        done
+        [ -z "$unconfirmed" ] || continue
+        confirmed=1
+        break
+    done
+    if [ "$confirmed" != 1 ]; then
+        die "GitHub accepted the approval of #$pr, but $reads reads did not show runs past action_required ($unconfirmed): not confirmed.
+  Do not assume CI started. Read the runs again before acting on it."
+    fi
+    say "#$pr: runs approved: ${#ids[@]}; read back, none of them is at action_required"
+    [ "$nleft" -eq 0 ] || approve_left3 "$pr" "$sha" "$left_text"
+}
+
 _executed || return 0
 case "${1:-}" in
     receipt) shift; cmd_receipt "$@" ;;
@@ -2358,6 +2737,7 @@ case "${1:-}" in
     verify-part) shift; VERIFY_PART=1 cmd_verify "$@" ;;
     merge)   shift; cmd_merge "$@" ;;
     update)  shift; cmd_update "$@" ;;
+    approve-runs) shift; cmd_approve_runs "$@" ;;
     show)    shift; cmd_show "$@" ;;
-    *) printf 'usage: maintainer-merge {verify <pr> <sha> <test-filter> <sed-mutation> [suite]|verify-deps <pr> <sha>|verify-part <pr> <sha> <test-filter> <sed-mutation> <suite>|receipt <pr> <sha> <proof>|merge <pr>|update <pr>|show [pr]}\n' >&2; exit 64 ;;
+    *) printf 'usage: maintainer-merge {verify <pr> <sha> <test-filter> <sed-mutation> [suite]|verify-deps <pr> <sha>|verify-part <pr> <sha> <test-filter> <sed-mutation> <suite>|receipt <pr> <sha> <proof>|merge <pr>|update <pr>|approve-runs <pr> <sha>|show [pr]}\n' >&2; exit 64 ;;
 esac

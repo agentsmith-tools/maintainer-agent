@@ -107,6 +107,40 @@ state is neither `BEHIND` nor `UNKNOWN`. The update starts the required checks
 again; `merge` refuses until they pass. A fork whose author has not allowed
 maintainer edits exits 3, and the author presses the button.
 
+## Before the checks run: approving a fork's workflow runs
+
+GitHub holds the workflow runs of a first-time contributor's fork pull request at
+`action_required` until a maintainer approves them. A run executes the workflow code
+of the head it belongs to, so an approval is the moment a stranger's code runs with
+the repository's CI. `maintainer-merge approve-runs <pr> <sha>` is the one path an
+unattended run has to it. The deny wall refuses the raw call
+(`gh api ... actions/runs/<id>/approve`, in every flag order), and the verb makes it
+from inside the script, after these checks:
+
+- `<sha>` is 40 lower-case hex digits and is the head GitHub reports. The head is read
+  before and after the changed files, so a push that lands in between refuses.
+- The pull request is open and comes from a fork.
+- Every changed file is read (the count equals `changed_files`, no path repeats), and
+  neither `filename` nor `previous_filename` is in a `.github` directory (at the root
+  or below another directory) or matches a glob of `APPROVE_RUNS_DENY_GLOBS`. Paths are compared in lower case in their raw and their
+  normalised form. A rename away from a refused path counts as touching it.
+- The held runs of that head are read whole: the number read equals `total_count`.
+  Only a run of that head, of event `pull_request`, from the pull request's own head
+  repository is approved. The others are listed and left to the maintainer.
+- The profile sets `APPROVE_RUNS=1`.
+
+After the POSTs the verb reads the runs again and says the runs were approved only
+when none of them is still at `action_required`. A refusal because of a path or the
+profile exits 3 and the maintainer decides. A fact the verb could not read, a head that
+moved or a count that does not add up exits 1 and approves nothing.
+
+The verb reads paths, not contents. A pull request that changes only sources, tests or
+docs still has its own code run by CI once approved, and the verb does not judge that
+code. What limits it is the workflow token: the profile enables the verb only where
+no workflow uses `pull_request_target` or `workflow_run`, each declares its
+permissions, and the default token is read-only (the sysknife `profile.env` records
+what was read and when).
+
 ## The merge window
 
 One merge to the base branch makes every other approved pull request `BEHIND`. An

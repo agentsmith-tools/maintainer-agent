@@ -58,7 +58,10 @@ it with a reproduction before merging them. **[core]** the evidence rule.
 **9. A first-time contributor whose CI has not been approved.**
 Review by reading the diff and say plainly that you did not execute it. Never
 approve a queued workflow run for a pull request touching `.github/workflows/**`.
-**[core]**, **[code]** `maintainer screen`.
+Where the profile allows it (sysknife), the agent releases the runs with
+`maintainer-merge approve-runs <pr> <sha>`, which refuses such a diff with exit 3;
+elsewhere, or on that refusal, the report lists the runs for a human to approve.
+**[core]**, **[code]** `maintainer screen`, `maintainer-merge approve-runs`.
 
 **10. A pull request that is correct and unwanted.**
 Say so in the first line, thank them concretely for the part that was work, and

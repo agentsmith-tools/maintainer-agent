@@ -214,6 +214,7 @@ mx_parts=(
     09-audit-trail-tree-under-test.sh
     10-tunables-docs-stalled.sh
     11-leases-deps-characterization.sh
+    12-approve-runs.sh
 )
 # Every file whose text the suite reads about itself: this driver and each part.
 suite_files=("$suite_root/tests/run-tests.sh")

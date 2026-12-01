@@ -1184,6 +1184,25 @@ pub(crate) mod tests {
         let literals = crate::anchor::bash_whole_literals(&source, "die \"");
         assert!(literals.len() > 100, "found {} die literals", literals.len());
         let texts = all_texts();
+        // `approve-runs` (maintainer-agent#316) exists in the bash gate only. These are its
+        // dies; the port gets typed twins for them and these entries go with it.
+        let bash_only_approve_runs = [
+            "the head sha must be 40 lower-case hex digits",
+            "APPROVE_RUNS_DENY_GLOBS names no path",
+            "so I will not approve its runs",
+            "It moved after you read it, or you read another pull request",
+            "so there is no run of it to approve",
+            "so this verb has no run of it to approve",
+            "(changed_files is 0)",
+            "so the pages overlapped and a file may be missing",
+            "it lists at most 3000",
+            "so I cannot say what it touches. Nothing was approved.",
+            "after its files, so I cannot say it did not move",
+            "moved while its files were being read",
+            "so I cannot say which wait for approval",
+            "so it was not approved:",
+            "reads did not show runs past action_required",
+        ];
         let exempt = [
             "an unattended run may not assert a receipt",
             "could not record the receipt",
@@ -1195,6 +1214,7 @@ pub(crate) mod tests {
         for literal in &literals {
             if literal.replace('\0', "").trim().len() < 8
                 || exempt.iter().any(|e| literal.contains(e))
+                || bash_only_approve_runs.iter().any(|e| literal.contains(e))
             {
                 continue;
             }

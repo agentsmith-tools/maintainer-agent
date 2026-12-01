@@ -73,6 +73,7 @@ POSTING = (
     "gh issue transfer", "gh label", "gh api --method POST", "gh api -X POST",
     "gh api --method PATCH", "gh api -X PATCH",
     "maintainer-merge merge", "maintainer-merge verify", "maintainer-merge update",
+    "maintainer-merge approve-runs",
 )
 
 

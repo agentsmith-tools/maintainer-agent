@@ -137,6 +137,18 @@ the review is re-posted by a reader of the diff, only when `git diff` from the
 verified head shows no production or workflow change. The checks re-run, and
 `merge` still refuses until they are green.
 
+A first-time contributor's fork holds its workflow runs at `action_required`, and the
+agent may release them through one verb: `maintainer-merge approve-runs <pr> <sha>`
+(issue 316, 2026-11-30). A run executes the workflow code of the head it belongs to,
+so the approval is a decision about what a stranger's change can run. The verb makes
+it only where the profile turns it on (`APPROVE_RUNS=1`, sysknife), only for the head
+the agent read, and only when no changed file or renamed-from path is under `.github/`
+or on the profile's list of paths that decide what a build executes. A fact it cannot
+read refuses, the run list has to add up to `total_count`, and a POST is not reported
+until the runs are read back past `action_required`. The raw endpoint stays in every
+deny wall, so the verb is the agent's only path to an approval and the maintainer's
+click is unchanged.
+
 An empty check list is treated as a failure, not as green. That distinction has
 a repository behind it: this project's recurring defect is a test that passes
 with the fix reverted, which no board can see.

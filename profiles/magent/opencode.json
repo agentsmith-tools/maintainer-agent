@@ -47,6 +47,7 @@
       "maintainer-merge verify*": "allow",
       "maintainer-merge merge*": "allow",
       "maintainer-merge update*": "allow",
+      "maintainer-merge approve-runs*": "allow",
       "maintainer-merge show*": "allow",
       "ls*": "allow",
       "cat*": "allow",

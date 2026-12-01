@@ -30,7 +30,7 @@ Counts of cases are not typed here. The suite prints its own total, and the figu
 
 ### `tests/run-tests.sh`
 
-A driver, `tests/run-tests.sh`, and eleven part files in `tests/suites/` (`01-run-identity-gate.sh` to `11-leases-deps-characterization.sh`). The driver holds the preamble: strict mode, the tree under test, the helpers, the counters and the stubs. It then sources each part, in a fixed order, in its own shell, so every part sees the helpers, the counters and the variables that the parts before it left. The parts are organised in sections that each open with `echo "== what this section proves =="`. The split exists for the linter: one `shellcheck` over the former single file peaked at 9.2 GB, and the largest file now lints in 0.5 GB. A run prints one line per case, then a summary:
+A driver, `tests/run-tests.sh`, and twelve part files in `tests/suites/` (`01-run-identity-gate.sh` to `12-approve-runs.sh`). The driver holds the preamble: strict mode, the tree under test, the helpers, the counters and the stubs. It then sources each part, in a fixed order, in its own shell, so every part sees the helpers, the counters and the variables that the parts before it left. The parts are organised in sections that each open with `echo "== what this section proves =="`. The split exists for the linter: one `shellcheck` over the former single file peaked at 9.2 GB, and the largest file now lints in 0.5 GB. A run prints one line per case, then a summary:
 
 ```
   PASS  unknown profile is rejected

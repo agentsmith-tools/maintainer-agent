@@ -226,6 +226,69 @@ mx_update_gh() {
 esac"
 }
 
+# The helpers of the `approve-runs` scenarios. A scenario sets what GitHub answers, then calls
+# mx_approve_gh, which writes the answers and stubs gh as testuser. The answers are what GitHub prints with
+# no --jq, reduced to the fields the verb reads.
+MX_A_HEAD="a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+# mx_a_pull HEAD STATE CHANGED_FILES HEAD_REPO BASE_REPO: the pull request, as `gh api repos/o/r/pulls/5` prints it.
+mx_a_pull() {
+    printf '{"number":5,"state":"%s","changed_files":%s,"head":{"sha":"%s","repo":{"full_name":"%s"}},"base":{"repo":{"full_name":"%s"}}}' "$2" "$3" "$1" "$4" "$5"
+}
+# mx_a_files PATH...: the changed files; NEW<OLD names a rename of OLD to NEW. Built by python, so a scenario may spell a path any way it likes.
+mx_a_files() {
+    python3 -I -c '
+import json, sys
+out = []
+for a in sys.argv[1:]:
+    if "<" in a:
+        new, old = a.split("<", 1)
+        out.append({"filename": new, "status": "renamed", "previous_filename": old})
+    else:
+        out.append({"filename": a, "status": "modified"})
+print(json.dumps(out))' "$@"
+}
+# mx_a_run ID HEAD EVENT HEAD_REPO: one run held for approval.
+mx_a_run() {
+    printf '{"id":%s,"head_sha":"%s","event":"%s","status":"completed","conclusion":"action_required","head_repository":{"full_name":"%s"}}' "$1" "$2" "$3" "$4"
+}
+# mx_a_page TOTAL RUN...: one page of the run list.
+mx_a_page() { local t="$1" r; shift; r="$(IFS=,; printf '%s' "$*")"; printf '{"total_count":%s,"workflow_runs":[%s]}' "$t" "$r"; }
+# mx_approve_defaults: a fork pull request at MX_A_HEAD with two harmless files and one held run, and the
+# profile switch on. A scenario overrides MX_A_PULL, MX_A_FILES, MX_A_RUNS (the first read of the run list),
+# MX_A_RUNS_AFTER (every read after it) or MX_A_POST_RC before it calls mx_approve_gh.
+mx_approve_defaults() {
+    MX_A_PULL="$(mx_a_pull "$MX_A_HEAD" open 2 contrib/r o/r)"
+    MX_A_FILES="$(mx_a_files crates/x/src/lib.rs docs/a.md)"
+    MX_A_RUNS="$(mx_a_page 1 "$(mx_a_run 101 "$MX_A_HEAD" pull_request contrib/r)")"
+    MX_A_RUNS_AFTER="$(mx_a_page 0)"
+    MX_A_POST_RC=0
+    mx_env MAINTAINER_APPROVE_RUNS 1
+    mx_env MAINTAINER_UPDATE_READBACK_WAIT 0
+    mx_env MAINTAINER_UPDATE_READBACK_READS 2
+}
+mx_approve_gh() {
+    mkdir -p "$MX_WORK/gh-answers"
+    printf '%s\n' "$MX_A_PULL" > "$MX_WORK/gh-answers/pull.json"
+    printf '%s\n' "$MX_A_FILES" > "$MX_WORK/gh-answers/files.json"
+    printf '%s\n' "$MX_A_RUNS" > "$MX_WORK/gh-answers/runs.json"
+    printf '%s\n' "$MX_A_RUNS_AFTER" > "$MX_WORK/gh-answers/runs.after.json"
+    mx_stub gh <<STUB
+a="$MX_WORK/gh-answers"
+case "\$*" in
+  *'auth switch'*) exit 0 ;;
+  *'api user'*) echo testuser ;;
+  *'-X POST'*'/approve')
+      if [ "$MX_A_POST_RC" = 0 ]; then echo '{}'; else echo 'gh: Must have admin rights to Repository. (HTTP 403)'; exit $MX_A_POST_RC; fi ;;
+  *'actions/runs?'*)
+      n=\$(( \$(cat "\$a/n" 2>/dev/null || echo 0) + 1 )); echo \$n > "\$a/n"
+      f="\$a/runs.json"; [ \$n -gt 1 ] && f="\$a/runs.after.json"
+      cat "\$f" ;;
+  *'/files?'*) cat "\$a/files.json" ;;
+  *'api repos/o/r/pulls/'*) cat "\$a/pull.json" ;;
+esac
+STUB
+}
+
 # mx_merge_gh HEAD: a gh stub that answers every question `maintainer-merge merge` asks so that the
 # merge goes ahead: testuser, the head HEAD, CLEAN, APPROVED, no closing issue, one passing check.
 mx_merge_gh() {
