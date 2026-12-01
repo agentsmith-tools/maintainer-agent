@@ -24,8 +24,12 @@ middle digit.
   environment (`required tool is missing`). No suite claims `pyproject.toml`, `uv.lock`, `mojo-dllm.lock` or the
   GPU code, so those pull requests get no receipt. `maintainer screen` now names `pyproject.toml`, and any
   `*.lock` without a rule of its own (`uv.lock`, `mojo-dllm.lock`, `poetry.lock`), as build-time code; it used
-  to refuse them as files it could not classify, with no reason. `maintainer-doctor` prints the build command
-  for each missing image and names any tool an image lacks.
+  to refuse them as files it could not classify, with no reason. `docs` lints with `main`'s `.markdownlint.json`,
+  baked into its image and passed with `--config`. Before markdownlint starts, it refuses a tree that carries
+  any other markdownlint configuration, because markdownlint-cli2 loads those from the tree and imports the
+  `.cjs` and `.mjs` forms and any module a form names. The screen names the ten markdownlint-cli2
+  configuration files as build-time code; it used to call the JSON and YAML forms inert. `maintainer-doctor`
+  prints the build command for each missing image and names any tool an image lacks.
 
 - **`approve-runs` in the Rust gate.** ([#316](https://github.com/agentsmith-tools/maintainer-agent/issues/316))
   `rust/crates/mx-gate` now has `approve-runs <pr> <sha>` with the same checks in the same order, exit codes

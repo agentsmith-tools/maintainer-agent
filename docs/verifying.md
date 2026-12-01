@@ -89,7 +89,13 @@ recipe beside it; `maintainer-doctor` prints the build when an image is missing.
 - `python` runs `pytest` on its filter: `tests/python`, a file under it, or
   `file::test`. Any other filter runs nothing and exits 64.
 - `docs` runs markdownlint over CI's globs at CI's version, then
-  `scripts/bench_table.py --check`. It ignores the filter.
+  `scripts/bench_table.py --check`. It ignores the filter. markdownlint gets
+  `main`'s `.markdownlint.json` through `--config`, from the image, with no
+  rule or plugin module. markdownlint-cli2 still loads any configuration it
+  finds in the tree, and imports the `.cjs` and `.mjs` forms, so the run
+  refuses a tree carrying a markdownlint configuration other than the root
+  `.markdownlint.json` and names the file. A root copy that differs from the
+  image's is refused as the environment, like a lock.
 - `mojo` takes one `tests/test_<name>.mojo`. The unmutated run is CI's mojo job
   on the CPU: the format check, the `-Werror` build and every CPU test with its
   pins. The mutated run builds and runs the named test alone, so a mutation that

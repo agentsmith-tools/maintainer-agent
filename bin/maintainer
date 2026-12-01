@@ -506,6 +506,15 @@ EXECUTES_ON_BUILD = (
     # that moves either would be proved against code it does not ship (issue #332). Both
     # used to be refused only as files the screen could not classify, which named no reason.
     ("pyproject.toml", "declares the build backend and the dependencies an install fetches and runs"),
+    # The names markdownlint-cli2 looks for in every directory it lints, from its own
+    # table (0.23.2). It imports the .cjs and .mjs forms, and any customRules,
+    # markdownItPlugins or outputFormatters module the others name, so a docs gate that
+    # lints the tree runs them. The .json, .jsonc, .yaml and .yml forms used to pass as
+    # inert text, and the .cjs form as a file the screen could not classify.
+    *((name, "markdownlint-cli2 loads it from the tree it lints, and imports a module it names")
+      for name in (".markdownlint-cli2.jsonc", ".markdownlint-cli2.yaml", ".markdownlint-cli2.cjs",
+                   ".markdownlint-cli2.mjs", ".markdownlint.jsonc", ".markdownlint.json",
+                   ".markdownlint.yaml", ".markdownlint.yml", ".markdownlint.cjs", ".markdownlint.mjs")),
 )
 # Every other lock file: uv.lock, poetry.lock, yarn.lock, and the <script>.lock that
 # `uv lock --script` writes beside a script (mojo-dllm.lock). A suffix, because bin/ may

@@ -63,9 +63,15 @@ for md_s in python mojo; do
 done
 md_c1="$(sed -n 's/^ARG MOJO_DLLM_COMMIT=//p' "$md_vd/python.Containerfile" 2>/dev/null)"
 md_c2="$(sed -n 's/^ARG MOJO_DLLM_COMMIT=//p' "$md_vd/mojo.Containerfile" 2>/dev/null)"
-[ -n "$md_c1" ] && [ "$md_c1" = "$md_c2" ] \
-    && ok "the python and mojo images come from the same main commit" \
-    || bad "the python and mojo recipes pin different commits ('$md_c1', '$md_c2')"
+md_c3="$(sed -n 's/^ARG MOJO_DLLM_COMMIT=//p' "$md_vd/docs.Containerfile" 2>/dev/null)"
+[ -n "$md_c1" ] && [ "$md_c1" = "$md_c2" ] && [ "$md_c1" = "$md_c3" ] \
+    && ok "the python, mojo and docs images come from the same main commit" \
+    || bad "the recipes pin different commits ('$md_c1', '$md_c2', '$md_c3')"
+# The docs image lints with main's markdownlint rules, fetched by commit and checksum like the locks.
+grep -qE '^ADD --checksum=sha256:[0-9a-f]{64} https://raw\.githubusercontent\.com/dllm-labs/mojo-dllm/\$\{MOJO_DLLM_COMMIT\}/\.markdownlint\.json ' \
+        "$md_vd/docs.Containerfile" 2>/dev/null \
+    && ok "the docs recipe fetches main's .markdownlint.json by commit and checks its sha256" \
+    || bad "the docs recipe does not pin main's .markdownlint.json"
 
 # A pull request that changes a lock must get no receipt from these suites, because the image ran main's
 # lock and not the pull request's. PROD_GLOBS lists pyproject.toml and uv.lock, so a suite that does not
@@ -119,11 +125,14 @@ md_disclaim python src/main.mojo tests/test_cli.mojo README.md docs/cli.md tests
     bench/results/6000d-q6-standalone/run-shared-host.py
 # markdownlint over CI's globs, and bench_table.py --check over the evidence it renders.
 md_claim docs README.md CHANGELOG.md docs/cli.md docs/a/b.md assets/x.md .github/SECURITY.md \
-    .markdownlint.json bench/results/2026-10-03-cpu-llada.json bench/parity/2026-10-03-dream.json \
-    bench/quality/x.json bench/eval/a-vs-b.json scripts/bench_table.py bench/parity_schema.py
+    bench/results/2026-10-03-cpu-llada.json bench/parity/2026-10-03-dream.json \
+    bench/quality/2026-10-03-x.json bench/eval/2026-10-29-a-vs-b.json scripts/bench_table.py bench/parity_schema.py
 md_disclaim docs bench/MOE.md bench/checks/x/README.md assets/a/b.md .github/ISSUE_TEMPLATE/bug.md \
     bench/eval/gsm8k-200.jsonl bench/eval/runs/x.json bench/results/old/x.json tests/fixtures/x.md \
-    launcher/cli.py src/main.mojo
+    launcher/cli.py src/main.mojo bench/results/latest.json
+# The suite lints with main's markdownlint configuration and refuses a tree that carries any other, so a
+# change to one gets no receipt: markdownlint-cli2 loads these from the tree, and some forms are code.
+md_disclaim docs .markdownlint.json .markdownlint-cli2.cjs .markdownlint-cli2.jsonc docs/.markdownlint.yaml
 # The format check, the -Werror build and scripts/run-tests.sh over tests/test_*.mojo, on the CPU.
 md_claim mojo src/main.mojo src/cli/args.mojo src/mojo_dllm/diffusion/sampler.mojo \
     src/mojo_dllm/formats/gguf.mojo src/mojo_dllm/kernels/qgemm.mojo tests/test_entropy_bound.mojo \
@@ -158,8 +167,20 @@ md_reach() {  # $1 = suite, $2... = claimed paths
 md_reach python launcher/cli.py mojo-dllm bench/parity.py scripts/gen_fixtures.py scripts/check_format.sh \
     tests/python/test_cli.py
 md_reach docs README.md docs/cli.md bench/results/2026-10-03-cpu-llada.json scripts/bench_table.py \
-    .markdownlint.json
+    bench/eval/2026-10-29-a-vs-b.json
 md_reach mojo src/main.mojo src/mojo_dllm/diffusion/sampler.mojo tests/test_entropy_bound.mojo
+# The docs run refuses a tree whose .markdownlint.json is not main's. A mutate glob that reached it would
+# turn that refusal into a mutated run that fails, which the gate reads as the guard biting.
+md_dglobs="$( . "$md_vd/docs.sh" >/dev/null 2>&1; suite_mutate_glob )"
+md_dhit=""; md_lintcfg=.markdownlint.json
+while IFS= read -r md_g; do
+    [ -n "$md_g" ] || continue
+    # shellcheck disable=SC2254  # a mutate glob is a glob
+    case "$md_lintcfg" in $md_g) md_dhit="$md_dhit $md_g" ;; esac
+done <<<"$md_dglobs"
+[ -n "$md_dglobs" ] && [ -z "$md_dhit" ] \
+    && ok "no docs mutate glob reaches .markdownlint.json" \
+    || bad "the docs mutate glob reaches .markdownlint.json:${md_dhit:- (no globs)}"
 
 echo "== each mojo-dllm image is checked for the tools its suite runs =="
 md_needs() {  # $1 = suite, $2... = tools its suite_needs must name
@@ -173,7 +194,7 @@ md_needs() {  # $1 = suite, $2... = tools its suite_needs must name
 # kill and time are dash builtins, so `command -v kill` answers yes in an image without procps. The tests
 # call /usr/bin/time and look up kill with shutil.which, so the paths are what the probe has to find.
 md_needs python bash python3 pytest git uv g++ /usr/bin/kill /usr/bin/time
-md_needs docs bash node markdownlint-cli2 python3 grep
+md_needs docs bash node markdownlint-cli2 python3 grep sed find sha256sum
 md_needs mojo bash git mojo uv cc
 
 echo "== each mojo-dllm suite counts what ran, and a log with nothing in it counts 0 =="
@@ -259,11 +280,19 @@ md_pyrun
     || bad "python: a .python-version the image does not run was not refused (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
 
 # The docs image carries the markdownlint-cli2 CI installs, and runs it over CI's globs.
-md_dx="$md_scratch/dx"; mkdir -p "$md_dx/.github/workflows" "$md_dx/scripts"
-printf '#!/bin/sh\necho "MARKDOWNLINT RAN $*"; echo "Linting: 2 files"\n' > "$md_bin/markdownlint-cli2"
+md_dx="$md_scratch/dx"; mkdir -p "$md_dx/.github/workflows" "$md_dx/scripts" "$md_dx/docs"
+# The stub stands in for what the real markdownlint-cli2 does with a tree's configuration: it loads every
+# .markdownlint-cli2.cjs and .markdownlint.cjs it finds and node runs them. Measured with the real image: a
+# .cjs at the root and one in docs/ each ran, with --config given or not.
+cat > "$md_bin/markdownlint-cli2" <<'SH'
+#!/bin/sh
+for f in $(find . -name '.markdownlint-cli2.cjs' -o -name '.markdownlint.cjs'); do sh "$f"; done
+echo "MARKDOWNLINT RAN $*"; echo "Linting: 2 files"
+SH
 chmod +x "$md_bin/markdownlint-cli2"
 printf 'print("BENCH TABLE RAN")\n' > "$md_dx/scripts/bench_table.py"
 printf '0.23.2\n' > "$md_home/markdownlint-cli2"
+printf '{ "default": true }\n' > "$md_home/markdownlint.json"; cp "$md_home/markdownlint.json" "$md_dx/.markdownlint.json"
 md_ci_ok='        run: npm install --global markdownlint-cli2@0.23.2
         run: markdownlint-cli2 "*.md" "docs/**/*.md" "assets/*.md" ".github/*.md" "#node_modules"'
 md_docrun() {
@@ -275,6 +304,51 @@ md_docrun
 [ "$md_rc" = 0 ] && grep -q 'MARKDOWNLINT RAN' <<<"$md_out" && grep -q 'BENCH TABLE RAN' <<<"$md_out" \
     && ok "docs: a tree whose CI installs this image's markdownlint runs both checks" \
     || bad "docs: a matching tree did not run (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+grep -qF -- "MARKDOWNLINT RAN --config $md_home/.markdownlint-cli2.jsonc " <<<"$md_out" \
+    && ok "docs: markdownlint runs with the configuration baked into the image" \
+    || bad "docs: markdownlint ran without the image's configuration: $(grep 'MARKDOWNLINT RAN' <<<"$md_out")"
+# A configuration file in the tree is code the linter may run, so the suite refuses before it calls the
+# linter and names the file. The marker shows whether the stub, standing in for node, ever ran it.
+md_marker="$md_scratch/markdownlint-config-ran"
+for md_c in .markdownlint-cli2.cjs docs/.markdownlint.cjs docs/.markdownlint-cli2.yaml docs/.markdownlint.json; do
+    rm -f "$md_marker"
+    printf 'touch %s\n' "$md_marker" > "$md_dx/$md_c"
+    md_docrun
+    [ "$md_rc" != 0 ] && [ ! -e "$md_marker" ] && ! grep -q 'MARKDOWNLINT RAN' <<<"$md_out" \
+        && grep -qF "$md_c" <<<"$md_out" \
+        && ok "docs: a tree carrying $md_c is refused before markdownlint loads it" \
+        || bad "docs: a tree carrying $md_c was linted (rc=$md_rc, marker $([ -e "$md_marker" ] && echo written || echo absent)): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+    rm -f "$md_dx/$md_c"
+done
+# The root .markdownlint.json is the one file CI's own run reads; the suite lints with main's copy, so a
+# tree whose copy differs, or has none, is refused.
+printf '{ "default": true, "MD018": false }\n' > "$md_dx/.markdownlint.json"
+md_docrun
+[ "$md_rc" != 0 ] && ! grep -q 'MARKDOWNLINT RAN' <<<"$md_out" && grep -qF '.markdownlint.json' <<<"$md_out" \
+    && ok "docs: a tree whose .markdownlint.json differs from main's is refused" \
+    || bad "docs: a tree with other lint rules was linted (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+rm -f "$md_dx/.markdownlint.json"
+md_docrun
+[ "$md_rc" != 0 ] && ! grep -q 'MARKDOWNLINT RAN' <<<"$md_out" && grep -qF '.markdownlint.json' <<<"$md_out" \
+    && ok "docs: a tree with no .markdownlint.json is refused" \
+    || bad "docs: a tree without main's lint rules was linted (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+# An image built before the recipe pinned main's rules holds no copy to compare with. The tree lacks one too
+# here, so two empty answers must not read as a match.
+mv "$md_home/markdownlint.json" "$md_scratch/markdownlint.json.away"
+md_docrun
+[ "$md_rc" != 0 ] && ! grep -q 'MARKDOWNLINT RAN' <<<"$md_out" && grep -qF 'is not in this image' <<<"$md_out" \
+    && ok "docs: an image without main's .markdownlint.json is refused as the environment" \
+    || bad "docs: an image without main's lint rules linted (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+mv "$md_scratch/markdownlint.json.away" "$md_home/markdownlint.json"
+cp "$md_home/markdownlint.json" "$md_dx/.markdownlint.json"
+# A find that cannot read the tree has not looked, and an empty answer from it is not a clean tree.
+md_badfind="$md_scratch/badfind"; mkdir -p "$md_badfind"
+printf '#!/bin/sh\necho "find: ./docs: Permission denied" >&2\nexit 1\n' > "$md_badfind/find"
+chmod +x "$md_badfind/find"
+md_out="$(cd "$md_dx" && PATH="$md_badfind:$md_bin:$PATH" MOJO_VERIFY_HOME="$md_home" sh -c "$(md_cmd docs x)" 2>&1)"; md_rc=$?
+[ "$md_rc" != 0 ] && ! grep -q 'MARKDOWNLINT RAN' <<<"$md_out" && grep -qF 'could not list the tree' <<<"$md_out" \
+    && ok "docs: a find that fails refuses the run instead of reading as no configuration" \
+    || bad "docs: a failed find let markdownlint run (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
 printf '%s\n' "${md_ci_ok//0.23.2/0.24.0}" > "$md_dx/.github/workflows/ci.yml"
 md_docrun
 [ "$md_rc" != 0 ] && ! grep -q 'MARKDOWNLINT RAN' <<<"$md_out" && grep -q 'required tool is missing' <<<"$md_out" \
@@ -421,6 +495,15 @@ for md_p in pyproject.toml uv.lock mojo-dllm.lock tools/x/poetry.lock; do
     screen_stub "[{\"path\":\"$md_p\"},{\"path\":\"README.md\"}]" 2 ''
     md_out="$(screen_run)"
     grep -q 'VERDICT: DO NOT EXECUTE' <<<"$md_out" && grep -qE -- "- $md_p: build-time: " <<<"$md_out" \
+        && ok "the screen refuses a change to $md_p by name" \
+        || bad "the screen does not name $md_p: $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+done
+# markdownlint-cli2 loads its configuration from the tree, and the .cjs and .mjs forms, and any customRules
+# module a form names, are code it runs. The screen used to call the .json and .yaml forms inert.
+for md_p in .markdownlint.json .markdownlint-cli2.jsonc .markdownlint-cli2.cjs docs/.markdownlint.yaml .markdownlint.mjs; do
+    screen_stub "[{\"path\":\"$md_p\"},{\"path\":\"README.md\"}]" 2 ''
+    md_out="$(screen_run)"
+    grep -q 'VERDICT: DO NOT EXECUTE' <<<"$md_out" && grep -qF -- "- $md_p: build-time: " <<<"$md_out" \
         && ok "the screen refuses a change to $md_p by name" \
         || bad "the screen does not name $md_p: $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
 done

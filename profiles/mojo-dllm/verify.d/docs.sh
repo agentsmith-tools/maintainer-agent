@@ -23,13 +23,17 @@ suite_covers() {  # $1 = a path from the pull request
             esac
             case "$rest" in */*) return 1 ;; esac
             return 0 ;;
-        # markdownlint reads its rules from here.
-        .markdownlint.json) return 0 ;;
+        # .markdownlint.json is not claimed: the run lints with main's copy and
+        # refuses a tree whose copy differs, so a change to it cannot be proved.
+        #
         # bench_table.py --check renders these into the tables of the README and
         # of the benchmarks and correctness pages, and compares. Its globs are
         # not recursive, and bench/eval holds the run files too, which it never
-        # opens.
-        bench/results/*.json|bench/parity/*.json|bench/quality/*.json|bench/eval/*-vs-*.json)
+        # opens. Every evidence file on main starts with its date, and the claim
+        # and the mutate glob both ask for a leading digit, so a mutation aimed
+        # at *.json never reaches .markdownlint.json and trips that refusal,
+        # which would read as the guard biting.
+        bench/results/[0-9]*.json|bench/parity/[0-9]*.json|bench/quality/[0-9]*.json|bench/eval/[0-9]*-vs-*.json)
             rest="${1#bench/*/}"
             case "$rest" in */*) return 1 ;; esac
             return 0 ;;
@@ -44,10 +48,11 @@ suite_covers() {  # $1 = a path from the pull request
 # this file; maintainer-doctor prints the build when the image is missing.
 suite_image() { printf 'localhost/mojo-verify-docs:1'; }
 
-# grep reads CI's pin out of the tree before anything runs.
-suite_needs() { printf 'bash node markdownlint-cli2 python3 grep'; }
+# grep reads CI's pin out of the tree before anything runs; find and sha256sum
+# look for markdownlint configuration in it.
+suite_needs() { printf 'bash node markdownlint-cli2 python3 grep sed find sha256sum'; }
 
-suite_mutate_glob() { printf '%s\n' '*.md' '*.json' '*.py'; }
+suite_mutate_glob() { printf '%s\n' '*.md' '[0-9]*.json' '*.py'; }
 
 # Same posture as the other suites: not uid 0. Under rootless podman uid 0 is
 # the host user already, and --userns=keep-id keeps the extracted tree readable.
@@ -66,6 +71,20 @@ suite_podman_args() {  # $1 = the container runtime
 # CI would otherwise judge the prose by rules CI no longer applies. The refusal
 # says `required tool is missing`, a shape maintainer-merge reads as its own
 # environment, so the contributor is not reported as failing a test.
+#
+# markdownlint-cli2 reads a configuration file from every directory it lints.
+# It imports the .cjs and .mjs forms, and any customRules, markdownItPlugins or
+# outputFormatters module a form names, so a configuration in the tree is code
+# the contributor wrote. --config hands it main's rules, baked into the image
+# from a pinned commit, but it still reads the tree's files beside that:
+# measured with this image, a .markdownlint-cli2.cjs at the root and one in
+# docs/ each ran under --config, and a root .markdownlint.json still turned a
+# rule off. So the run refuses, before markdownlint starts, a tree holding any
+# file named like a markdownlint configuration other than the root
+# .markdownlint.json, and refuses that one unless it is main's copy byte for
+# byte. The first refusal names the file and is the tree's fault; the second
+# means the image fell behind main's rules, and says so in the environment's
+# shape.
 suite_command() {
     cat <<'SH'
 set -u
@@ -82,7 +101,25 @@ if ! grep -qF "run: $globs" "$ci"; then
     echo "docs suite: required tool is missing: $ci no longer runs $globs, so this suite would lint other files than CI does. Change profiles/mojo-dllm/verify.d/docs.sh to match."
     exit 1
 fi
-markdownlint-cli2 "*.md" "docs/**/*.md" "assets/*.md" ".github/*.md" "#node_modules" || exit 1
+if ! found="$(find . -name '*.markdownlint*' ! -path ./.markdownlint.json -print)"; then
+    echo "docs suite: could not list the tree to look for markdownlint configuration, so it will not run markdownlint on it."
+    exit 1
+fi
+if [ -n "$found" ]; then
+    echo "docs suite: refused: the tree carries markdownlint configuration that main does not:"
+    printf '%s\n' "$found" | sed 's|^\./|  |'
+    echo "markdownlint-cli2 would load it beside the rules in this image, and a .cjs or .mjs configuration, or a module one names, is code. This suite lints with main's configuration only."
+    exit 1
+fi
+if ! want="$(sha256sum < "$v/markdownlint.json")"; then
+    echo "docs suite: required tool is missing: $v/markdownlint.json, main's markdownlint rules, is not in this image. Rebuild it from profiles/mojo-dllm/verify.d/docs.Containerfile."
+    exit 1
+fi
+if [ "$(sha256sum < .markdownlint.json)" != "$want" ]; then
+    echo "docs suite: required tool is missing: this image lints with main's .markdownlint.json from the commit in profiles/mojo-dllm/verify.d/docs.Containerfile, and the tree's .markdownlint.json is not that file. Move MOJO_DLLM_COMMIT and the checksum to main's newer copy and rebuild."
+    exit 1
+fi
+markdownlint-cli2 --config "$v/.markdownlint-cli2.jsonc" "*.md" "docs/**/*.md" "assets/*.md" ".github/*.md" "#node_modules" || exit 1
 exec python3 scripts/bench_table.py --check
 SH
 }
