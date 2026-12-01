@@ -11,6 +11,13 @@
 //! starts `## [Unreleased]` to the next line that starts `## [` and a digit,
 //! every `## [` line is dropped, and counts are of lines.
 //!
+//! `changelog.d/` is read from the same working tree ([`read_fragments`]). A fragment is a release
+//! note a pull request carries in its own file (lacs-project/sysknife#878): its first line names
+//! the section and the rest is the entry. Until a release folds them into `CHANGELOG.md` the
+//! Unreleased section is empty, and the three counts would read nothing for a release that holds
+//! a security fix. The bash appends each fragment that counts to the Unreleased text as an
+//! `### <section>` heading and its body; this does the same per line, without holding the text.
+//!
 //! Kept as the bash has it, each pinned by a test:
 //!
 //! - A `Security` entry with no production file says a release is optional and
@@ -36,6 +43,204 @@ use std::io::BufRead;
 /// patterns the scan looks for sit at the start of a line or are short phrases
 /// (decision P1H-15), and a CHANGELOG is read with a buffer of this size, not whole.
 pub const MAX_LINE: usize = 1 << 20;
+
+/// The directory a pull request leaves its release note in, relative to the repository.
+pub const FRAGMENT_DIR: &str = "changelog.d";
+
+/// The most bytes of a first line, or of a name, that the report shows.
+pub const MAX_NAME_SHOWN: usize = 40;
+
+/// What a fragment adds to the three counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FragmentCounts {
+    /// Lines that start `### Security`: the heading the first line becomes, and any in the body.
+    pub security: usize,
+    /// Lines that start `### Added`.
+    pub added: usize,
+    /// Lines that hold removed-capability wording.
+    pub breaking: usize,
+}
+
+/// How one fragment reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FragmentRead {
+    /// The first line is one of the four sections and the body is an entry.
+    Counted(FragmentCounts),
+    /// The body is `none:` and a reason, which writes nothing.
+    NoEntry,
+    /// The first line is none of the four sections: the line as it was read, NUL bytes and
+    /// trailing white space dropped.
+    UnknownSection(Vec<u8>),
+}
+
+/// What the report reads out of `changelog.d/`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fragments {
+    /// Fragments opened and read to the end, whatever they turned out to say.
+    pub read: usize,
+    /// Fragments that counted.
+    pub counted: usize,
+    /// Their sum.
+    pub counts: FragmentCounts,
+    /// One line for each fragment named instead of counted, in name order.
+    pub notes: Vec<String>,
+    /// Fragments (or the directory) that could not be read.
+    pub bad: usize,
+}
+
+/// `[:space:]` in the C locale.
+fn is_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+/// The three counts of one line: the same tests the Unreleased section's lines go through.
+fn tally(counts: &mut FragmentCounts, text: &[u8]) {
+    if text.starts_with(b"### Security") {
+        counts.security += 1;
+    }
+    if text.starts_with(b"### Added") {
+        counts.added += 1;
+    }
+    if has_removed_wording(text) {
+        counts.breaking += 1;
+    }
+}
+
+/// Reads one fragment as the bash does with `$(<file)`, a `${first%...}` and two `case`s: NUL
+/// bytes are gone before anything is read; the first line, trailing white space dropped, is
+/// exactly one of `Added`, `Changed`, `Fixed` or `Security` or the fragment is named and not
+/// counted; a body that starts, after any white space, with `none:` adds nothing; otherwise the
+/// first line is a heading of its section and every line of the body is read for the counts.
+///
+/// # Errors
+///
+/// The reader failed. The fragment is then unread, never empty.
+pub fn read_fragment(mut reader: impl BufRead) -> std::io::Result<FragmentRead> {
+    let mut line = Vec::new();
+    read_line_bounded(&mut reader, &mut line)?;
+    line.retain(|byte| *byte != 0);
+    while line.last().is_some_and(|&byte| is_space(byte)) {
+        line.pop();
+    }
+    let mut counts = FragmentCounts::default();
+    match line.as_slice() {
+        b"Security" => counts.security = 1,
+        b"Added" => counts.added = 1,
+        b"Changed" | b"Fixed" => {}
+        _ => return Ok(FragmentRead::UnknownSection(line)),
+    }
+    let mut started = false;
+    while read_line_bounded(&mut reader, &mut line)? {
+        line.retain(|byte| *byte != 0);
+        if !started {
+            // Blank lines before the body say nothing; the first line with text decides `none:`.
+            if let Some(lead) = line.iter().position(|&byte| !is_space(byte)) {
+                if line[lead..].starts_with(b"none:") {
+                    return Ok(FragmentRead::NoEntry);
+                }
+                started = true;
+            }
+        }
+        if started {
+            tally(&mut counts, &line);
+        }
+    }
+    Ok(FragmentRead::Counted(counts))
+}
+
+/// A name or a first line is text a contributor wrote. Only letters, digits, space and
+/// `._/+@=,:#()-` reach the terminal; every other byte shows as `?`, so a newline cannot
+/// start a line of the report and an escape cannot reach the terminal.
+fn plain(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| {
+            let kept = byte.is_ascii_alphanumeric()
+                || matches!(byte, b' ' | b'.' | b'_' | b'/' | b'+' | b'@' | b'=' | b',' | b':')
+                || matches!(byte, b'#' | b'(' | b')' | b'-');
+            if kept { char::from(*byte) } else { '?' }
+        })
+        .collect()
+}
+
+/// Reads `changelog.d/` of the working tree. `None` is no such directory (a regular file of that
+/// name is not one), so a repository without fragments prints what it printed before.
+///
+/// The files are every `*.md` except exactly `README.md`, dot files included, in byte order:
+/// the selection `scripts/release_versions.py` makes with `glob("*.md")`. Anything that cannot be
+/// read is named and counted in [`Fragments::bad`], never skipped: a Security fragment that was
+/// missed would read as a release with no security fix.
+#[must_use]
+pub fn read_fragments(dir: &std::path::Path) -> Option<Fragments> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    if !std::fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
+    let mut got = Fragments::default();
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    match std::fs::read_dir(dir) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(entry) => names.push(entry.file_name().into_vec()),
+                    Err(_) => got.bad += 1,
+                }
+            }
+        }
+        Err(_) => got.bad += 1,
+    }
+    if got.bad > 0 {
+        got.notes.push(format!("could not list: {FRAGMENT_DIR}"));
+    }
+    names.retain(|name| name.ends_with(b".md") && name.as_slice() != b"README.md");
+    names.sort();
+    for name in names {
+        let shown = plain(&name);
+        let path = dir.join(std::ffi::OsStr::from_bytes(&name));
+        let read = if path.is_file() {
+            std::fs::File::open(&path).and_then(|file| read_fragment(std::io::BufReader::new(file)))
+        } else {
+            Err(std::io::Error::other("not a file"))
+        };
+        match read {
+            Err(_) => {
+                got.bad += 1;
+                got.notes.push(format!("could not read: {FRAGMENT_DIR}/{shown}"));
+            }
+            Ok(FragmentRead::NoEntry) => got.read += 1,
+            Ok(FragmentRead::Counted(counts)) => {
+                got.read += 1;
+                got.counted += 1;
+                got.counts.security += counts.security;
+                got.counts.added += counts.added;
+                got.counts.breaking += counts.breaking;
+            }
+            Ok(FragmentRead::UnknownSection(first)) => {
+                got.read += 1;
+                let mut first = plain(&first);
+                if first.len() > MAX_NAME_SHOWN {
+                    first.truncate(MAX_NAME_SHOWN);
+                    first.push_str("...");
+                }
+                got.notes.push(format!(
+                    "not counted: {FRAGMENT_DIR}/{shown}, first line '{first}' is not Added, Changed, Fixed or Security"
+                ));
+            }
+        }
+    }
+    Some(got)
+}
+
+/// The section's facts with the fragments added: the fragment text follows the Unreleased
+/// section, so each count is the sum and the text is empty only when both are.
+#[must_use]
+pub fn with_fragments(mut facts: ChangelogFacts, fragments: &Fragments) -> ChangelogFacts {
+    facts.security += fragments.counts.security;
+    facts.added += fragments.counts.added;
+    facts.breaking += fragments.counts.breaking;
+    facts.empty = facts.empty && fragments.counted == 0;
+    facts
+}
 
 /// What the report reads out of the CHANGELOG.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,7 +314,7 @@ impl Scan {
         if has_removed_wording(&text) {
             self.breaking += 1;
         }
-        if !text.iter().all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')) {
+        if !text.iter().all(|&byte| is_space(byte)) {
             self.empty = false;
         }
         if let Some(kept) = &mut self.kept {
@@ -287,11 +492,17 @@ fn capture(ctx: &mut Ctx<'_>, args: &[&str]) -> (bool, String) {
     (done.ok(), String::from_utf8_lossy(&cmd_subst(&done.stdout)).into_owned())
 }
 
-/// Which tree the CHANGELOG comes from, and whether the counts and the file can disagree.
-fn changelog_source(ctx: &mut Ctx<'_>) {
+/// Which tree the CHANGELOG comes from, and whether the counts and the file can disagree. The
+/// fragments are read from the same tree, so an uncommitted one is as much "not on origin/main
+/// yet" as an edited CHANGELOG: `git status` is asked about `changelog.d` too when it exists.
+fn changelog_source(ctx: &mut Ctx<'_>, fragment_dir: bool) {
     let (_, branch) = capture(ctx, &["rev-parse", "--abbrev-ref", "HEAD"]);
     ctx.say(&format!("CHANGELOG read from:        the working tree ({branch})"));
-    let (_, status) = capture(ctx, &["status", "--porcelain", "CHANGELOG.md"]);
+    let mut paths = vec!["status", "--porcelain", "CHANGELOG.md"];
+    if fragment_dir {
+        paths.push(FRAGMENT_DIR);
+    }
+    let (_, status) = capture(ctx, &paths);
     if !status.is_empty() {
         ctx.say("                           uncommitted, so origin/main does not have it yet");
         return;
@@ -319,6 +530,27 @@ fn changelog_source(ctx: &mut Ctx<'_>) {
     }
 }
 
+/// `changelog.d fragments read: N`, then one line for each fragment named instead of counted.
+/// The line exists only when the directory does, so an empty directory and an unread one differ.
+fn print_fragment_lines(ctx: &mut Ctx<'_>, fragments: Option<&Fragments>) {
+    let Some(fragments) = fragments else { return };
+    ctx.say(&format!("changelog.d fragments read: {}", fragments.read));
+    for note in &fragments.notes {
+        ctx.say(&format!("                           {note}"));
+    }
+}
+
+/// The warning for input that could not be read, in the place of the empty-section one.
+fn print_partial_warning(ctx: &mut Ctx<'_>, fragments: Option<&Fragments>) {
+    if fragments.is_none_or(|got| got.bad == 0) {
+        return;
+    }
+    ctx.say("WARNING: changelog.d could not be read in full, so the three lines above read");
+    ctx.say("         partial input and this verdict rests on partial input. Whatever is named");
+    ctx.say("         above as 'could not read' or 'could not list' is missing from them. Fix");
+    ctx.say("         it, then run this again.");
+}
+
 /// The counts, the warnings and the verdict.
 fn print_report(
     ctx: &mut Ctx<'_>,
@@ -326,6 +558,7 @@ fn print_report(
     prod: usize,
     shipped: Option<usize>,
     facts: &ChangelogFacts,
+    fragments: Option<&Fragments>,
 ) {
     ctx.say(&format!("production files touched:  {prod}"));
     if let Some(count) = shipped {
@@ -342,6 +575,7 @@ fn print_report(
             );
         }
     }
+    print_fragment_lines(ctx, fragments);
     ctx.say(&format!("CHANGELOG Security section: {}", yes_no(facts.security)));
     ctx.say(&format!("CHANGELOG Added section:    {}", yes_no(facts.added)));
     ctx.say(&format!("removed-capability wording: {} occurrence(s)", facts.breaking));
@@ -356,6 +590,7 @@ fn print_report(
             ctx.say("         promoted Unreleased into it, read that section instead.");
         }
     }
+    print_partial_warning(ctx, fragments);
     ctx.put_out(b"\n");
     for line in closing_lines(prod, facts) {
         ctx.say(&line);
@@ -389,18 +624,26 @@ fn print_report_without_tools(
     prod: Option<usize>,
     shipped: Option<usize>,
     facts: &ChangelogFacts,
+    fragments: Option<&Fragments>,
 ) {
     let sed_ok = ctx.has_tool("sed");
     let grep_ok = ctx.has_tool("grep");
     let section_ok = sed_ok && grep_ok;
+    // The fragments are read by the shell itself, with no tool, so they are in the text the
+    // counts read whatever is missing, and a missing `sed` or `grep` only empties the section.
+    let from_fragments = fragments.map(|got| got.counts).unwrap_or_default();
     // `sed ... 2>/dev/null | grep -v`: the message of a missing `sed` goes to /dev/null.
     ctx.missing_tool_if(!grep_ok, "grep", 153);
-    let count = |ctx: &mut Ctx<'_>, line: u32, found: usize| -> Option<usize> {
-        if ctx.missing_tool("grep", line) { None } else { Some(if section_ok { found } else { 0 }) }
+    let count = |ctx: &mut Ctx<'_>, line: u32, found: usize, extra: usize| -> Option<usize> {
+        if ctx.missing_tool("grep", line) {
+            None
+        } else {
+            Some(if section_ok { found } else { 0 } + extra)
+        }
     };
-    let security = count(ctx, 154, facts.security);
-    let added = count(ctx, 155, facts.added);
-    let breaking = count(ctx, 158, facts.breaking);
+    let security = count(ctx, 154, facts.security, from_fragments.security);
+    let added = count(ctx, 155, facts.added, from_fragments.added);
+    let breaking = count(ctx, 158, facts.breaking, from_fragments.breaking);
     ctx.say(&format!("production files touched:  {}", count_text(prod)));
     if let Some(count) = shipped {
         ctx.say(&format!("shipped surface touched:    {count}"));
@@ -416,13 +659,15 @@ fn print_report_without_tools(
             );
         }
     }
+    print_fragment_lines(ctx, fragments);
     let yes_security = gt_zero(ctx, security, 168);
     ctx.say(&format!("CHANGELOG Security section: {}", if yes_security { "yes" } else { "no" }));
     let yes_added = gt_zero(ctx, added, 169);
     ctx.say(&format!("CHANGELOG Added section:    {}", if yes_added { "yes" } else { "no" }));
     ctx.say(&format!("removed-capability wording: {} occurrence(s)", count_text(breaking)));
     let tr_missing = ctx.missing_tool("tr", 171);
-    let section_empty = tr_missing || !section_ok || facts.empty;
+    let section_empty = tr_missing
+        || ((!section_ok || facts.empty) && fragments.is_none_or(|got| got.counted == 0));
     if section_empty {
         ctx.say("WARNING: the Unreleased section is empty, so the three lines above read");
         ctx.say("         nothing and this verdict rests on file counts alone.");
@@ -434,6 +679,7 @@ fn print_report_without_tools(
             ctx.say("         promoted Unreleased into it, read that section instead.");
         }
     }
+    print_partial_warning(ctx, fragments);
     ctx.put_out(b"\n");
     // `[ "$prod" = 0 ]` is a string test; the two `-gt` tests are the shell's.
     let docs_only = prod == Some(0);
@@ -505,7 +751,8 @@ pub fn cmd_release_check(ctx: &mut Ctx<'_>, settings: &Settings) -> R<i32> {
         count_paths(ctx, &range, &shipped_globs, 119)
     };
 
-    changelog_source(ctx);
+    let fragments = read_fragments(&settings.repo_path.join(FRAGMENT_DIR));
+    changelog_source(ctx, fragments.is_some());
     // Streamed, as `sed` and `grep` read it: memory does not grow with the file. A file that
     // cannot be opened reads as an empty one (the bash sends the errors to /dev/null).
     let facts = match std::fs::File::open(settings.repo_path.join("CHANGELOG.md")) {
@@ -513,9 +760,13 @@ pub fn cmd_release_check(ctx: &mut Ctx<'_>, settings: &Settings) -> R<i32> {
         Err(_) => changelog_facts(None),
     };
     if ["sed", "grep", "tr"].iter().all(|tool| ctx.has_tool(tool)) && prod.is_some() {
-        print_report(ctx, &tag, prod.unwrap_or(0), shipped, &facts);
+        let facts = match &fragments {
+            Some(got) => with_fragments(facts, got),
+            None => facts,
+        };
+        print_report(ctx, &tag, prod.unwrap_or(0), shipped, &facts, fragments.as_ref());
     } else {
-        print_report_without_tools(ctx, &tag, prod, shipped, &facts);
+        print_report_without_tools(ctx, &tag, prod, shipped, &facts, fragments.as_ref());
     }
     Ok(0)
 }

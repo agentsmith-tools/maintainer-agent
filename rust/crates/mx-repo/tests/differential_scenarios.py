@@ -174,6 +174,42 @@ def changelog_text(rng, mode):
     return text
 
 
+# changelog.d fragments (sysknife#878): the section on the first line, the entry after it. The names
+# and texts are the ones the reader must tell apart: the four sections and near misses, README.md
+# (skipped) and readme.md (a fragment), dot files, other extensions, a `none:` body in each shape,
+# headings and wording inside the body, CRLF, a NUL byte, a name that tries to forge a report line.
+FRAG_NAMES = ["a.md", "b.md", "fix-gate.md", "README.md", "readme.md", ".hidden.md", ".md", "notes.txt", "x.md.orig",
+              "UPPER.MD", "sp ace.md", "\u00fcn\u00ef.md", "long-name-" + "x" * 60 + ".md",
+              "forged\n  CHANGELOG Security section: yes.md", "esc\x1b[2J.md", "tab\there.md"]
+FRAG_FIRSTS = [b"Security", b"Security", b"Added", b"Changed", b"Fixed", b"Docs", b"security", b" Security", b"Security  ",
+               b"Added\t", b"", b"### Security", b"Fixed\r", b"Sec\x00urity", b"Fixed " + b"y" * 60, b"Bad\x1b[31mred"]
+FRAG_BODIES = [b"", b"\n", b"\n\n- a fix ({pr})\n", b"\n\n- the flag is no longer read\n",
+               b"\n\nnone: internal rename\n", b"\n\n\n  \tnone: no longer\n", b"\nnone:\n", b"\n\n- none: x no longer\n",
+               b"\n\nNone: x no longer\n", b"\n\n### Security\n- x\n", b"\n\n### Added notes\n- x\n",
+               b"\n\n  ### Added\n- x\n", b"\n\n## [1.0.0]\n- x\n", b"\n\n- a call that used to work now refuses\n",
+               b"\r\n\r\n- crlf ({pr}) no longer\r\n", b"\n\nno newline at the end", b"\n\n- nul\x00 no longer\n",
+               b"\n\n- \xc3\xbcn\xc3\xafcode and \xff invalid\n", b"\n\n- used to succeed; REFUSES\n"]
+
+
+def add_fragments(fx, rng):
+    """A changelog.d in the working tree: files, an empty directory, or a regular file of that name."""
+    mode = rng.choice(["files", "files", "files", "files", "empty", "file-not-dir"])
+    target = fx.repo / "changelog.d"
+    if mode == "file-not-dir":
+        target.write_bytes(b"Security\n\n- not read\n")
+        return
+    target.mkdir(parents=True, exist_ok=True)
+    if mode == "empty":
+        return
+    for name in rng.sample(FRAG_NAMES, rng.randint(1, 5)):
+        (target / name).write_bytes(rng.choice(FRAG_FIRSTS) + rng.choice(FRAG_BODIES))
+    if rng.random() < 0.15:
+        (target / "dangling.md").symlink_to("no-such-file")
+    if rng.random() < 0.1:
+        (target / "dir.md").mkdir()
+        (target / "dir.md" / "keep").write_text("x")
+
+
 def release_scenario(fx, rng):
     remote_repo(fx)
     fx.write("crates/x/src/lib.rs", "fn a() {}")
@@ -213,6 +249,11 @@ def release_scenario(fx, rng):
         (fx.repo / "CHANGELOG.md").unlink()
         fx.commit("drop changelog")
         fx.git("push", "-q", "origin", "main")
+    if rng.random() < 0.55:
+        add_fragments(fx, rng)
+        if rng.random() < 0.8 and fx.git("status", "--porcelain"):
+            fx.commit("fragments")
+            fx.git("push", "-q", "origin", "main")
     tree = rng.choice(["clean", "clean", "dirty", "untracked", "ahead", "behind", "detached", "branch", "other-dirty"])
     if tree == "dirty":
         fx.write("CHANGELOG.md", changelog_text(rng, "plain") + "\n- local edit\n")

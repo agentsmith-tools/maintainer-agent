@@ -10,8 +10,10 @@ build; the old text must occur exactly once; the edit is read back and the
 file's hash must differ from the pristine one; then `cargo test -p mx-repo
 --no-fail-fast` runs in a private target directory. A mutant is KILLED when the
 crate builds, the run reports failed tests, and every failure is an assertion
-or a refused call (a panic), never a compile error. BUILD_ERR, TIMEOUT and
-SURVIVED are reported as such and are never counted as kills.
+or a refused call (a panic), never a compile error. BUILD_ERR, TIMEOUT, MEMORY_CAP
+and SURVIVED are reported as such and are never counted as kills. A run is capped
+in time (the timeout) and in address space (MEMORY_CAP_BYTES), so a mutant that
+loops or allocates without end ends as a cap, not as a red test.
 
 The pristine copy runs before the batch and after it (the same test count, no
 failure), and the hash of every source file of the checkout is compared before
@@ -23,12 +25,14 @@ Environment: MX_SCRATCH (default ~/.cache/magent-wt-scratch), CARGO_BUILD_JOBS.
 import hashlib
 import os
 import re
+import resource
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+MEMORY_CAP_BYTES = 12 << 30
 HERE = Path(__file__).resolve().parent
 RUST = HERE.parent.parent.parent  # rust/
 
@@ -104,7 +108,7 @@ MUTANTS = [
     ("M63", S + "release.rs", "count_paths(ctx, &range, &prod_globs, 101)", "count_paths(ctx, &range, &prod_globs, 102)", "the wc diagnostic names the wrong line"),
     ("M64", S + "release.rs", "count_paths(ctx, &range, &shipped_globs, 119)", "count_paths(ctx, &range, &shipped_globs, 118)", "the shipped wc diagnostic names the wrong line"),
     ("M65", S + "release.rs", "    let yes_added = gt_zero(ctx, added, 169);", "    let yes_added = gt_zero(ctx, added, 168);", "the integer diagnostic names the wrong line"),
-    ("M66", S + "release.rs", "    let section_empty = tr_missing || !section_ok || facts.empty;", "    let section_empty = !section_ok || facts.empty;", "a host without tr reads the section as present"),
+    ("M66", S + "release.rs", "    let section_empty = tr_missing\n        || ((!section_ok || facts.empty)", "    let section_empty = false\n        || ((!section_ok || facts.empty)", "a host without tr reads the section as present"),
     ("M67", S + "release.rs", '    if !ctx.missing_tool("sed", 83) {', '    if true {', "a host without sed prints the log"),
     ("M68", S + "fixup.rs", "        for line in 223..=233 {", "        for line in 223..=232 {", "one sed read is not reported"),
     ("M69", S + "fixup.rs", "if no_tr || no_paste {", "if no_tr {", "a host without paste still lists the kinds"),
@@ -117,6 +121,30 @@ MUTANTS = [
     ("M76", S + "fixup.rs", '    Stop(1)\n}\n\n/// `${MAINTAINER_STATE:?}`', '    Stop(127)\n}\n\n/// `${MAINTAINER_STATE:?}`', "an unbound GH_TRIES ends with 127"),
     ("M77", S + "fixup.rs", "    let removable = ctx.has_tool(\"rm\");", "    let removable = true;", "a host without rm says nothing about the clone it keeps"),
     ("M78", S + "fixup.rs", 'return Err(unbound(ctx, "GH_BACKOFF", 353));', 'return Err(unbound(ctx, "GH_BACKOFF", 352));', "the GH_BACKOFF diagnostic names the wrong line"),
+    # changelog.d fragments (agentsmith-tools/maintainer-agent#321). Each one removes or flips a guard of the reader.
+    ("M79", S + "release.rs", "    let fragments = read_fragments(&settings.repo_path.join(FRAGMENT_DIR));", "    let fragments: Option<Fragments> = None;", "the fragments are never read"),
+    ("M80", S + "release.rs", 'names.retain(|name| name.ends_with(b".md") && name.as_slice() != b"README.md");', 'names.retain(|name| name.ends_with(b".md"));', "README.md is read as a fragment"),
+    ("M81", S + "release.rs", 'name.as_slice() != b"README.md"', '!name.eq_ignore_ascii_case(b"README.md")', "readme.md is skipped as README.md is"),
+    ("M82", S + "release.rs", '                if line[lead..].starts_with(b"none:") {', "                if false {", "a none: body is counted"),
+    ("M83", S + "release.rs", 'if line[lead..].starts_with(b"none:") {', 'if line.starts_with(b"none:") {', "none: is recognised only at the start of a line, not after white space"),
+    ("M84", S + "release.rs", "        _ => return Ok(FragmentRead::UnknownSection(line)),", "        _ => {}", "an unknown section is counted and not named"),
+    ("M85", S + "release.rs", '            Err(_) => {\n                got.bad += 1;\n                got.notes.push(format!("could not read: {FRAGMENT_DIR}/{shown}"));\n            }', "            Err(_) => {}", "a fragment that cannot be read is treated as absent"),
+    ("M86", S + "release.rs", "        let read = if path.is_file() {", "        let read = if true {", "a path that is not a regular file is opened"),
+    ("M87", S + "release.rs", '    if got.bad > 0 {\n        got.notes.push(format!("could not list: {FRAGMENT_DIR}"));', '    if false {\n        got.notes.push(format!("could not list: {FRAGMENT_DIR}"));', "a directory that cannot be listed is not named"),
+    ("M88", S + "release.rs", "    if fragment_dir {\n        paths.push(FRAGMENT_DIR);\n    }", "    if false {\n        paths.push(FRAGMENT_DIR);\n    }", "an uncommitted fragment is not noticed"),
+    ("M89", S + "release.rs", "    if !std::fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {", "    if !std::fs::metadata(dir).is_ok() {", "a regular file named changelog.d is the directory"),
+    ("M90", S + "release.rs", "    let Some(fragments) = fragments else { return };\n    ctx.say(&format!(\"changelog.d fragments read: {}\", fragments.read));", "    let fragments = fragments.cloned().unwrap_or_default();\n    ctx.say(&format!(\"changelog.d fragments read: {}\", fragments.read));", "the fragments line is printed without the directory"),
+    ("M91", S + "release.rs", "    names.sort();\n", "", "the names are read in directory order"),
+    ("M92", S + "release.rs", "    while line.last().is_some_and(|&byte| is_space(byte)) {\n        line.pop();\n    }", "", "trailing white space stays on the section name"),
+    ("M93", S + "release.rs", '        b"Changed" | b"Fixed" => {}', '        b"Changed" | b"Fixed" | b"security" => {}', "a lower case section name is accepted"),
+    ("M94", S + "release.rs", "    line.retain(|byte| *byte != 0);\n    while line.last()", "    while line.last()", "a NUL byte stays in the first line"),
+    ("M95", S + "release.rs", "            if kept { char::from(*byte) } else { '?' }", "            char::from(*byte)", "a name reaches the terminal as it is"),
+    ("M96", S + "release.rs", "                if first.len() > MAX_NAME_SHOWN {", "                if false {", "a long first line is shown whole"),
+    ("M97", S + "release.rs", "    if fragments.is_none_or(|got| got.bad == 0) {\n        return;\n    }", "    if fragments.is_none_or(|got| got.bad == 0) {\n        return;\n    }\n    return;", "the partial-input warning is never printed"),
+    ("M98", S + "release.rs", "    facts.empty = facts.empty && fragments.counted == 0;", "    facts.empty = facts.empty;", "a counted fragment does not stop the empty-section warning"),
+    ("M99", S + "release.rs", "    facts.breaking += fragments.counts.breaking;", "", "the wording of a fragment is not counted"),
+    ("M100", S + "release.rs", "        b\"Security\" => counts.security = 1,", "        b\"Security\" => {}", "the heading of a Security fragment is not a Security line"),
+    ("M101", S + "release.rs", "        if started {\n            tally(&mut counts, &line);\n        }", "", "the body of a fragment is not read for its wording"),
 ]
 
 
@@ -153,10 +181,13 @@ def cargo_test(copy, target, timeout):
     env.update({"CARGO_TARGET_DIR": str(target), "CARGO_TERM_COLOR": "never", "CARGO_BUILD_JOBS": os.environ.get("CARGO_BUILD_JOBS", "2")})
     try:
         cp = subprocess.run(["cargo", "test", "-p", "mx-repo", "--locked", "--offline", "--no-fail-fast"], cwd=copy / "rust", env=env,
-                            capture_output=True, text=True, timeout=timeout)
+                            capture_output=True, text=True, timeout=timeout,
+                            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (MEMORY_CAP_BYTES, MEMORY_CAP_BYTES)))
     except subprocess.TimeoutExpired as error:
         return "TIMEOUT", [], 0, 0, (error.stdout or "")
     out = cp.stdout + cp.stderr
+    if re.search(r"Cannot allocate memory|memory allocation of \d+ bytes failed|out of memory", out):
+        return "MEMORY_CAP", [], 0, 0, out
     if "could not compile" in out or re.search(r"^error(\[E\d+\])?: (?!test failed|\d+ targets? failed)", out, re.M):
         return "BUILD_ERR", [], 0, 0, out
     passed = sum(int(n) for n in re.findall(r"test result: \w+\. (\d+) passed", out))
