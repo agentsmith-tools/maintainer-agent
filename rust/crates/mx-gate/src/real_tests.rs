@@ -721,7 +721,9 @@ fn a_second_lock_on_a_file_is_held_until_the_first_guard_drops_and_a_directory_i
     let first = FileLocks.try_lock(&file).unwrap();
     assert_eq!(FileLocks.try_lock(&file).unwrap_err(), LockError::Held);
     drop(first);
-    assert!(FileLocks.try_lock(&file).is_ok());
+    // Not `is_ok()`: when this fails the message names the error, Held (a lock that
+    // outlived its guard) or Unopenable (the file or its directory), see issue 323.
+    assert_eq!(FileLocks.try_lock(&file).map(drop), Ok(()));
     assert_eq!(FileLocks.try_lock(&dir).unwrap_err(), LockError::Unopenable);
     std::fs::remove_dir_all(&dir).unwrap();
 }
