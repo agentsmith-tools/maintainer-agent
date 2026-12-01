@@ -475,26 +475,17 @@ fn a_workflow_receipt_says_what_it_is_when_it_is_spent() {
 }
 
 #[test]
-fn an_uncovered_path_beside_a_workflow_receipt_prints_the_coverage_map() {
-    let row = table().merge.into_iter().find(|r| r.id == "M3").unwrap();
-    let w = merge_world(&row);
-    let exit = w.merge().unwrap_err();
-    assert_eq!(
-        exit.stderr,
-        "maintainer-merge: will not merge #7: notes/x.txt is covered by no suite, and a workflow receipt proves nothing about it:\n    notes/x.txt\tno suite covers this\n  A maintainer reads it.\n"
-    );
-}
-
-#[test]
-fn a_workflow_receipt_without_a_suite_directory_names_it() {
+fn a_workflow_receipt_refuses_any_other_path_without_asking_the_suites() {
+    // The coverage map is a static answer, not a run: a suite that covers the doc changes nothing.
     let row = table().merge.into_iter().find(|r| r.id == "M2").unwrap();
     let w = merge_world(&row);
     w.selector.script_map(Script::always(Err(SuiteError::NoSuiteDir)));
     let exit = w.merge().unwrap_err();
     assert_eq!(
-        exit,
-        Exit::die(1, "this profile declares no verify.d/ suites; see docs/verifying.md")
+        exit.stderr,
+        "maintainer-merge: will not merge #7: docs/a.md is not a workflow file, and a workflow receipt proves only the workflow files.\n  No suite ran on it. Prove the pull request with `maintainer-merge verify`, or leave the merge to a maintainer.\n"
     );
+    assert_eq!(exit.code, 3);
 }
 
 #[test]
@@ -555,8 +546,7 @@ fn only_the_refusals_a_maintainer_reads_exit_3_and_every_die_exits_1() {
                 | WorkflowRefusal::NoLine { .. }
                 | WorkflowRefusal::Line { .. }
                 | WorkflowRefusal::WorkflowWithoutReceipt { .. }
-                | WorkflowRefusal::ProductionBesideWorkflow { .. }
-                | WorkflowRefusal::UncoveredBesideWorkflow { .. }
+                | WorkflowRefusal::OtherBesideWorkflow { .. }
         );
         assert_eq!(value.exit_code(), if three { 3 } else { 1 }, "{value:?}");
     }

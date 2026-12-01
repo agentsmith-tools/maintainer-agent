@@ -131,16 +131,11 @@ pub enum WorkflowRefusal {
         "will not {action} #{pr}: it changes {path}, a workflow file, and its receipt is '{kind}', not 'workflow'.\n  An unattended run merges a workflow change only on a receipt `maintainer-merge verify-workflows` wrote at this head."
     )]
     WorkflowWithoutReceipt { action: Action, pr: PrNumber, path: String, kind: String },
-    /// bash `receipt_workflows`: `refuse3 "$verb" "$pr" "$p is production code, and a workflow receipt ..."`.
+    /// bash `receipt_workflows`: `refuse3 "$verb" "$pr" "${other[0]} is not a workflow file, ..."`.
     #[error(
-        "will not {action} #{pr}: {path} is production code, and a workflow receipt proves nothing about it.\n  Prove it with `maintainer-merge verify`, or leave the merge to a maintainer."
+        "will not {action} #{pr}: {path} is not a workflow file, and a workflow receipt proves only the workflow files.\n  No suite ran on it. Prove the pull request with `maintainer-merge verify`, or leave the merge to a maintainer."
     )]
-    ProductionBesideWorkflow { action: Action, pr: PrNumber, path: String },
-    /// bash `receipt_workflows`: `refuse3 "$verb" "$pr" "$p is covered by no suite, ...:\n$map\n  A maintainer reads it."`.
-    #[error(
-        "will not {action} #{pr}: {path} is covered by no suite, and a workflow receipt proves nothing about it:\n{map}\n  A maintainer reads it."
-    )]
-    UncoveredBesideWorkflow { action: Action, pr: PrNumber, path: String, map: String },
+    OtherBesideWorkflow { action: Action, pr: PrNumber, path: String },
 }
 
 impl WorkflowRefusal {
@@ -154,8 +149,7 @@ impl WorkflowRefusal {
             | Self::NoLine { .. }
             | Self::Line { .. }
             | Self::WorkflowWithoutReceipt { .. }
-            | Self::ProductionBesideWorkflow { .. }
-            | Self::UncoveredBesideWorkflow { .. } => 3,
+            | Self::OtherBesideWorkflow { .. } => 3,
             Self::FactUnreadable { .. }
             | Self::HeadIsNotSha { .. }
             | Self::NoChangedFiles { .. }
@@ -416,7 +410,36 @@ fn unplaced(side: &[String], x: usize, top: bool) -> bool {
         }
     }
     let rest = side[x].trim_start_matches(' ');
-    block.is_some_and(|open| rest.is_empty() || side[x].len() - rest.len() > open)
+    if block.is_some_and(|open| rest.is_empty() || side[x].len() - rest.len() > open) {
+        return true;
+    }
+    continued(side, x)
+}
+
+/// `continued(side, x)`: the last line before `side[x]` that is neither blank nor a comment holds a value,
+/// and the next such line after it is indented deeper or is not in the hunk. A plain value can go on over
+/// lines, and a blank line inside it is a newline in the value.
+fn continued(side: &[String], x: usize) -> bool {
+    let indent = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let Some(prev) = side[..x].iter().rev().find(|line| !blank_or_comment(line)) else {
+        return false;
+    };
+    let mut value = prev.trim_start_matches(' ');
+    while value.starts_with("- ") || value == "-" {
+        value = value.get(2..).unwrap_or("").trim_start_matches(' ');
+    }
+    let value = match value.split_once(": ") {
+        Some((_, after)) => after.trim_matches(' '),
+        None if value.ends_with(':') => "",
+        None => value,
+    };
+    if value.is_empty() || value.starts_with('#') {
+        return false;
+    }
+    side[x + 1..]
+        .iter()
+        .find(|line| !blank_or_comment(line))
+        .is_none_or(|next| indent(next) > indent(prev))
 }
 
 /// `fault(sign, text)`: the rule a changed line breaks on its own, or `None`.
@@ -854,8 +877,7 @@ pub(crate) fn samples() -> Vec<(WorkflowRefusal, String)> {
         (WorkflowRefusal::ReceiptProvesNoWorkflow { pr: pr() }, "the receipt for #7 is a workflow receipt, and #7 changes no file under .github/workflows/. It proves nothing about this diff.".to_string()),
         (WorkflowRefusal::WorkflowNotProduction { path: v("path") }, "PROD_GLOBS does not name \u{27e6}path\u{27e7}, so a push after the workflow receipt could change it\n  unseen. Add .github/* to PROD_GLOBS in the profile.".to_string()),
         (WorkflowRefusal::WorkflowWithoutReceipt { action: Action::Merge, pr: pr(), path: v("path"), kind: v("kind") }, "will not merge #7: it changes \u{27e6}path\u{27e7}, a workflow file, and its receipt is '\u{27e6}kind\u{27e7}', not 'workflow'.\n  An unattended run merges a workflow change only on a receipt `maintainer-merge verify-workflows` wrote at this head.".to_string()),
-        (WorkflowRefusal::ProductionBesideWorkflow { action: Action::Update, pr: pr(), path: v("path") }, "will not update #7: \u{27e6}path\u{27e7} is production code, and a workflow receipt proves nothing about it.\n  Prove it with `maintainer-merge verify`, or leave the merge to a maintainer.".to_string()),
-        (WorkflowRefusal::UncoveredBesideWorkflow { action: Action::Merge, pr: pr(), path: v("path"), map: v("map") }, "will not merge #7: \u{27e6}path\u{27e7} is covered by no suite, and a workflow receipt proves nothing about it:\n\u{27e6}map\u{27e7}\n  A maintainer reads it.".to_string()),
+        (WorkflowRefusal::OtherBesideWorkflow { action: Action::Update, pr: pr(), path: v("path") }, "will not update #7: \u{27e6}path\u{27e7} is not a workflow file, and a workflow receipt proves only the workflow files.\n  No suite ran on it. Prove the pull request with `maintainer-merge verify`, or leave the merge to a maintainer.".to_string()),
     ]
 }
 
@@ -931,8 +953,15 @@ mod tests {
     #[test]
     fn a_comment_is_placed_only_from_a_top_level_key_with_nothing_left_open() {
         let side = |lines: &[&str]| lines.iter().map(ToString::to_string).collect::<Vec<_>>();
-        let steps =
-            side(&["jobs:", "  t:", "    steps:", "      - run: |", "          make", "      # x"]);
+        let steps = side(&[
+            "jobs:",
+            "  t:",
+            "    steps:",
+            "      - run: |",
+            "          make",
+            "      # x",
+            "      - run: lint",
+        ]);
         assert!(
             !unplaced(&steps, 5, false),
             "a comment at the indentation of the block's own line"
@@ -940,6 +969,16 @@ mod tests {
         let inside = side(&["jobs:", "      - run: |", "          make", "          # x"]);
         assert!(unplaced(&inside, 3, false), "a comment inside the block");
         let no_key = side(&["  pull_request:", "# x"]);
+        let plain = side(&["jobs:", "      - run: echo one", "", "          two"]);
+        assert!(
+            unplaced(&plain, 2, false),
+            "a blank line inside a plain value the next line goes on"
+        );
+        let last = side(&["jobs:", "      - run: echo one", "      # x"]);
+        assert!(
+            unplaced(&last, 2, false),
+            "a comment after a plain value with nothing after it in the hunk"
+        );
         assert!(unplaced(&no_key, 1, false), "no top-level key in the hunk");
         assert!(!unplaced(&no_key, 1, true), "the hunk starts at the top of the file");
         let quoted = side(&["jobs:", "  - run: &a\"b \"make", "    # x\""]);

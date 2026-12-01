@@ -493,10 +493,11 @@ receipt_covers() {  # $1 = pr; reads RECEIPT_PATH and RECEIPT_HEAD
 # What may a receipt say about the workflow files of #$1? Called by merge and update after
 # receipt_covers, with $2 the verb for the refusal.
 #
-# A `workflow` receipt (verify-workflows) proves the workflow paths and nothing else, so every
-# other changed path is held to the rule a docs change is held to: no production path, and a
-# suite that covers each one. Its workflow paths must be under PROD_GLOBS, or receipt_fresh would
-# let a push after the receipt change them unseen.
+# A `workflow` receipt (verify-workflows) proves the workflow paths and nothing else, and no suite
+# ran to write it, so it lands a pull request only when every changed path is a workflow file. A
+# static coverage map is not a run: a doc beside the pin bump goes to `verify` or to a person. Its
+# workflow paths must be under PROD_GLOBS, or receipt_fresh would let a push after the receipt
+# change them unseen.
 #
 # Any other receipt in an unattended run may not land a workflow change: the review prompts
 # already send those to a person, and this is the layer an agent cannot talk its way past. A
@@ -540,20 +541,9 @@ receipt_workflows() {  # $1 = pr, $2 = merge or update; reads RECEIPT_KIND
         is_production "$p" || die "PROD_GLOBS does not name $p, so a push after the workflow receipt could change it
   unseen. Add .github/* to PROD_GLOBS in the profile."
     done
-    for p in "${other[@]}"; do
-        is_production "$p" && refuse3 "$verb" "$pr" "$p is production code, and a workflow receipt proves nothing about it.
-  Prove it with \`maintainer-merge verify\`, or leave the merge to a maintainer."
-    done
-    [ "${#other[@]}" -gt 0 ] || return 0
-    local dir map
-    dir="$(suite_dir)" || die "this profile declares no verify.d/ suites; see docs/verifying.md"
-    map="$(coverage_map "$dir" "${other[@]}")"
-    while IFS=$'\t' read -r p _; do
-        p="${p#    }"
-        refuse3 "$verb" "$pr" "$p is covered by no suite, and a workflow receipt proves nothing about it:
-$map
-  A maintainer reads it."
-    done < <(grep -F $'\tno suite covers this' <<<"$map" || true)
+    [ "${#other[@]}" -eq 0 ] \
+        || refuse3 "$verb" "$pr" "${other[0]} is not a workflow file, and a workflow receipt proves only the workflow files.
+  No suite ran on it. Prove the pull request with \`maintainer-merge verify\`, or leave the merge to a maintainer."
 }
 
 # Has production code moved between the verified head and head $2 of #$1? The
@@ -3083,7 +3073,28 @@ def unplaced(side, x, top):
         if BLOCK.fullmatch(s):
             block = ind
     s = side[x].lstrip(" ")
-    return block is not None and (s == "" or len(side[x]) - len(s) > block)
+    if block is not None and (s == "" or len(side[x]) - len(s) > block):
+        return True
+    return continued(side, x)
+
+def continued(side, x):
+    """True when the last line before side[x] that is neither blank nor a comment holds a value, and
+    the next such line after it is indented deeper or is not in the hunk: a plain value can go on
+    over lines, and a blank line inside it is a newline in the value."""
+    p = next((t for t in reversed(side[:x]) if not blank_or_comment(t)), None)
+    if p is None:
+        return False
+    v = p.lstrip(" ")
+    while v.startswith("- ") or v == "-":
+        v = v[2:].lstrip(" ")
+    if ": " in v:
+        v = v.split(": ", 1)[1].strip(" ")
+    elif v.endswith(":"):
+        v = ""
+    if v == "" or v.startswith("#"):
+        return False
+    n = next((t for t in side[x + 1:] if not blank_or_comment(t)), None)
+    return n is None or len(n) - len(n.lstrip(" ")) > len(p) - len(p.lstrip(" "))
 
 def fault(sign, text):
     """The rule a changed line breaks on its own, or None."""

@@ -7,7 +7,7 @@
 
 use crate::approve::pull_rows;
 use crate::deps::{ActionRepo, Net, check_tag_pin};
-use crate::engine::{R, die};
+use crate::engine::R;
 use crate::workflows::{
     PathsRead, WorkflowRefusal, WorkflowsRead, check_workflow_files, read_paths,
 };
@@ -164,8 +164,8 @@ impl Gate<'_> {
     /// `receipt_workflows`: what a receipt of `kind` may say about the workflow files of `pr`, asked by
     /// `merge` and `update` after `receipt_covers`.
     ///
-    /// A `workflow` receipt proves the workflow paths and nothing else, so every other path is held to
-    /// the rule of a docs change: not production, and covered by a suite. Any other receipt in an
+    /// A `workflow` receipt proves the workflow paths and nothing else, and no suite ran to write it, so it
+    /// lands a pull request only when every changed path is a workflow file. Any other receipt in an
     /// unattended run may not land a workflow change, except a `dependency` receipt, whose every changed
     /// line `verify-deps` read. Outside a run a person merges what they read.
     pub(crate) fn receipt_workflows(&self, pr: &PrNumber, kind: &Kind, action: Action) -> R<()> {
@@ -216,24 +216,11 @@ impl Gate<'_> {
         if let Some(path) = workflow.iter().find(|p| !globs.matches(p)) {
             return Err(refuse(WorkflowRefusal::WorkflowNotProduction { path: path.clone() }));
         }
-        if let Some(path) = other.iter().find(|p| globs.matches(p)) {
-            return Err(refuse(WorkflowRefusal::ProductionBesideWorkflow {
+        if let Some(path) = other.into_iter().next() {
+            return Err(refuse(WorkflowRefusal::OtherBesideWorkflow {
                 action,
                 pr: pr.clone(),
-                path: path.clone(),
-            }));
-        }
-        if other.is_empty() {
-            return Ok(());
-        }
-        let rows = self.p.selector.coverage_map(&other).map_err(|error| die(&error.to_string()))?;
-        if let Some(row) = rows.iter().find(|row| row.suite.is_none()) {
-            let map: Vec<String> = rows.iter().map(mx_suite::CoverageRow::line).collect();
-            return Err(refuse(WorkflowRefusal::UncoveredBesideWorkflow {
-                action,
-                pr: pr.clone(),
-                path: row.path.clone(),
-                map: map.join("\n"),
+                path,
             }));
         }
         Ok(())

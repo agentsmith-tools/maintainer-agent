@@ -75,14 +75,15 @@ middle digit.
   to its commit, and a tag GitHub does not resolve refuses. A workflow file that is added, removed, renamed,
   copied or changed only in mode, a file with no patch, and any other changed line exit 3 and name the first
   offending line through `esc`. A changed line that holds `${{` exits 3 wherever it is, and a blank or comment
-  line counts only where its hunk shows it outside every multi-line value: inside `run: |` it is shell, and
+  line counts only where its hunk shows it outside every multi-line value (a block, a quoted string, a
+  plain value that goes on over lines): inside `run: |` it is shell, and
   GitHub expands `${{ }}` there. A list that repeats a name, is shorter than `changed_files` or cannot be read
-  exits 1. `merge` and `update` take the receipt as proof for the workflow paths only: every other path needs
-  a suite that covers it and no production code, and the workflow paths must be under `PROD_GLOBS`, so a push
+  exits 1. `merge` and `update` take the receipt only for a pull request whose every changed path is a workflow
+  file (no suite ran, so a covered doc beside it exits 3), and the workflow paths must be under `PROD_GLOBS`, so a push
   after the receipt counts as a production change. Inside a run, a workflow change on any receipt but
   `workflow` or `dependency` exits 3. The Rust gate has the same verb with the refusals in the same order and
   the same exit codes, a typed `WorkflowRefusal` variant for each message, and the receipt kind in
-  `mx-receipt`. One table of 67 verify rows and 12 merge rows
+  `mx-receipt`. One table of 70 verify rows and 13 merge rows
   (`rust/crates/mx-gate/tests/fixtures/workflow_cases.json`) drives both the bash characterization cases and
   the Rust tests.
 

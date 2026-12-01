@@ -185,13 +185,13 @@ pub(crate) fn shell_quote(word: &str) -> String {
 /// with the line of each. A test reads the lines from bin/maintainer-merge, so they follow its edits.
 fn missing_argument(argv0: &str, args: &[String], position: u8, name: &str) -> Exit {
     let line = match args.first().map(String::as_str) {
-        Some("receipt") => 624,
-        Some("verify-deps") => 759,
-        Some("verify" | "verify-part") => 1470,
-        Some("merge") => 2011,
-        Some("approve-runs") => 2773,
-        Some("verify-workflows") => 3256,
-        _ => 2408,
+        Some("receipt") => 614,
+        Some("verify-deps") => 749,
+        Some("verify" | "verify-part") => 1460,
+        Some("merge") => 2001,
+        Some("approve-runs") => 2763,
+        Some("verify-workflows") => 3267,
+        _ => 2398,
     };
     Exit { code: 1, stderr: format!("{argv0}: line {line}: {position}: {name}\n") }
 }

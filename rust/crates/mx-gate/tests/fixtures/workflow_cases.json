@@ -252,7 +252,7 @@
     {
      "filename": ".github/workflows/ci.yml",
      "status": "modified",
-     "patch": "@@ -6,6 +6,7 @@\n jobs:\n   test:\n     steps:\n       - run: |\n           make test\n       - run: make lint\n+        # lint runs after the tests"
+     "patch": "@@ -6,7 +6,8 @@\n jobs:\n   test:\n     steps:\n       - run: |\n           make test\n       - run: make lint\n+        # lint runs after the tests\n       - run: make docs"
     }
    ],
    "expect": {
@@ -1260,6 +1260,54 @@
     "receipt": false,
     "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 2 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
    }
+  },
+  {
+   "id": "F57",
+   "title": "a blank line inside a plain value the next line goes on",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -6,5 +6,6 @@\n jobs:\n   test:\n     steps:\n       - run: echo one\n+\n           two"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 10 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F58",
+   "title": "a blank line removed from a plain value the next line goes on",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -6,6 +6,5 @@\n jobs:\n   test:\n     steps:\n       - run: echo one\n-\n           two"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the removed line 10 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F59",
+   "title": "a comment after a plain value, at the end of the hunk",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -6,4 +6,5 @@\n jobs:\n   test:\n     steps:\n       - run: echo one\n+        # one line"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 10 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
   }
  ],
  "merge": [
@@ -1277,7 +1325,7 @@
   },
   {
    "id": "M2",
-   "title": "a workflow receipt merges a pin bump and a doc a suite covers",
+   "title": "a workflow receipt does not merge a doc beside the pin bump, though a suite covers it",
    "in_run": true,
    "kind": "workflow",
    "files": [
@@ -1288,7 +1336,8 @@
     "docs/a.md": "docs"
    },
    "expect": {
-    "rc": 0
+    "rc": 3,
+    "first": "maintainer-merge: will not merge #7: docs/a.md is not a workflow file, and a workflow receipt proves only the workflow files."
    }
   },
   {
@@ -1305,7 +1354,7 @@
    },
    "expect": {
     "rc": 3,
-    "first": "maintainer-merge: will not merge #7: notes/x.txt is covered by no suite, and a workflow receipt proves nothing about it:"
+    "first": "maintainer-merge: will not merge #7: notes/x.txt is not a workflow file, and a workflow receipt proves only the workflow files."
    }
   },
   {
@@ -1319,7 +1368,7 @@
    ],
    "expect": {
     "rc": 3,
-    "first": "maintainer-merge: will not merge #7: crates/x/src/lib.rs is production code, and a workflow receipt proves nothing about it."
+    "first": "maintainer-merge: will not merge #7: crates/x/src/lib.rs is not a workflow file, and a workflow receipt proves only the workflow files."
    }
   },
   {
@@ -1429,6 +1478,23 @@
    ],
    "expect": {
     "rc": 0
+   }
+  },
+  {
+   "id": "M13",
+   "title": "a workflow receipt and a .github file that is not a workflow",
+   "in_run": true,
+   "kind": "workflow",
+   "files": [
+    ".github/workflows/ci.yml",
+    ".github/dependabot.yml"
+   ],
+   "covers": {
+    ".github/dependabot.yml": "docs"
+   },
+   "expect": {
+    "rc": 3,
+    "first": "maintainer-merge: will not merge #7: .github/dependabot.yml is not a workflow file, and a workflow receipt proves only the workflow files."
    }
   }
  ]

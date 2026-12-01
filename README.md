@@ -115,7 +115,7 @@ A receipt comes in four kinds, and three of them merge unattended:
 |---|---|---|
 | `observed` | `maintainer-merge verify`, which runs the mutation and records what it saw | anyone, including a timer |
 | `dependency` | `maintainer-merge verify-deps`, which classifies a dependency bump's diff and checks every action pin, image digest and pip hash against GitHub, the registry and PyPI | anyone, including a timer |
-| `workflow` | `maintainer-merge verify-workflows`, which reads every changed line under `.github/workflows/` and accepts only blank lines, whole-line comments and action pins, each pin checked against the tag its comment names | anyone, including a timer, for the workflow files; every other path still needs a suite that covers it and no production code |
+| `workflow` | `maintainer-merge verify-workflows`, which reads every changed line under `.github/workflows/` and accepts only blank lines, whole-line comments and action pins, each pin checked against the tag its comment names | anyone, including a timer, for a pull request that changes workflow files only; any other changed path refuses it |
 | `asserted` | `maintainer-merge receipt`, which records a sentence a human typed | a human only |
 
 Signing stops a receipt being written with a text editor, and that is all it
