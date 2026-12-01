@@ -2926,6 +2926,13 @@ $(printf '%s\n' "$post" | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' | sed 
 #      reference is a 40-hex SHA and whose trailing comment names one plain tag, which GitHub resolves
 #      to that SHA (check_action_pin, the check verify-deps makes).
 #
+# A changed line that holds `${{` is refused wherever it is. A blank or `#` line inside a `run: |` block
+# is shell, and GitHub expands `${{ }}` in it before the shell runs; inside a quoted string or a list it
+# is part of a value too. So shapes 1 and 2 count only where the hunk shows the line is outside every
+# multi-line value: `unplaced` walks from the last top-level key before it, and a hunk that has none, a
+# block indicator still open, a quote or a bracket left open on the way, or a YAML document marker
+# anywhere in the patch makes the line one a maintainer reads.
+#
 # A workflow file that is added, removed, renamed, copied or changed in mode only, a file GitHub sends
 # no patch for, and any other changed line is refused with exit 3, naming the first such line: the
 # maintainer decides. A fact that cannot be read is exit 1, and so is a pin GitHub does not confirm,
@@ -2933,8 +2940,8 @@ $(printf '%s\n' "$post" | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' | sed 
 # `merge` applies the usual coverage rule to them and takes this receipt as the proof for the workflow
 # paths only.
 #
-# The reading is line by line, on purpose: no YAML parser. A line inside a multi-line string that looks
-# like a comment is read as a comment; docs/verifying.md says what that does and does not let through.
+# The reading is line by line, on purpose: no YAML parser. docs/verifying.md says what that does and
+# does not let through.
 #
 # Everything GitHub sends is read by python3 from stdin, as in approve-runs. A path or a line reaches the
 # terminal only through `esc`. An action or a tag reaches a gh argument only after it matched the
@@ -2983,6 +2990,8 @@ ACTION_SEG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 REF_SEG = re.compile(r"[A-Za-z0-9_+][A-Za-z0-9._+-]*")
 HUNK = re.compile(r"@@ -([0-9]{1,9})(?:,([0-9]{1,9}))? \+([0-9]{1,9})(?:,([0-9]{1,9}))? @@.*")
 SHA = re.compile(r"[0-9a-f]{40}")
+DOC = re.compile(r"(?:---|\.\.\.)(?:[ \t].*)?|%.*")
+BLOCK = re.compile(r"(?:.*[ ])?[|>][-+0-9]*[ ]*(?:#.*)?")
 WHY = {
     "R1": "holds a character outside printable ASCII",
     "R2": "is not blank, a whole-line comment or a uses: line",
@@ -2992,6 +3001,8 @@ WHY = {
     "R6": "names an action that is not plain owner/repo[/dir] segments",
     "R7A": "does not replace a uses: line of the same action at the same indentation",
     "R7R": "is not replaced by a uses: line of the same action at the same indentation",
+    "R8": "is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |",
+    "R9": "holds ${{, the start of a GitHub expression",
 }
 
 class Bad(Exception):
@@ -3032,11 +3043,55 @@ def uses(text):
     action, _, ref = token.partition("@")
     return (indent, dash, action, ref, comment)
 
+def blank_or_comment(text):
+    return text.strip(" ") == "" or text.lstrip(" ").startswith("#")
+
+def open_value(s):
+    """A quote anywhere on the line, or a bracket it leaves open: the line may start a value that goes
+    on past it. Quotes are not counted in pairs: an anchor, a tag or a plain key can hold one, so
+    `run: &a"b "echo` opens a string with an even count."""
+    return "\"" in s or chr(39) in s or s.count("[") != s.count("]") or s.count("{") != s.count("}")
+
+def unplaced(side, x, top):
+    """True unless the lines before side[x] in its hunk show it is outside every multi-line value. The
+    walk starts at the last line before it at column 0 that is neither blank nor a comment: a top-level
+    key, which no block scalar holds. With no such line in the hunk it shows nothing, unless the hunk
+    starts at the top of the file. A line with a block indicator (`run: |`, `- >-`) opens a block
+    until a later line at its indentation or less; a quote, a bracket left open, or a character
+    outside printable ASCII on a line outside a block ends the walk unplaced."""
+    a = x - 1
+    while a >= 0 and side[a][:1] in ("", " ", "#"):
+        a -= 1
+    if a < 0:
+        if not top:
+            return True
+        a = 0
+    block = None
+    for t in side[a:x]:
+        s = t.lstrip(" ")
+        if s == "" or s.startswith("#"):
+            continue
+        if any(not (0x20 <= ord(c) < 0x7f) for c in t):
+            return True
+        ind = len(t) - len(s)
+        if block is not None and ind <= block:
+            block = None
+        if block is not None:
+            continue
+        if open_value(s):
+            return True
+        if BLOCK.fullmatch(s):
+            block = ind
+    s = side[x].lstrip(" ")
+    return block is not None and (s == "" or len(side[x]) - len(s) > block)
+
 def fault(sign, text):
     """The rule a changed line breaks on its own, or None."""
     if any(not (0x20 <= ord(c) < 0x7f) for c in text):
         return "R1"
-    if text.strip(" ") == "" or text.lstrip(" ").startswith("#"):
+    if "${{" in text:
+        return "R9"
+    if blank_or_comment(text):
         return None
     u = uses(text)
     if u is None:
@@ -3054,17 +3109,20 @@ def fault(sign, text):
     return None
 
 def changes(patch):
-    """The changed lines of a patch as blocks: runs of (sign, number, text) with no context between."""
+    """The changed lines of a patch as blocks: runs of [sign, number, text, loose] with no context
+    between. loose marks a blank or comment line that `unplaced` cannot place on its side of its hunk,
+    and every blank or comment line of a patch with a YAML document marker anywhere in it."""
     lines = patch.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
-    blocks, block, i = [], [], 0
+    blocks, block, i, marks, doc = [], [], 0, [], False
     while i < len(lines):
         m = HUNK.fullmatch(lines[i])
         if not m:
             raise Bad()
         old, oc = int(m.group(1)), int(m.group(2)) if m.group(2) is not None else 1
         new, nc = int(m.group(3)), int(m.group(4)) if m.group(4) is not None else 1
+        olds, news, top_old, top_new = [], [], old <= 1, new <= 1
         i += 1
         while oc > 0 or nc > 0:
             if i >= len(lines):
@@ -3077,31 +3135,40 @@ def changes(patch):
             if sign == " ":
                 if block:
                     blocks.append(block); block = []
+                olds.append(text); news.append(text)
                 old, new, oc, nc = old + 1, new + 1, oc - 1, nc - 1
             elif sign == "-":
-                block.append(("-", old, text)); old, oc = old + 1, oc - 1
+                e = ["-", old, text, False]; block.append(e)
+                marks.append((e, olds, len(olds), top_old)); olds.append(text)
+                old, oc = old + 1, oc - 1
             elif sign == "+":
-                block.append(("+", new, text)); new, nc = new + 1, nc - 1
+                e = ["+", new, text, False]; block.append(e)
+                marks.append((e, news, len(news), top_new)); news.append(text)
+                new, nc = new + 1, nc - 1
             else:
                 raise Bad()
+            doc = doc or DOC.fullmatch(text) is not None
             if oc < 0 or nc < 0:
                 raise Bad()
         while i < len(lines) and lines[i].startswith("\\"):
             i += 1
         if block:
             blocks.append(block); block = []
+    for e, side, x, top in marks:
+        if blank_or_comment(e[2]):
+            e[3] = doc or unplaced(side, x, top)
     return blocks
 
 def judge(blocks):
     """The first line that breaks a rule, as (sign, number, text, rule), or None. Each line on its own
     first, then the uses: lines of the block in pairs: the same action at the same indentation, in order."""
     for block in blocks:
-        for sign, num, text in block:
-            r = fault(sign, text)
+        for sign, num, text, loose in block:
+            r = fault(sign, text) or ("R8" if loose else None)
             if r:
                 return (sign, num, text, r)
-        rem = [(n, t, uses(t)) for s, n, t in block if s == "-"]
-        add = [(n, t, uses(t)) for s, n, t in block if s == "+"]
+        rem = [(n, t, uses(t)) for s, n, t, _ in block if s == "-"]
+        add = [(n, t, uses(t)) for s, n, t, _ in block if s == "+"]
         rem = [(n, t, u[:3]) for n, t, u in rem if u]
         add = [(n, t, u[:3]) for n, t, u in add if u]
         for k in range(max(len(rem), len(add))):
@@ -3142,7 +3209,7 @@ for fn, prev, st, patch in rows:
     nlines += n
     paths.append(shown)
     for block in blocks:
-        for sign, num, text in block:
+        for sign, num, text, _ in block:
             u = uses(text) if sign == "+" else None
             if u:
                 pins.append((u[2], u[3], u[4]))

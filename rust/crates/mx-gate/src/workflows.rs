@@ -4,8 +4,10 @@
 //! The verb writes a receipt of kind `workflow` only when every added or removed line of every changed
 //! file under `.github/workflows/` is blank, a whole-line comment, or a `uses:` line that replaces a
 //! `uses:` line of the same action at the same indentation and pins a 40-hex SHA whose tag comment GitHub
-//! confirms. The reading is line by line, as the bash `WORKFLOW_PY_CHECK` reads it: no YAML parser, no
-//! regex crate. Each function here says the python it stands for.
+//! confirms. A changed line that holds `${{` is refused wherever it is, and a blank or comment line counts
+//! only where its hunk shows it is outside every multi-line value (`unplaced`): inside `run: |` it is
+//! shell, and GitHub expands `${{ }}` there. The reading is line by line, as the bash `WORKFLOW_PY_CHECK`
+//! reads it: no YAML parser, no regex crate. Each function here says the python it stands for.
 
 #![allow(
     clippy::doc_markdown,
@@ -203,11 +205,15 @@ pub enum LineFault {
     AddedUnpaired,
     /// R7R: a removed `uses:` line with no added line of the same action at the same indentation.
     RemovedUnpaired,
+    /// R8: a blank or comment line its hunk does not show outside every multi-line value.
+    Unplaced,
+    /// R9: the line holds `${{`.
+    Expression,
 }
 
 impl LineFault {
     /// Every rule, in the order of the bash table.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::NotPrintable,
         Self::NotAShape,
         Self::NotASha,
@@ -216,6 +222,8 @@ impl LineFault {
         Self::NotAnAction,
         Self::AddedUnpaired,
         Self::RemovedUnpaired,
+        Self::Unplaced,
+        Self::Expression,
     ];
 
     /// The key of the bash `WHY` table.
@@ -230,6 +238,8 @@ impl LineFault {
             Self::NotAnAction => "R6",
             Self::AddedUnpaired => "R7A",
             Self::RemovedUnpaired => "R7R",
+            Self::Unplaced => "R8",
+            Self::Expression => "R9",
         }
     }
 
@@ -249,6 +259,10 @@ impl LineFault {
             Self::RemovedUnpaired => {
                 "is not replaced by a uses: line of the same action at the same indentation"
             }
+            Self::Unplaced => {
+                "is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |"
+            }
+            Self::Expression => "holds ${{, the start of a GitHub expression",
         }
     }
 }
@@ -331,12 +345,89 @@ fn uses(text: &str) -> Option<Uses> {
     })
 }
 
+/// `blank_or_comment(text)`: only spaces, or `#` after the spaces.
+fn blank_or_comment(text: &str) -> bool {
+    text.trim_matches(' ').is_empty() || text.trim_start_matches(' ').starts_with('#')
+}
+
+/// `DOC`: a YAML document marker, `---` or `...` alone or before a space or a tab, or a `%` directive.
+fn document_marker(text: &str) -> bool {
+    text.starts_with('%')
+        || ["---", "..."].iter().any(|marker| {
+            text.strip_prefix(marker)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+        })
+}
+
+/// `BLOCK`: a line whose value is a block indicator, `|` or `>` after a space or at the start, then
+/// `[-+0-9]*`, spaces, and nothing or a `#` comment.
+fn block_indicator(text: &str) -> bool {
+    text.char_indices().any(|(k, c)| {
+        if !matches!(c, '|' | '>') || (k > 0 && !text[..k].ends_with(' ')) {
+            return false;
+        }
+        let rest = text[k + 1..]
+            .trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '-' | '+'));
+        let rest = rest.trim_start_matches(' ');
+        rest.is_empty() || rest.starts_with('#')
+    })
+}
+
+/// `open_value(s)`: a quote anywhere on the line, or a bracket it leaves open. Quotes are not counted in
+/// pairs: an anchor, a tag or a plain key can hold one, so `run: &a"b "echo` opens a string with an even
+/// count.
+fn open_value(text: &str) -> bool {
+    let count = |c: char| text.matches(c).count();
+    text.contains(['"', '\'']) || count('[') != count(']') || count('{') != count('}')
+}
+
+/// `unplaced(side, x, top)`: true unless the lines before `side[x]` in its hunk show it is outside every
+/// multi-line value. The walk starts at the last line before it at column 0 that is neither blank nor a
+/// comment; with none, it shows nothing unless the hunk starts at the top of the file.
+fn unplaced(side: &[String], x: usize, top: bool) -> bool {
+    let anchor =
+        side[..x].iter().rposition(|line| !matches!(line.chars().next(), None | Some(' ' | '#')));
+    let start = match anchor {
+        Some(a) => a,
+        None if top => 0,
+        None => return true,
+    };
+    let mut block: Option<usize> = None;
+    for line in &side[start..x] {
+        let rest = line.trim_start_matches(' ');
+        if rest.is_empty() || rest.starts_with('#') {
+            continue;
+        }
+        if line.chars().any(|c| !(' '..='~').contains(&c)) {
+            return true;
+        }
+        let indent = line.len() - rest.len();
+        if block.is_some_and(|open| indent <= open) {
+            block = None;
+        }
+        if block.is_some() {
+            continue;
+        }
+        if open_value(rest) {
+            return true;
+        }
+        if block_indicator(rest) {
+            block = Some(indent);
+        }
+    }
+    let rest = side[x].trim_start_matches(' ');
+    block.is_some_and(|open| rest.is_empty() || side[x].len() - rest.len() > open)
+}
+
 /// `fault(sign, text)`: the rule a changed line breaks on its own, or `None`.
 fn fault(added: bool, text: &str) -> Option<LineFault> {
     if text.chars().any(|c| !(' '..='~').contains(&c)) {
         return Some(LineFault::NotPrintable);
     }
-    if text.trim_matches(' ').is_empty() || text.trim_start_matches(' ').starts_with('#') {
+    if text.contains("${{") {
+        return Some(LineFault::Expression);
+    }
+    if blank_or_comment(text) {
         return None;
     }
     let Some(line) = uses(text) else { return Some(LineFault::NotAShape) };
@@ -357,12 +448,15 @@ fn fault(added: bool, text: &str) -> Option<LineFault> {
     None
 }
 
-/// One changed line: `added` is the `+` side, `num` its line number on that side.
+/// One changed line: `added` is the `+` side, `num` its line number on that side. `loose` marks a blank or
+/// comment line that `unplaced` cannot place, or any blank or comment line of a patch with a YAML document
+/// marker in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Changed {
     added: bool,
     num: u64,
     text: String,
+    loose: bool,
 }
 
 /// A patch that is not a unified diff.
@@ -404,9 +498,13 @@ fn changes(patch: &str) -> Result<Vec<Vec<Changed>>, BadPatch> {
     if lines.last() == Some(&"") {
         lines.pop();
     }
-    let (mut blocks, mut block, mut i) = (Vec::new(), Vec::new(), 0);
+    let (mut blocks, mut block, mut i, mut doc) = (Vec::new(), Vec::new(), 0, false);
     while i < lines.len() {
         let (mut old, mut old_count, mut new, mut new_count) = hunk(lines[i]).ok_or(BadPatch)?;
+        let (first, top_old, top_new) = (blocks.len(), old <= 1, new <= 1);
+        // Each side of the hunk as it reads, and where each changed line sits on its side.
+        let (mut olds, mut news, mut places) =
+            (Vec::<String>::new(), Vec::<String>::new(), Vec::new());
         i += 1;
         while old_count > 0 || new_count > 0 {
             let line = *lines.get(i).ok_or(BadPatch)?;
@@ -414,6 +512,7 @@ fn changes(patch: &str) -> Result<Vec<Vec<Changed>>, BadPatch> {
             if line.starts_with('\\') {
                 continue;
             }
+            let text = line.get(1..).unwrap_or("");
             match line.chars().next() {
                 Some(' ') => {
                     if !block.is_empty() {
@@ -422,6 +521,8 @@ fn changes(patch: &str) -> Result<Vec<Vec<Changed>>, BadPatch> {
                     if old_count == 0 || new_count == 0 {
                         return Err(BadPatch);
                     }
+                    olds.push(text.to_string());
+                    news.push(text.to_string());
                     (old, new, old_count, new_count) =
                         (old + 1, new + 1, old_count - 1, new_count - 1);
                 }
@@ -429,24 +530,50 @@ fn changes(patch: &str) -> Result<Vec<Vec<Changed>>, BadPatch> {
                     if old_count == 0 {
                         return Err(BadPatch);
                     }
-                    block.push(Changed { added: false, num: old, text: line[1..].to_string() });
+                    block.push(Changed {
+                        added: false,
+                        num: old,
+                        text: text.to_string(),
+                        loose: false,
+                    });
+                    places.push((false, olds.len()));
+                    olds.push(text.to_string());
                     (old, old_count) = (old + 1, old_count - 1);
                 }
                 Some('+') => {
                     if new_count == 0 {
                         return Err(BadPatch);
                     }
-                    block.push(Changed { added: true, num: new, text: line[1..].to_string() });
+                    block.push(Changed {
+                        added: true,
+                        num: new,
+                        text: text.to_string(),
+                        loose: false,
+                    });
+                    places.push((true, news.len()));
+                    news.push(text.to_string());
                     (new, new_count) = (new + 1, new_count - 1);
                 }
                 _ => return Err(BadPatch),
             }
+            doc = doc || document_marker(text);
         }
         while lines.get(i).is_some_and(|line| line.starts_with('\\')) {
             i += 1;
         }
         if !block.is_empty() {
             blocks.push(std::mem::take(&mut block));
+        }
+        for (changed, &(added, x)) in blocks[first..].iter_mut().flatten().zip(&places) {
+            if blank_or_comment(&changed.text) {
+                changed.loose =
+                    if added { unplaced(&news, x, top_new) } else { unplaced(&olds, x, top_old) };
+            }
+        }
+    }
+    if doc {
+        for changed in blocks.iter_mut().flatten() {
+            changed.loose = changed.loose || blank_or_comment(&changed.text);
         }
     }
     Ok(blocks)
@@ -457,7 +584,9 @@ fn changes(patch: &str) -> Result<Vec<Vec<Changed>>, BadPatch> {
 fn judge(blocks: &[Vec<Changed>]) -> Option<(&Changed, LineFault)> {
     for block in blocks {
         for line in block {
-            if let Some(rule) = fault(line.added, &line.text) {
+            if let Some(rule) =
+                fault(line.added, &line.text).or(line.loose.then_some(LineFault::Unplaced))
+            {
                 return Some((line, rule));
             }
         }
@@ -776,11 +905,47 @@ mod tests {
         assert_eq!(
             changes("@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n"),
             Ok(vec![vec![
-                Changed { added: false, num: 1, text: "a".into() },
-                Changed { added: true, num: 1, text: "b".into() },
+                Changed { added: false, num: 1, text: "a".into(), loose: false },
+                Changed { added: true, num: 1, text: "b".into(), loose: false },
             ]])
         );
         assert_eq!(changes(""), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_block_indicator_is_read_as_the_python_reads_it() {
+        for yes in ["run: |", "- |", "|", "run: >-", "run: |2", "script: | # js", "run: a |"] {
+            assert!(block_indicator(yes), "{yes:?}");
+        }
+        for no in ["run: a || b", "run: echo #|", "run: x>|", "run: |x", "run: make"] {
+            assert!(!block_indicator(no), "{no:?}");
+        }
+        for yes in ["---", "--- |", "...", "%YAML 1.2", "---\tx"] {
+            assert!(document_marker(yes), "{yes:?}");
+        }
+        for no in ["----", "--", " ---", "...x"] {
+            assert!(!document_marker(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn a_comment_is_placed_only_from_a_top_level_key_with_nothing_left_open() {
+        let side = |lines: &[&str]| lines.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let steps =
+            side(&["jobs:", "  t:", "    steps:", "      - run: |", "          make", "      # x"]);
+        assert!(
+            !unplaced(&steps, 5, false),
+            "a comment at the indentation of the block's own line"
+        );
+        let inside = side(&["jobs:", "      - run: |", "          make", "          # x"]);
+        assert!(unplaced(&inside, 3, false), "a comment inside the block");
+        let no_key = side(&["  pull_request:", "# x"]);
+        assert!(unplaced(&no_key, 1, false), "no top-level key in the hunk");
+        assert!(!unplaced(&no_key, 1, true), "the hunk starts at the top of the file");
+        let quoted = side(&["jobs:", "  - run: &a\"b \"make", "    # x\""]);
+        assert!(unplaced(&quoted, 2, false), "a quote, even two of them");
+        let bracket = side(&["jobs:", "  - run: [make,", "    # x"]);
+        assert!(unplaced(&bracket, 2, false), "a bracket left open");
     }
 
     #[test]

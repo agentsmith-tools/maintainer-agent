@@ -74,13 +74,15 @@ middle digit.
   comment names a tag. Each pin goes through the tag check `verify-deps` makes: an annotated tag is followed
   to its commit, and a tag GitHub does not resolve refuses. A workflow file that is added, removed, renamed,
   copied or changed only in mode, a file with no patch, and any other changed line exit 3 and name the first
-  offending line through `esc`. A list that repeats a name, is shorter than `changed_files` or cannot be read
+  offending line through `esc`. A changed line that holds `${{` exits 3 wherever it is, and a blank or comment
+  line counts only where its hunk shows it outside every multi-line value: inside `run: |` it is shell, and
+  GitHub expands `${{ }}` there. A list that repeats a name, is shorter than `changed_files` or cannot be read
   exits 1. `merge` and `update` take the receipt as proof for the workflow paths only: every other path needs
   a suite that covers it and no production code, and the workflow paths must be under `PROD_GLOBS`, so a push
   after the receipt counts as a production change. Inside a run, a workflow change on any receipt but
   `workflow` or `dependency` exits 3. The Rust gate has the same verb with the refusals in the same order and
   the same exit codes, a typed `WorkflowRefusal` variant for each message, and the receipt kind in
-  `mx-receipt`. One table of 54 verify rows and 12 merge rows
+  `mx-receipt`. One table of 67 verify rows and 12 merge rows
   (`rust/crates/mx-gate/tests/fixtures/workflow_cases.json`) drives both the bash characterization cases and
   the Rust tests.
 
@@ -89,9 +91,6 @@ middle digit.
 - **The Rust gate names the bash line of a missing argument again.** `missing_argument` held the line numbers
   of an older `bin/maintainer-merge` (406, 465, 1242, 1783 and 2155), and the generated differential showed
   them as 9 unexplained usage differences. Its test now reads each line from the bash file.
-
-### Fixed
-
 - **The end-to-end characterization case and `assemble-tree.sh` copy the tree with `cp`, not `tar`.** (closes [#254](https://github.com/agentsmith-tools/maintainer-agent/issues/254))
   Under the timer unit `RestrictSUIDSGID=yes` makes tar 1.35 fail with `Function not implemented` on the
   files it stats and creates. The case in `tests/suites/11-leases-deps-characterization.sh` piped

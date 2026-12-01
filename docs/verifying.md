@@ -51,6 +51,20 @@ against its tag the way `verify-deps` does. Its receipt covers the workflow
 files and nothing else, so `merge` still asks for a suite that covers every
 other changed path and refuses production code beside it.
 
+The verb reads the diff line by line, with no YAML parser. A blank or `#` line
+inside a `run: |` block is shell, and GitHub expands `${{ }}` in it before the
+shell runs, so the verb refuses any changed line that holds `${{`, wherever it
+is. It counts a blank or comment line only where the hunk shows the line is
+outside every multi-line value. It walks from the last top-level key before
+the line, and refuses the line when the hunk has no such key (unless it starts
+at line 1), when a block indicator (`|` or `>`) is still open at the line's
+indentation, when a line on the way holds a quote or leaves a bracket open, or
+when the patch holds a YAML document marker (`---`, `...`, `%`). Quotes are not
+counted in pairs, because an anchor such as `&a"b` can hold one and still open a
+string. Three lines of context often do not
+reach a top-level key, so a comment edit deep in a job goes to a maintainer.
+A `uses:` pin bump is not affected.
+
 ## A suite
 
 A profile's `verify.d/<name>.sh` is sourced by the gate and defines functions.

@@ -220,13 +220,45 @@
     {
      "filename": ".github/workflows/ci.yml",
      "status": "modified",
-     "patch": "@@ -3,4 +3,2 @@ on:\n   pull_request:\n-# kept for history\n-\n permissions:"
+     "patch": "@@ -2,5 +2,3 @@\n on:\n   pull_request:\n-# kept for history\n-\n permissions:"
     }
    ],
    "expect": {
     "rc": 0,
     "receipt": true,
     "last": "  workflow receipt recorded for #7 at a1b2c3d4 (2 changed line(s) in 1 workflow file(s), 0 pin(s) verified against their tags)"
+   }
+  },
+  {
+   "id": "A10",
+   "title": "a comment between two steps, at the indentation that ends a run: | block",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -6,6 +6,7 @@\n jobs:\n   test:\n     steps:\n       - run: |\n           make test\n+      # lint after the tests\n       - run: make lint"
+    }
+   ],
+   "expect": {
+    "rc": 0,
+    "receipt": true,
+    "last": "  workflow receipt recorded for #7 at a1b2c3d4 (1 changed line(s) in 1 workflow file(s), 0 pin(s) verified against their tags)"
+   }
+  },
+  {
+   "id": "A11",
+   "title": "a comment in a step after a run: | block another step closed",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -6,6 +6,7 @@\n jobs:\n   test:\n     steps:\n       - run: |\n           make test\n       - run: make lint\n+        # lint runs after the tests"
+    }
+   ],
+   "expect": {
+    "rc": 0,
+    "receipt": true,
+    "last": "  workflow receipt recorded for #7 at a1b2c3d4 (1 changed line(s) in 1 workflow file(s), 0 pin(s) verified against their tags)"
    }
   },
   {
@@ -1042,6 +1074,191 @@
     "rc": 1,
     "receipt": false,
     "first": "maintainer-merge: could not read the changed files of #7, so I cannot say what it touches. No receipt was written."
+   }
+  },
+  {
+   "id": "F46",
+   "title": "a comment inside a run: | block",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -6,6 +6,7 @@\n jobs:\n   test:\n     steps:\n       - run: |\n           make test\n+          # echo hi\n       - run: make lint"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 11 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F47",
+   "title": "${{ in a whole-line comment",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -1,3 +1,4 @@\n name: ci\n+# ${{ github.event.pull_request.title }}\n on:\n jobs:"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 2 holds ${{, the start of a GitHub expression:"
+   }
+  },
+  {
+   "id": "F48",
+   "title": "#! after a heredoc opener inside a run: | block",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -6,6 +6,7 @@\n jobs:\n   test:\n     steps:\n       - run: |\n           cat > x.sh <<'EOF'\n+          #!/bin/sh\n           EOF"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 11 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F49",
+   "title": "a comment in a file with a second YAML document",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -1,4 +1,5 @@\n name: ci\n on: push\n ---\n+# second document\n jobs:"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 4 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F50",
+   "title": "a trailing comment that holds ${{ on a pin bump",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -10,1 +10,1 @@\n-      - uses: actions/checkout@1111111111111111111111111111111111111111 # v4.1.0\n+      - uses: actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa # ${{ github.head_ref }}"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 10 holds ${{, the start of a GitHub expression:"
+   }
+  },
+  {
+   "id": "F51",
+   "title": "a comment whose hunk reaches no top-level key",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -3,4 +3,2 @@ on:\n   pull_request:\n-# kept for history\n-\n permissions:"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the removed line 4 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F52",
+   "title": "a uses: line that changes the action repository",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -10,1 +10,1 @@\n-      - uses: actions/checkout@1111111111111111111111111111111111111111 # v4.1.0\n+      - uses: actions/cache@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa # v4.2.2"
+    }
+   ],
+   "tags": [
+    {
+     "repo": "actions/cache",
+     "tag": "v4.2.2",
+     "ref": "refs/tags/v4.2.2",
+     "type": "commit",
+     "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 10 does not replace a uses: line of the same action at the same indentation:"
+   }
+  },
+  {
+   "id": "F53",
+   "title": "a comment line inside a quoted string over two lines",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -6,5 +6,6 @@\n jobs:\n   test:\n     steps:\n       - run: \"make test\n+         # not a comment\"\n       - run: make lint"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 10 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F54",
+   "title": "a blank line inside a run: | block",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -6,6 +6,7 @@\n jobs:\n   test:\n     steps:\n       - run: |\n           make test\n+\n           make lint"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 11 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F55",
+   "title": "a comment inside a double-quoted run: string whose anchor holds a quote",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -6,5 +6,6 @@\n jobs:\n   test:\n     steps:\n       - run: &a\"b \"echo one\n+          # x\\nrm -rf ~\"\n       - run: make lint"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 10 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F56",
+   "title": "a comment after a value quoted on its own line",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -1,3 +1,4 @@\n name: \"ci\"\n+# runs on every push\n on: push\n jobs:"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 2 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
    }
   }
  ],

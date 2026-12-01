@@ -190,7 +190,7 @@ fn missing_argument(argv0: &str, args: &[String], position: u8, name: &str) -> E
         Some("verify" | "verify-part") => 1470,
         Some("merge") => 2011,
         Some("approve-runs") => 2773,
-        Some("verify-workflows") => 3189,
+        Some("verify-workflows") => 3256,
         _ => 2408,
     };
     Exit { code: 1, stderr: format!("{argv0}: line {line}: {position}: {name}\n") }
