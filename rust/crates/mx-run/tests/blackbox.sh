@@ -8,7 +8,7 @@
 #                               bash tree and against the Rust tree, and list the cases
 #                               that fail only on the Rust tree
 #
-# Phase 1. tests/run-characterization.sh runs the seven run-*.sh case files
+# Phase 1. tests/run-characterization.sh runs the eight run-*.sh case files
 # (lib/run.sh, lib/profile.sh and the four backends). The bash tree must pass every
 # case. The Rust tree is run three times; every run must report the same case count
 # as the bash tree and fail exactly the cases in PINNED below, no more and no fewer,
@@ -36,7 +36,7 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
 scratch="${MX_SCRATCH:-$HOME/.cache/magent-wt-scratch/p2a}"
-files=(run-backends.sh run-cadence-lock.sh run-classify.sh run-identity.sh run-lifecycle.sh run-prompt.sh run-start.sh)
+files=(run-backends.sh run-cadence-lock.sh run-classify.sh run-identity.sh run-lifecycle.sh run-overdue.sh run-prompt.sh run-start.sh)
 
 # case name | decision and reason
 PINNED=(

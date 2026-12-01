@@ -543,6 +543,46 @@ except Exception: pass' "$_f" 2>/dev/null)"
         fi
     done
     [ "$_dead" = 0 ] && green "every task has completed since its last failure"
+    # A task that never started leaves no failed-<task>.json, so the check above cannot see it
+    # (magent#335). A task is overdue when its last success is older than its own timer allows:
+    # two firings of the schedule that the cadence gate lets through, plus TimeoutStartSec and
+    # RandomizedDelaySec. A timer that cannot run, or cannot be read, is red at once. When
+    # last-<task>.json does not exist, the timer stamp install.sh --timers writes, or the state
+    # directory, says how long the task has been waiting. The decision and the reading of the
+    # disk live in lib/profile.sh and are shared with lib/run.sh.
+    if [ -z "${TASKS:-}" ]; then
+        :
+    elif ! maintainer_overdue_session; then
+        yellow "no systemd user session, so no task was checked for being overdue" \
+               "the Scheduler section above says how to get one"
+    else
+        if ! _ov_rows="$(maintainer_overdue_scan "$st" "$profile" "$(date +%s)")"; then
+            red "the overdue-task check could not read the profile's tasks" "run the doctor again with bash -x"
+            _ov_rows=""
+        fi
+        _ov_judged=0; _ov_found=0
+        while IFS= read -r _ov_row; do
+            [ -n "$_ov_row" ] || continue
+            IFS=$'\t' read -r _t _verdict _ _ _ _unit _ <<<"$_ov_row"
+            _ov_found=$((_ov_found+1))
+            case "$_verdict" in
+                ok) _ov_found=$((_ov_found-1)); _ov_judged=$((_ov_judged+1)) ;;
+                overdue|stale)
+                    red "$(maintainer_overdue_text "$_ov_row")" \
+                        "systemctl --user status $_unit, then $share/run.sh $profile $_t" ;;
+                timer)
+                    red "$(maintainer_overdue_text "$_ov_row")" \
+                        "systemctl --user status $_unit, then ./install.sh --timers" ;;
+                minbad)
+                    red "$(maintainer_overdue_text "$_ov_row")" \
+                        "set MIN_HOURS_$_t in profiles/$profile/profile.env to a whole number of hours, or 0 for no gate" ;;
+                *)
+                    yellow "$(maintainer_overdue_text "$_ov_row")" "$share/run.sh $profile $_t" ;;
+            esac
+        done <<<"$_ov_rows"
+        [ "$_ov_found" = 0 ] && [ "$_ov_judged" -gt 0 ] \
+            && green "$_ov_judged task(s) completed within the limit their timers set"
+    fi
 else yellow "no state yet; the first run creates it" ""; fi
 
 printf '\n\033[1mDeployed code\033[0m\n'

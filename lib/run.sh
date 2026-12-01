@@ -134,15 +134,36 @@ min_gate() {
     [ "$min" = 0 ] && return 0
     local f="$STATE_DIR/state/last-$task.json"
     [ -f "$f" ] || return 0
-    local last now age
+    local last now age tol
     last="$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null || echo 0)"
     now="$(date +%s)"
     age=$(( (now - last) / 3600 ))
+    # Whole hours are the cheap test, and a skip has to survive the exact one. The timer fires up
+    # to RandomizedDelaySec early or late, so a task whose MIN_HOURS equals its interval met a
+    # last success a few minutes short of it on every other tick and skipped (magent#335): the
+    # tolerance is that delay. A non-numeric minimum complains on the line above and falls open.
     if [ "$age" -lt "$min" ]; then
+        tol="$(maintainer_gate_tolerance "$profile" "$task")"
+        [ $(( now - last + tol )) -lt $(( min * 3600 )) ] || return 0
+        record_check "$now" "cadence"
         printf 'skipped: %s last ran %dh ago, minimum is %dh%s (MAINTAINER_FORCE=1 overrides)\n' \
             "$task" "$age" "$min" "${1:+, $1}"
         exit 0
     fi
+}
+
+# state/last-<task>.json is the last SUCCESS and state/checked-<task>.json is the last CHECK: a
+# run that looked at the task and decided not to start, here or when a later gate finds nothing
+# changed (magent#334), writes only the second. The doctor and the overdue check of every run
+# read last-<task>.json alone, so a task that is checked and never succeeds still goes red; the
+# finding shows the check beside the success. A write that fails costs the line in the finding.
+record_check() {  # $1 = epoch seconds, $2 = why the run did not start
+    local f="$STATE_DIR/state/checked-$task.json"
+    mkdir -p "$STATE_DIR/state" 2>/dev/null || return 0
+    printf '{"task": "%s", "skipped": "%s"}\n' "$task" "$2" > "$f.$$.tmp" 2>/dev/null \
+        && touch -d "@$1" "$f.$$.tmp" 2>/dev/null && mv -f "$f.$$.tmp" "$f" 2>/dev/null \
+        || rm -f "$f.$$.tmp" 2>/dev/null
+    return 0
 }
 # Read once into a shell variable, because the gate is consulted a second time
 # after the lock and MAINTAINER_FORCE is unset before then.
@@ -292,6 +313,83 @@ alert() {
     fi
 }
 
+# Tasks of this profile that have stopped (magent#335).
+#
+# `alert` speaks when a run fails. A task whose timer never fired, or fired into a
+# closed laptop for a week, fails nothing and so says nothing: its last success
+# gets older. Every run therefore judges the OTHER tasks of its profile with the
+# decision maintainer-doctor uses (lib/profile.sh maintainer_overdue_scan: the last success
+# against the limit the task's own timer sets, and a timer that cannot run or be read),
+# tells the desktop, and leaves the finding on the first line of its own report. It runs
+# before anything that needs the network, because a run that cannot reach GitHub exits 75
+# and an overdue task is most often overdue for that very reason.
+overdue_lines=""
+
+# A popup for a task goes out at most once a day. The mark is the mtime of
+# state/overdue-<task>.notified, stamped with the clock the decision used. There is no lock:
+# two runs that start in the same second can both pass the check and raise one popup each.
+overdue_claim() {  # $1 = task; succeeds when this run may raise the popup, and records that it did
+    local mark="$STATE_DIR/state/overdue-$1.notified" now last
+    now="$(date +%s)"
+    if [ -f "$mark" ]; then last=$((now - $(maintainer_overdue_mtime "$mark"))); else last=missing; fi
+    [ "$(maintainer_overdue_notify_due "$last")" = send ] || return 1
+    # A mark that cannot be written costs a popup per run, which beats a swallowed one.
+    mkdir -p "$STATE_DIR/state" 2>/dev/null
+    touch -d "@$now" "$mark" 2>/dev/null \
+        || printf 'run.sh: could not record the overdue popup for %s in %s\n' "$1" "$mark" >>"$log"
+    return 0
+}
+
+overdue_alert() {  # $1 = task, $2 = the finding, $3 = its timer unit
+    notify critical "maintainer · $profile $1 · OVERDUE" "$2" "fix  systemctl --user status $3" "log  $log"
+    if [ -n "${MAINTAINER_ALERT_CMD:-}" ]; then
+        if ! MAINTAINER_ALERT_TASK="$profile/$1" MAINTAINER_ALERT_LOG="$log" \
+             sh -c "$MAINTAINER_ALERT_CMD" "$0" "$2" >>"$log" 2>&1; then
+            printf 'run.sh: MAINTAINER_ALERT_CMD failed; the finding is in this log and in the report\n' >>"$log"
+        fi
+    fi
+}
+
+overdue_check() {
+    local rows row t verdict unit text
+    # Without a systemd user session there are no timers to read, and maintainer-doctor says so.
+    [ -n "${TASKS:-}" ] && maintainer_overdue_session || return 0
+    if ! rows="$(maintainer_overdue_scan "$STATE_DIR" "$profile" "$(date +%s)" "$task")"; then
+        printf 'run.sh: the overdue check could not read the profile, so no other task was judged\n' >>"$log"
+        return 0
+    fi
+    while IFS= read -r row; do
+        [ -n "$row" ] || continue
+        IFS=$'\t' read -r t verdict _ _ _ unit _ <<<"$row"
+        case "$verdict" in
+            overdue|stale|timer|minbad)
+                text="$(maintainer_overdue_text "$row")"
+                overdue_lines="$overdue_lines$text"$'\n'
+                printf 'overdue: %s\n' "$text" >>"$log"
+                if overdue_claim "$t"; then
+                    overdue_alert "$t" "$text" "$unit"
+                else
+                    printf 'overdue: %s was reported less than a day ago, so no popup\n' "$t" >>"$log"
+                fi ;;
+        esac
+    done <<<"$rows"
+}
+
+# The finding goes on the first line of the report once the run has closed it. Before
+# `finish` it would hide the placeholder from the check that refuses a report nobody
+# wrote, and would count the heading as body. The index line `finish` writes counts the
+# report as it was then, one line per finding short of the file.
+overdue_stamp_report() {  # $1 = the report
+    local tmp="$1.overdue.$$"
+    [ -n "$overdue_lines" ] && [ -f "$1" ] || return 0
+    if { sed 's/^/> /' <<<"${overdue_lines%$'\n'}"; printf '\n'; cat "$1"; } >"$tmp" && mv -f "$tmp" "$1"; then
+        printf 'overdue: the finding is on the first line of %s\n' "$1" >>"$log"
+    else
+        rm -f "$tmp"
+        printf 'run.sh: could not write the overdue finding into %s\n' "$1" >>"$log"
+    fi
+}
+
 # Rehearsal: the agent does the whole run and reaches nobody.
 #
 # A first run that posts is the reason people do not try an unattended
@@ -349,6 +447,7 @@ export MAINTAINER_VERSION MAINTAINER_COMMIT
     echo "=== run.sh $profile/$task $(date -Is) ==="
     echo "maintainer=$MAINTAINER_VERSION backend=$(backend_name) model=$model log=$log"
 } >>"$log"
+[ "$show" = 1 ] || overdue_check
 
 if [ "$show" = 0 ] && ! msg="$(backend_check)"; then
     alert "backend $BACKEND unusable: $msg"
@@ -813,6 +912,8 @@ if [ "$finish_rc" -ne 0 ]; then
     fi
     exit 1
 fi
+
+overdue_stamp_report "$STATE_DIR/runs/$run_id.md"
 
 # 5. Say what happened, to a person. An unattended agent that only ever speaks
 #    when it fails trains its owner to read every notification as bad news, and

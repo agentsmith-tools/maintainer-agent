@@ -9,7 +9,7 @@
 #                               that fail only on the Rust tree
 #
 # Phase 1. tests/run-characterization.sh runs doctor-core.sh,
-# doctor-ci-scheduler-podman.sh and doctor-sandbox-audit.sh. The bash tree must pass
+# doctor-ci-scheduler-podman.sh, doctor-sandbox-audit.sh and doctor-overdue.sh. The bash tree must pass
 # every case. The Rust tree is run three times; every run must report the same case
 # count as the bash tree and fail exactly the cases in PINNED below, no more and no
 # fewer, and the three runs must agree. A pinned case that starts passing is as much
@@ -32,7 +32,7 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
 scratch="${MX_SCRATCH:-$HOME/.cache/magent-wt-scratch/p1i}"
-files=(doctor-core.sh doctor-ci-scheduler-podman.sh doctor-sandbox-audit.sh)
+files=(doctor-core.sh doctor-ci-scheduler-podman.sh doctor-sandbox-audit.sh doctor-overdue.sh)
 
 PINNED=(
 "identity: no gh on PATH fails with 'gh not installed' and skips the workflow check"

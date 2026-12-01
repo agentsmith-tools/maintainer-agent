@@ -7,6 +7,60 @@
     reason = "the steps of one pass are split over files and share one vocabulary"
 )]
 use super::*;
+use mx_profile::overdue::{self, Systemd};
+
+/// The mtime of a path in whole seconds, when it passes `keep` (the shell test `-f`, `-d` or
+/// `-e` that the bash puts in front of its `stat`).
+pub(super) fn mtime_secs(path: &Path, keep: fn(&std::fs::Metadata) -> bool) -> Option<i64> {
+    let meta = std::fs::metadata(path).ok().filter(keep)?;
+    let since = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_secs()).ok()
+}
+
+/// `touch -d "@$when" path`: creates the file when it is missing and sets its mtime.
+pub(super) fn touch_at(path: &Path, when: i64) -> std::io::Result<()> {
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let at = std::time::UNIX_EPOCH
+        + std::time::Duration::from_secs(u64::try_from(when.max(0)).unwrap_or(0));
+    file.set_modified(at)
+}
+
+/// `overdue::Systemd` over the run's own process port.
+struct RunSystemd<'a> {
+    exec: &'a Exec,
+}
+
+impl RunSystemd<'_> {
+    /// The text of a call that succeeded, or the first line of why it did not, the way the
+    /// bash reads `$(cmd 2>&1)`.
+    fn answer(&self, argv: &[&str]) -> Result<String, String> {
+        let done = self.exec.capture(argv, &[]);
+        if done.ok() {
+            return Ok(done.stdout_text());
+        }
+        let program = argv[0];
+        let said =
+            if done.started { done.merged() } else { format!("{program}: command not found") };
+        Err(format!("{program} exited {}: {}", done.rc, said.lines().next().unwrap_or("")))
+    }
+}
+
+impl Systemd for RunSystemd<'_> {
+    fn show(&self, unit: &str, props: &[&str]) -> Result<String, String> {
+        let mut argv = vec!["systemctl", "--user", "show", "--timestamp=unix", unit];
+        for prop in props {
+            argv.push("-p");
+            argv.push(prop);
+        }
+        self.answer(&argv)
+    }
+
+    fn calendar(&self, spec: &str, now: i64) -> Result<String, String> {
+        let iterations = format!("--iterations={}", overdue::ITERATIONS);
+        let base = format!("--base-time=@{now}");
+        self.answer(&["systemd-analyze", "calendar", &iterations, &base, spec])
+    }
+}
 
 /// `sed -n 's/^KEY=//p'` over a file's text, read by a command substitution: the
 /// matching lines joined by newlines, NUL bytes dropped, trailing newlines gone.
@@ -157,6 +211,193 @@ impl Pass<'_, '_> {
         }
     }
 
+    // ----- the overdue check (magent#335) ----------------------------------------
+
+    /// `maintainer_overdue_session`: `command -v systemctl` and a user session that answers.
+    fn systemd_session(&self) -> bool {
+        self.host().on_path("systemctl")
+            && self.exec.capture(&["systemctl", "--user", "show-environment"], &[]).ok()
+    }
+
+    /// `overdue_check`: judges every other task of the profile with the decision
+    /// maintainer-doctor uses, tells the desktop, and keeps the findings for the report.
+    /// Without a systemd user session there are no timers to read and the doctor says so.
+    fn overdue_check(&mut self) {
+        let tasks = self.var("TASKS").unwrap_or_default().to_string();
+        if tasks.is_empty() || !self.systemd_session() {
+            return;
+        }
+        let now = self.now();
+        let state = self.state_dir.join("state");
+        let stamps = PathBuf::from(self.exec.env.get("HOME").unwrap_or_default())
+            .join(".local/share/systemd/timers");
+        let last = |task: &str| {
+            mtime_secs(&state.join(format!("last-{task}.json")), std::fs::Metadata::is_file)
+        };
+        let checked = |task: &str| {
+            mtime_secs(&state.join(format!("checked-{task}.json")), std::fs::Metadata::is_file)
+        };
+        let stamp = |task: &str| {
+            let unit = overdue::timer_unit(&self.profile, task);
+            mtime_secs(&stamps.join(format!("stamp-{unit}")), |_| true)
+        };
+        let disk = overdue::Disk {
+            now,
+            last: &last,
+            checked: &checked,
+            stamp: &stamp,
+            state_dir: mtime_secs(&self.state_dir, std::fs::Metadata::is_dir),
+        };
+        let min_of =
+            |task: &str| self.var(&format!("MIN_HOURS_{task}")).unwrap_or_default().to_string();
+        let sys = RunSystemd { exec: &self.exec };
+        let rows = overdue::scan(&tasks, &min_of, &self.profile, Some(&self.task), &disk, &sys);
+        for row in rows.iter().filter(|row| row.is_finding()) {
+            let text = overdue::text(row);
+            self.append_log(&format!("overdue: {text}\n"));
+            self.overdue_lines.push(text.clone());
+            if self.overdue_claim(&row.task) {
+                self.overdue_alert(&row.task, &text, &row.unit);
+            } else {
+                self.append_log(&format!(
+                    "overdue: {} was reported less than a day ago, so no popup\n",
+                    row.task
+                ));
+            }
+        }
+    }
+
+    /// `maintainer_gate_tolerance`: `RandomizedDelaySec` of this task's timer in whole seconds,
+    /// 0 when the timer cannot be read, which leaves the cadence gate as it always was.
+    pub(super) fn gate_tolerance(&self) -> i64 {
+        if !self.host().on_path("systemctl") {
+            return 0;
+        }
+        let unit = overdue::timer_unit(&self.profile, &self.task);
+        let shown = self.exec.capture(
+            &[
+                "systemctl",
+                "--user",
+                "show",
+                "--timestamp=unix",
+                &unit,
+                "-p",
+                "RandomizedDelayUSec",
+            ],
+            &[],
+        );
+        if !shown.ok() {
+            return 0;
+        }
+        overdue::prop(&shown.stdout_text(), "RandomizedDelayUSec")
+            .and_then(overdue::parse_span)
+            .unwrap_or(0)
+    }
+
+    /// `record_check`: `state/checked-<task>.json`, the last time a run looked at the task and did
+    /// not start it. Written beside `last-<task>.json`, never over it, with the clock the gate used.
+    /// A write that fails costs the line "last check" in a finding and nothing else.
+    pub(super) fn record_check(&self, now: i64, why: &str) {
+        let dir = self.state_dir.join("state");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let file = dir.join(format!("checked-{}.json", self.task));
+        let tmp = dir.join(format!("checked-{}.json.{}.tmp", self.task, std::process::id()));
+        let body = format!("{{\"task\": \"{}\", \"skipped\": \"{why}\"}}\n", self.task);
+        let written = std::fs::write(&tmp, body)
+            .and_then(|()| touch_at(&tmp, now))
+            .and_then(|()| std::fs::rename(&tmp, &file));
+        if written.is_err() {
+            drop(std::fs::remove_file(&tmp));
+        }
+    }
+
+    /// A popup for a task goes out at most once a day. The mark is the mtime of
+    /// `state/overdue-<task>.notified`, stamped with the clock the decision used. There is no
+    /// lock: two runs that start in the same second can both pass and raise one popup each.
+    fn overdue_claim(&mut self, task: &str) -> bool {
+        let dir = self.state_dir.join("state");
+        let mark = dir.join(format!("overdue-{task}.notified"));
+        let now = self.now();
+        let last = mtime_secs(&mark, std::fs::Metadata::is_file).map(|at| now - at);
+        if !overdue::notify_due(last) {
+            return false;
+        }
+        // A mark that cannot be written costs a popup per run, which beats a swallowed one.
+        drop(std::fs::create_dir_all(&dir));
+        if touch_at(&mark, now).is_err() {
+            self.append_log(&format!(
+                "run.sh: could not record the overdue popup for {task} in {}\n",
+                mark.display()
+            ));
+        }
+        true
+    }
+
+    /// The same critical popup as a failure, and the same site hook, for an overdue task.
+    fn overdue_alert(&mut self, task: &str, text: &str, unit: &str) {
+        let title = format!("maintainer · {} {task} · OVERDUE", self.profile);
+        let fix = format!("fix  systemctl --user status {unit}");
+        let log_line = format!("log  {}", self.log().display());
+        self.notify("critical", &title, &toast_body(&[text, &fix, &log_line]));
+        let hook = self.var_or("MAINTAINER_ALERT_CMD", "").to_string();
+        if hook.is_empty() {
+            return;
+        }
+        let who = format!("{}/{task}", self.profile);
+        let log = self.log();
+        let log_text = log.to_string_lossy().into_owned();
+        let argv0 = self.argv0.clone();
+        let rc = self.exec.to_log(
+            &["sh", "-c", &hook, &argv0, text],
+            &[("MAINTAINER_ALERT_TASK", &who), ("MAINTAINER_ALERT_LOG", &log_text)],
+            &log,
+        );
+        if rc != 0 {
+            self.append_log(
+                "run.sh: MAINTAINER_ALERT_CMD failed; the finding is in this log and in the report\n",
+            );
+        }
+    }
+
+    /// The findings go on the first lines of the report once the run has closed it. Before
+    /// `finish` they would hide the placeholder from the check that refuses a report nobody
+    /// wrote, and would count the heading as body. The index line `finish` writes counts the
+    /// report as it was then, one line per finding short of the file.
+    pub(super) fn overdue_stamp_report(&mut self) {
+        if self.overdue_lines.is_empty() {
+            return;
+        }
+        let report = self.state_dir.join("runs").join(format!("{}.md", self.run_id));
+        if !std::fs::metadata(&report).is_ok_and(|meta| meta.is_file()) {
+            return;
+        }
+        let mut stamped = Vec::new();
+        for line in &self.overdue_lines {
+            stamped.extend_from_slice(format!("> {line}\n").as_bytes());
+        }
+        stamped.push(b'\n');
+        let tmp = PathBuf::from(format!("{}.overdue.{}", report.display(), std::process::id()));
+        let written = std::fs::read(&report).and_then(|body| {
+            stamped.extend_from_slice(&body);
+            std::fs::write(&tmp, &stamped)?;
+            std::fs::rename(&tmp, &report)
+        });
+        if written.is_ok() {
+            self.append_log(&format!(
+                "overdue: the finding is on the first line of {}\n",
+                report.display()
+            ));
+        } else {
+            drop(std::fs::remove_file(&tmp));
+            self.append_log(&format!(
+                "run.sh: could not write the overdue finding into {}\n",
+                report.display()
+            ));
+        }
+    }
+
     // ----- lines 302 to 368 ------------------------------------------------------
 
     pub(super) fn backend_ctx(&self) -> BackendCtx {
@@ -279,6 +520,12 @@ impl Pass<'_, '_> {
             self.log().display()
         );
         self.append_log(&header);
+        // Judge the other tasks of this profile before anything that needs the network:
+        // a run that cannot reach GitHub exits 75, and a task is most often overdue for
+        // that very reason (magent#335).
+        if !self.show {
+            self.overdue_check();
+        }
     }
 
     fn check_backend(&mut self) -> Flow {

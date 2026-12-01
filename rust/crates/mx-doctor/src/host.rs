@@ -410,6 +410,7 @@ enum Node {
 #[derive(Debug, Default)]
 pub struct FakeHost {
     nodes: Mutex<BTreeMap<String, Node>>,
+    dir_mtimes: Mutex<BTreeMap<String, i64>>,
     unreadable: Mutex<BTreeMap<String, String>>,
     temp_counter: Mutex<u32>,
     removed: Mutex<Vec<String>>,
@@ -437,6 +438,12 @@ impl FakeHost {
             at.push_str(part);
             nodes.entry(at.clone()).or_insert(Node::Dir);
         }
+    }
+
+    /// Gives a directory a modification time, as `touch -d` does. Directories made by
+    /// [`FakeHost::dir`] otherwise read as written at the epoch.
+    pub fn set_dir_mtime(&self, path: &str, mtime: i64) {
+        Self::lock(&self.dir_mtimes).insert(path.trim_end_matches('/').to_string(), mtime);
     }
 
     /// Creates a file with a modification time, making its parents.
@@ -504,7 +511,8 @@ impl HostFs for FakeHost {
         match Self::lock(&self.nodes).get(key) {
             None => Stat::missing(),
             Some(Node::Dir) => {
-                Stat { kind: Kind::Dir, executable: true, writable: !read_only, mtime: (0, 0) }
+                let mtime = Self::lock(&self.dir_mtimes).get(key).copied().unwrap_or(0);
+                Stat { kind: Kind::Dir, executable: true, writable: !read_only, mtime: (mtime, 0) }
             }
             Some(Node::File { executable, writable, mtime, .. }) => Stat {
                 kind: Kind::File,

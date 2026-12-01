@@ -133,7 +133,8 @@ rc=0; [ -e "$d/$key.rc" ] && rc="$(cat "$d/$key.rc")"
 exit "$rc"
 STUB
 
-    # systemctl: three calls, each answered from a file.
+    # systemctl: calls answered from files. `show` is asked by the overdue check (magent#335),
+    # for a timer and for its service, and each unit has its own key: sc-show.<unit>.
     dr_stub_file systemctl <<'STUB'
 #!/usr/bin/env bash
 a="${CZ_CASE_DIR:?}/ans"
@@ -143,6 +144,7 @@ case "${1:-} ${2:-}" in
     "--user show-environment") key="sc-env" ;;
     "--user list-timers")      key="sc-timers" ;;
     "--user list-unit-files")  key="sc-units" ;;
+    "--user show")             key="sc-show.${4:-}" ;;
     *) key="" ;;
 esac
 if [ -z "$key" ] || [ ! -e "$a/$key.rc" ]; then

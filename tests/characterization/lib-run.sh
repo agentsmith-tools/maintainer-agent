@@ -190,8 +190,23 @@ printf '%s\n' "$*" >> "${CZ_CASE_DIR:?}/flock.calls"
 rc=0; [ -e "$CZ_CASE_DIR/flock.rc" ] && rc="$(cat "$CZ_CASE_DIR/flock.rc")"
 exit "$rc"
 STUB
+    # systemctl: a host with no user session unless the case plans one (magent#335). The overdue
+    # check and the cadence gate ask `systemctl --user` for the timers; without a session they
+    # skip, which is what every case that does not care about timers needs. A case that does
+    # writes sc/session, and sc/<unit> for each unit it wants `show` to answer.
+    cat > "$RZ_STUBS/systemctl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${CZ_CASE_DIR:?}/systemctl.calls"
+d="$CZ_CASE_DIR/sc"
+case "${1:-} ${2:-}" in
+    "--user show-environment") [ -e "$d/session" ] && exit 0 ;;
+    "--user show") [ "${3:-}" = --timestamp=unix ] && [ -e "$d/${4:-}" ] && { cat "$d/$4"; exit 0; } ;;
+esac
+echo "Failed to connect to bus: No medium found" >&2
+exit 1
+STUB
     local s
-    for s in gh maintainer backend notify-send loginctl sleep date flock; do
+    for s in gh maintainer backend notify-send loginctl sleep date flock systemctl; do
         bash -n "$RZ_STUBS/$s" || { echo "run characterization: stub $s does not parse" >&2; exit 2; }
         chmod +x "$RZ_STUBS/$s"
     done
@@ -235,10 +250,10 @@ rz_setup() {
     printf '%s\n' "$RZ_EPOCH" > "$CZ_CASE/now"
     : > "$CZ_CASE/gh/envlog"
     local s
-    for s in gh notify-send loginctl sleep date flock; do cp "$RZ_STUBS/$s" "$CZ_CASE/bin/$s"; done
+    for s in gh notify-send loginctl sleep date flock systemctl; do cp "$RZ_STUBS/$s" "$CZ_CASE/bin/$s"; done
+    mkdir -p "$CZ_CASE/sc"; : > "$CZ_CASE/systemctl.calls"
     for s in claude codex opencode cursor-agent; do cp "$RZ_STUBS/backend" "$CZ_CASE/bin/$s"; done
     cp "$RZ_STUBS/maintainer" "$RZ_HOME/.local/bin/maintainer"
-    cz_stub_tool systemctl
     rz_profile_write
     # What the real tools would print, so a case that does not care still gets a
     # run that works from the first call to the last.

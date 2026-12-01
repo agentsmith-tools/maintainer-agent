@@ -10,6 +10,9 @@
 //!   `maintainer_failure_shapes_path`.
 //! - [`table`] reads `lib/failure-shapes.json` the way the bash reads it, quirks
 //!   included.
+//! - [`overdue`] is the `maintainer_overdue_*` functions: whether a task has stopped, judged
+//!   from `last-<task>.json`, the timer stamp and the state directory against the limit its own
+//!   systemd timer sets, and whether that timer can run at all.
 //!
 //! The behaviour is the bash's, byte for byte, and each quirk that is kept has a
 //! test whose name says it and whose comment names the plan decision. Where the
@@ -41,6 +44,7 @@
 
 pub mod classify;
 pub mod load;
+pub mod overdue;
 pub mod scrub;
 mod shell;
 pub mod table;

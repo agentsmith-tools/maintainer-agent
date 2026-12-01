@@ -6,6 +6,7 @@ use crate::pyval;
 use crate::report::Item;
 use crate::text;
 use mx_core::Fact;
+use mx_profile::overdue::{self, Outcome};
 use serde_json::Value;
 
 pub use crate::pyval::Crash;
@@ -353,7 +354,135 @@ fn tasks_check(ctx: &Ctx<'_>, out: &mut Out, st: &str) -> Result<(), Stop> {
     if dead == 0 {
         out.add(Item::ok("every task has completed since its last failure"));
     }
+    overdue_check(ctx, out, st);
     Ok(())
+}
+
+/// `mx_profile::overdue::Systemd` over the doctor's process port.
+struct HostSystemd<'a> {
+    ctx: &'a Ctx<'a>,
+}
+
+impl HostSystemd<'_> {
+    /// The text of a call that succeeded, or the first line of why it did not, the way the bash
+    /// reads `$(cmd 2>&1)`.
+    fn answer(&self, argv: &[&str]) -> Result<String, String> {
+        let program = argv[0];
+        let Some(call) = self.ctx.run(argv, limit::QUICK) else {
+            return Err(format!("{program} exited 127: {program}: command not found"));
+        };
+        if call.ok() {
+            return Ok(text::lossless(&call.stdout));
+        }
+        let mut said = call.stdout.clone();
+        said.extend_from_slice(&call.stderr);
+        let said = text::lossless(&said);
+        Err(format!("{program} exited {}: {}", call.code, said.lines().next().unwrap_or("")))
+    }
+}
+
+impl overdue::Systemd for HostSystemd<'_> {
+    fn show(&self, unit: &str, props: &[&str]) -> Result<String, String> {
+        let mut argv = vec!["systemctl", "--user", "show", "--timestamp=unix", unit];
+        for prop in props {
+            argv.push("-p");
+            argv.push(prop);
+        }
+        self.answer(&argv)
+    }
+
+    fn calendar(&self, spec: &str, now: i64) -> Result<String, String> {
+        let iterations = format!("--iterations={}", overdue::ITERATIONS);
+        let base = format!("--base-time=@{now}");
+        self.answer(&["systemd-analyze", "calendar", &iterations, &base, spec])
+    }
+}
+
+/// A task that never started leaves no failed-<task>.json, so the check above cannot see
+/// it (magent#335). A task is overdue when its last success is older than its own timer
+/// allows: two firings of the schedule the cadence gate lets through, plus `TimeoutStartSec`
+/// and `RandomizedDelaySec`. A timer that cannot run, or cannot be read, is red at once. A
+/// missing last-<task>.json is judged by the timer stamp, then by the state directory. The
+/// decision is `mx_profile::overdue`, the same code `mx-run` runs at the start of a pass.
+fn overdue_check(ctx: &Ctx<'_>, out: &mut Out, st: &str) {
+    let tasks = ctx.settings.get("TASKS");
+    if tasks.is_empty() {
+        return;
+    }
+    let session = ctx.command_v("systemctl").is_some()
+        && ctx
+            .run(&["systemctl", "--user", "show-environment"], limit::QUICK)
+            .is_some_and(|call| call.ok());
+    if !session {
+        out.add(Item::warn(
+            "no systemd user session, so no task was checked for being overdue",
+            "the Scheduler section above says how to get one",
+        ));
+        return;
+    }
+    let state_dir = format!("{st}/state");
+    let stamps = format!("{}/.local/share/systemd/timers", ctx.env.home);
+    let file_mtime = |name: String| {
+        let stat = ctx.host.stat(&format!("{state_dir}/{name}"));
+        stat.is_file().then_some(stat.mtime.0)
+    };
+    let last = |task: &str| file_mtime(format!("last-{task}.json"));
+    let checked = |task: &str| file_mtime(format!("checked-{task}.json"));
+    let stamp = |task: &str| {
+        let unit = overdue::timer_unit(ctx.profile, task);
+        let stat = ctx.host.stat(&format!("{stamps}/stamp-{unit}"));
+        stat.exists().then_some(stat.mtime.0)
+    };
+    let state = ctx.host.stat(st);
+    let disk = overdue::Disk {
+        now: i64::try_from(ctx.clock.now_unix()).unwrap_or(0),
+        last: &last,
+        checked: &checked,
+        stamp: &stamp,
+        state_dir: state.is_dir().then_some(state.mtime.0),
+    };
+    let min_of = |task: &str| ctx.settings.get(&format!("MIN_HOURS_{task}")).to_string();
+    let sys = HostSystemd { ctx };
+    let rows = overdue::scan(tasks, &min_of, ctx.profile, None, &disk, &sys);
+    let (mut judged, mut found) = (0u32, 0u32);
+    for row in &rows {
+        let said = overdue::text(row);
+        let status = format!("systemctl --user status {}", row.unit);
+        match &row.outcome {
+            Outcome::Ok { .. } => judged += 1,
+            Outcome::Overdue { .. } | Outcome::Stale { .. } => {
+                found += 1;
+                out.add(Item::fail(
+                    said,
+                    format!("{status}, then {}/run.sh {} {}", ctx.share, ctx.profile, row.task),
+                ));
+            }
+            Outcome::Timer(_) => {
+                found += 1;
+                out.add(Item::fail(said, format!("{status}, then ./install.sh --timers")));
+            }
+            Outcome::MinBad(_) => {
+                found += 1;
+                out.add(Item::fail(
+                    said,
+                    format!(
+                        "set MIN_HOURS_{} in profiles/{}/profile.env to a whole number of hours, or 0 for no gate",
+                        row.task, ctx.profile
+                    ),
+                ));
+            }
+            Outcome::NoBasis => {
+                found += 1;
+                out.add(Item::warn(
+                    said,
+                    format!("{}/run.sh {} {}", ctx.share, ctx.profile, row.task),
+                ));
+            }
+        }
+    }
+    if found == 0 && judged > 0 {
+        out.add(Item::ok(format!("{judged} task(s) completed within the limit their timers set")));
+    }
 }
 
 /// What VERSION and the tree it names say.

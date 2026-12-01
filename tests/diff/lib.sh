@@ -102,6 +102,71 @@ mx_env_bytes() { MX_BYTES+=("$1=$2"); }
 # mx_path_add DIR: directory searched after the stubs and before the real tools.
 mx_path_add() { MX_PATH_EXTRA="$MX_PATH_EXTRA:$1"; }
 
+# --- the overdue check of maintainer-doctor (magent#335) ---------------------------------------
+# The doctor reads each task's timer with `systemctl --user show` and its schedule with
+# `systemd-analyze calendar`. systemctl is a stub that answers `show` from files under
+# $MX_WORK/sc, one per unit; systemd-analyze is the real tool, so the schedule is what systemd
+# prints and not a model of it. A host without it stops the recording: a scenario that did not
+# run its check would read as a match.
+
+# mx_overdue_setup: the real systemd-analyze on the path and the systemctl stub, with a user session.
+mx_overdue_setup() {
+    local real
+    real="$(PATH=/usr/local/bin:/usr/bin:/bin type -P systemd-analyze)" \
+        || mx_die "this host has no systemd-analyze, so the overdue scenarios cannot run"
+    mkdir -p "$MX_WORK/analyze" "$MX_WORK/sc"
+    ln -sf "$real" "$MX_WORK/analyze/systemd-analyze"
+    mx_path_add "$MX_WORK/analyze"
+    mx_stub systemctl "$(cat <<STUB
+case "\$*" in
+    '--user show --timestamp=unix '*)
+        if [ -e "$MX_WORK/sc/\$4" ]; then
+            # @AGO:N in a file is the time N seconds before this call, so a scenario can say "fired 49h ago".
+            awk -v now="\$(date +%s)" '{ if (match(\$0, /@AGO:[0-9]+/)) { n = substr(\$0, RSTART + 5, RLENGTH - 5); sub(/@AGO:[0-9]+/, "@" (now - n)) } print }' "$MX_WORK/sc/\$4"
+            exit 0
+        fi
+        echo 'Failed to connect to bus: No medium found' >&2; exit 1 ;;
+    '--user show-environment') [ ! -e "$MX_WORK/sc/no-session" ] || exit 1 ;;
+esac
+exit 0
+STUB
+)"
+}
+
+# mx_timer TASK [KEY=VALUE...]: the answers of `systemctl --user show` for the timer
+# maintainer@p-TASK.timer and its service. KEY is load, active, file, last, next, delay,
+# timeout or calendar (empty for no OnCalendar line); last=@AGO:N is N seconds before the call. review fires daily at 03:00, issues at
+# 06:00 and 18:00, every other task every 6 hours.
+mx_timer() {
+    local task="$1" load=loaded active=active file=enabled last="" next=@1900000000 delay timeout spec kv unit
+    shift
+    case "$task" in
+        review) spec='*-*-* 03:00:00'; delay=5min; timeout=3h ;;
+        issues) spec='*-*-* 06,18:00:00'; delay=10min; timeout=1h ;;
+        *)      spec='*-*-* 00/6:00:00'; delay=5min; timeout=2h ;;
+    esac
+    for kv in "$@"; do
+        case "${kv%%=*}" in
+            load) load="${kv#*=}" ;; active) active="${kv#*=}" ;; file) file="${kv#*=}" ;;
+            last) last="${kv#*=}" ;; next) next="${kv#*=}" ;; delay) delay="${kv#*=}" ;;
+            timeout) timeout="${kv#*=}" ;; calendar) spec="${kv#*=}" ;;
+            *) mx_die "mx_timer: unknown key ${kv%%=*}" ;;
+        esac
+    done
+    unit="maintainer@p-$task"
+    {
+        printf 'LoadState=%s\nActiveState=%s\nUnitFileState=%s\nLastTriggerUSec=%s\nNextElapseUSecRealtime=%s\nRandomizedDelayUSec=%s\nUnit=%s.service\n' \
+            "$load" "$active" "$file" "$last" "$next" "$delay" "$unit"
+        [ -z "$spec" ] || printf 'TimersCalendar={ OnCalendar=%s ; next_elapse=Mon 2030-01-01 00:00:00 UTC }\n' "$spec"
+    } > "$MX_WORK/sc/$unit.timer"
+    printf 'TimeoutStartUSec=%s\n' "$timeout" > "$MX_WORK/sc/$unit.service"
+}
+
+# mx_ov_profile LINE...: lines appended to the deployed profile.
+mx_ov_profile() { printf "%s\n" "$@" >> "$MX_HOME/.local/share/maintainer/profiles/p/profile.env"; }
+# mx_ov_age FILE HOURS: the file's mtime, HOURS hours and 20 minutes ago (created with {} when missing).
+mx_ov_age() { mkdir -p "$(dirname "$1")"; [ -e "$1" ] || printf "{}\n" > "$1"; touch -d "@$(( $(date +%s) - $2 * 3600 - 1200 ))" "$1"; }
+
 # The environment maintainer-merge and maintainer-repo read when run.sh is not
 # the caller: the five names the loader wants, a fixed signing key, and PROD_GLOBS.
 mx_merge_env() {

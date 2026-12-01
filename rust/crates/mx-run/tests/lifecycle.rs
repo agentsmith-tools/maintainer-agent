@@ -93,6 +93,20 @@ fn key_of(argv: &[String]) -> String {
     match tool.as_str() {
         "gh" => format!("gh {} {}", word(1), word(2)),
         "maintainer" | "date" | "id" | "loginctl" => format!("{tool} {}", word(1)),
+        // `systemctl --user show-environment`, the delay the cadence gate reads, and the
+        // timer and the service the overdue check reads, each by its unit.
+        "systemctl" if word(2) == "show-environment" => "systemctl env".to_string(),
+        "systemctl" if argv.last().is_some_and(|last| last == "RandomizedDelayUSec") => {
+            "systemctl delay".to_string()
+        }
+        "systemctl" if argv.last().is_some_and(|last| last == "TimeoutStartUSec") => {
+            format!("systemctl timeout {}", word(4))
+        }
+        "systemctl" => format!("systemctl timer {}", word(4)),
+        // The schedule it was asked about is the last word.
+        "systemd-analyze" => {
+            format!("systemd-analyze {}", argv.last().cloned().unwrap_or_default())
+        }
         _ => tool,
     }
 }
@@ -157,6 +171,10 @@ impl World {
         ] {
             self.fix(key, reply(0, ""));
         }
+        // No user session, and a timer whose delay cannot be read: the overdue check judges
+        // nothing and the cadence gate keeps no tolerance, until a test scripts a session.
+        self.fix("systemctl env", reply(1, ""));
+        self.fix("systemctl delay", reply(1, ""));
         self.fix("id -u", reply(0, "1000\n"));
         self.fix("id -un", reply(0, "fixture-user\n"));
     }
@@ -399,6 +417,12 @@ impl Fx {
         );
         put(tree.join("lib/prose-style.md"), "PROSE-STYLE rules\n");
         put(tree.join("VERSION"), "version=9.9.9\ncommit=abc1234\n");
+        // The overdue check asks for `systemctl` by `command -v`, so the fixture has one on the path
+        // it builds, whatever the machine running the tests has.
+        let systemctl = home.join(".local/bin/systemctl");
+        put(systemctl.clone(), "#!/bin/sh\n");
+        std::fs::set_permissions(&systemctl, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         put(
             tree.join("profiles/fx/profile.env"),
             "PROFILE_NAME=\"fx\"\nREPO_PATH=\"${MAINTAINER_REPO_PATH:-$HOME/.local/state/fx-maint/checkout}\"\nREPO_ORIGIN=\"${MAINTAINER_REPO_ORIGIN:-}\"\nREPO_SLUG=\"fx/repo\"\nMAINTAINER_NAME=\"Fixture Maintainer\"\nGH_ACCOUNT=\"fxacct\"\nSTATE_DIR=\"${MAINTAINER_STATE_DIR:-$HOME/.local/state/fx-maint}\"\nHELPER=\"$HOME/.local/bin/maintainer\"\nTASKS=\"review issues\"\nMODEL_review=\"opus\"\nMODEL_issues=\"opus\"\nMIN_HOURS_review=6\nMIN_HOURS_issues=36\nPOST=\"${MAINTAINER_POST:-on}\"\nPROSE_STYLE=\"${MAINTAINER_PROSE_STYLE:-stop-slop}\"\nBACKEND=\"${MAINTAINER_BACKEND:-claude}\"\nCLAIM_LABEL=\"\"\nPROD_GLOBS=\"bin/* lib/*\"\n",
@@ -580,6 +604,8 @@ fn a_clean_pass_makes_its_calls_in_the_order_of_the_bash_and_exits_zero() {
         [
             "date +%Y-%m-%dT%H-%M",
             "date -Is",
+            // The overdue check asks for a user session right after the header (magent#335).
+            "systemctl env",
             "flock",
             "maintainer run-lease",
             "gh auth switch",
@@ -690,7 +716,8 @@ fn a_task_that_ran_too_recently_is_skipped_with_exit_zero_and_nothing_is_touched
         "skipped: review last ran 1h ago, minimum is 6h (MAINTAINER_FORCE=1 overrides)\n"
     );
     assert_eq!(out.stderr, "");
-    assert_eq!(fx.keys(), ["date +%s"]);
+    // The skip asks for the timer's delay, which the default world cannot read.
+    assert_eq!(fx.keys(), ["date +%s", "systemctl delay"]);
     assert!(!fx.logs().exists(), "a skipped run made a log directory");
     assert!(!fx.state.join("run.lock").exists(), "a skipped run took the lock");
 }
@@ -710,6 +737,114 @@ fn a_stamp_exactly_the_minimum_old_runs_and_one_second_younger_skips() {
         "skipped: review last ran 5h ago, minimum is 6h (MAINTAINER_FORCE=1 overrides)\n"
     );
     assert!(fx.helper_args("start").is_empty());
+}
+
+#[test]
+fn a_skip_asks_the_timer_for_its_delay_and_runs_when_the_age_is_inside_it() {
+    let _turn = serial();
+    // 6 h minimum, 5 min delay: a success 5h56m ago is 4 min short and runs, 5h54m is 6 short and skips.
+    let fx = Fx::new("gate-delay-inside");
+    fx.world.fix("systemctl delay", reply(0, "RandomizedDelayUSec=5min\n"));
+    fx.last_ran("review", 6 * 3600 - 240);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.helper_args("start").len(), 1);
+    assert!(!fx.state.join("state/checked-review.json").exists());
+    let asked = &fx.calls_of("systemctl delay")[0].argv;
+    assert_eq!(
+        asked[..],
+        strings(&[
+            "systemctl",
+            "--user",
+            "show",
+            "--timestamp=unix",
+            "maintainer@fx-review.timer",
+            "-p",
+            "RandomizedDelayUSec"
+        ])[..]
+    );
+    let fx = Fx::new("gate-delay-outside");
+    fx.world.fix("systemctl delay", reply(0, "RandomizedDelayUSec=5min\n"));
+    fx.last_ran("review", 6 * 3600 - 301);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(
+        out.stdout,
+        "skipped: review last ran 5h ago, minimum is 6h (MAINTAINER_FORCE=1 overrides)\n"
+    );
+    assert!(fx.helper_args("start").is_empty());
+    // Exactly the delay short is on the line, and the line runs.
+    let fx = Fx::new("gate-delay-edge");
+    fx.world.fix("systemctl delay", reply(0, "RandomizedDelayUSec=5min\n"));
+    fx.last_ran("review", 6 * 3600 - 300);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.helper_args("start").len(), 1);
+}
+
+#[test]
+fn a_delay_that_cannot_be_read_or_has_no_time_leaves_the_gate_as_it_was() {
+    let _turn = serial();
+    for reply_text in [
+        reply(1, ""),
+        reply(0, "RandomizedDelayUSec=infinity\n"),
+        reply(0, "nonsense\n"),
+        reply(0, "RandomizedDelayUSec=0\n"),
+    ] {
+        let fx = Fx::new("gate-delay-unreadable");
+        fx.world.fix("systemctl delay", reply_text.clone());
+        fx.last_ran("review", 6 * 3600 - 1);
+        let out = fx.run(&["fx", "review"]);
+        assert!(out.stdout.starts_with("skipped: review last ran 5h ago"), "{reply_text:?}");
+    }
+}
+
+#[test]
+fn a_run_the_hour_test_lets_through_never_asks_the_timer() {
+    let _turn = serial();
+    let fx = Fx::new("gate-delay-not-asked");
+    fx.last_ran("review", 6 * 3600);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.calls_of("systemctl delay").is_empty());
+}
+
+#[test]
+fn a_skip_writes_checked_and_leaves_last_alone_and_the_second_gate_does_the_same() {
+    let _turn = serial();
+    let fx = Fx::new("gate-checked");
+    fx.last_ran("review", 3600);
+    let last_before = mtime_of(&fx.state.join("state/last-review.json"));
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    let checked = fx.state.join("state/checked-review.json");
+    assert_eq!(
+        std::fs::read_to_string(&checked).unwrap(),
+        "{\"task\": \"review\", \"skipped\": \"cadence\"}\n"
+    );
+    assert_eq!(mtime_of(&checked), EPOCH, "the record carries the clock the gate used");
+    assert_eq!(mtime_of(&fx.state.join("state/last-review.json")), last_before);
+    let leftovers: Vec<_> = std::fs::read_dir(fx.state.join("state"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            std::path::Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("tmp"))
+        })
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    // The gate after the lock writes it too.
+    let fx = Fx::new("gate-checked-second");
+    fx.last_ran("review", 72_000);
+    let stamp = fx.state.join("state/last-review.json");
+    fx.world.on_call(
+        "flock",
+        Box::new(move || {
+            let now = std::time::UNIX_EPOCH + Duration::from_secs(u64::try_from(EPOCH).unwrap());
+            std::fs::File::options().write(true).open(&stamp).unwrap().set_modified(now).unwrap();
+        }),
+    );
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.state.join("state/checked-review.json").exists());
+    // A run that starts writes none.
+    let fx = Fx::new("gate-checked-none");
+    fx.last_ran("review", 6 * 3600);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(!fx.state.join("state/checked-review.json").exists());
 }
 
 #[test]
@@ -2343,4 +2478,753 @@ fn an_unreadable_pre_lock_log_is_kept_because_nothing_was_appended_from_it() {
         std::fs::symlink_metadata(&pre_lock).is_ok(),
         "pre-lock log was deleted after its read failed"
     );
+}
+
+// ----- tasks that have stopped (magent#335) ----------------------------------------------------
+//
+// Every run judges the OTHER tasks of its profile against what their own timers allow: two
+// firings of the schedule the cadence gate lets through, plus `TimeoutStartSec` and
+// `RandomizedDelaySec`. A missing last-<task>.json is judged by the timer stamp, then by the
+// state directory. The fixture timers (all fire from EPOCH + 1 h):
+//
+//   review  every 6 h,  MIN_HOURS 6,  delay 5 min,  timeout 2 h  ->  12 h + 2 h + 5 min = 14h05m
+//   issues  every 12 h, MIN_HOURS 36, delay 10 min, timeout 1 h  ->  48 h + 1 h + 10 min = 49h10m
+//   ci      every 24 h, MIN_HOURS 6,  delay 5 min,  timeout 3 h  ->  48 h + 3 h + 5 min = 51h05m
+//
+// `fx review` judges issues, so a run of review never judges review. The decision itself is held
+// to tests/fixtures/overdue.tsv by the mx-profile tests.
+
+const ISSUES_LATE: &str = "issues is overdue: last success 75h36m ago, limit 49h10m (48h00m for 2 firings of maintainer@fx-issues.timer, 1h00m TimeoutStartSec, 0h10m RandomizedDelaySec)";
+const ISSUES_LIMIT_SECS: i64 = 49 * 3600 + 10 * 60;
+const REVIEW_LIMIT_SECS: i64 = 14 * 3600 + 5 * 60;
+
+fn set_mtime(path: &Path, seconds_ago: i64) {
+    let when =
+        std::time::UNIX_EPOCH + Duration::from_secs(u64::try_from(EPOCH - seconds_ago).unwrap());
+    std::fs::File::open(path).unwrap().set_modified(when).unwrap();
+}
+
+fn mtime_of(path: &Path) -> i64 {
+    let since = std::fs::metadata(path).unwrap().modified().unwrap();
+    i64::try_from(since.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()).unwrap()
+}
+
+/// `systemd-analyze calendar` prints a firing as `Mon 2026-01-05 12:00:00 UTC`.
+fn utc_line(epoch: i64) -> String {
+    let days = epoch.div_euclid(86_400);
+    let secs = epoch.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
+        [usize::try_from(days.rem_euclid(7)).unwrap()];
+    format!(
+        "{weekday} {year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
+/// What `systemctl --user show` says about the timer of a task, and what a test changes in it.
+struct Show {
+    load: &'static str,
+    active: &'static str,
+    file: &'static str,
+    last_trigger: Option<i64>,
+    next: &'static str,
+    delay: &'static str,
+    calendar: bool,
+}
+
+impl Show {
+    fn healthy(delay: &'static str) -> Self {
+        Self {
+            load: "loaded",
+            active: "active",
+            file: "enabled",
+            last_trigger: None,
+            next: "@1767229200",
+            delay,
+            calendar: true,
+        }
+    }
+
+    fn text(&self, task: &str, spec: &str) -> String {
+        use std::fmt::Write as _;
+        let mut text = format!(
+            "LoadState={}\nActiveState={}\nUnitFileState={}\nLastTriggerUSec={}\nNextElapseUSecRealtime={}\nRandomizedDelayUSec={}\nUnit=maintainer@fx-{task}.service\n",
+            self.load,
+            self.active,
+            self.file,
+            self.last_trigger.map(|at| format!("@{at}")).unwrap_or_default(),
+            self.next,
+            self.delay,
+        );
+        if self.calendar {
+            writeln!(
+                text,
+                "TimersCalendar={{ OnCalendar={spec} ; next_elapse={} }}",
+                utc_line(EPOCH + 3600)
+            )
+            .unwrap();
+        }
+        text
+    }
+}
+
+fn calendar_output(spec: &str, gap: i64) -> String {
+    use std::fmt::Write as _;
+    let mut text = format!("  Original form: {spec}\nNormalized form: {spec}\n");
+    for n in 0..16 {
+        let at = EPOCH + 3600 + gap * n;
+        let label =
+            if n == 0 { "    Next elapse".to_string() } else { format!("       Iter. #{}", n + 1) };
+        writeln!(text, "{label}: {}", utc_line(at)).unwrap();
+    }
+    text
+}
+
+impl Fx {
+    /// The state directory of an established profile: logs/ and runs/ exist, so the run does not
+    /// create them, and the directory keeps the mtime the test gives it.
+    fn established(&self) {
+        for dir in ["logs", "runs", "state"] {
+            std::fs::create_dir_all(self.state.join(dir)).unwrap();
+        }
+    }
+
+    fn report(&self) -> PathBuf {
+        self.state.join("runs").join(format!("{RUN_ID}.md"))
+    }
+
+    /// What the agent leaves behind for `finish` to accept.
+    fn write_report(&self) {
+        std::fs::write(self.report(), "# report\nline one\nline two\nline three\n").unwrap();
+    }
+
+    fn mark(&self, task: &str) -> PathBuf {
+        self.state.join("state").join(format!("overdue-{task}.notified"))
+    }
+
+    fn timer_stamp(&self, task: &str, seconds_ago: i64) {
+        let dir = self.home.join(".local/share/systemd/timers");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("stamp-maintainer@fx-{task}.timer"));
+        std::fs::write(&file, "").unwrap();
+        set_mtime(&file, seconds_ago);
+    }
+
+    /// Scripts the timer, the service and the schedule of `task`.
+    fn timer_with(&self, task: &str, spec: &str, gap: i64, timeout: &str, show: &Show) {
+        self.world.fix(
+            &format!("systemctl timer maintainer@fx-{task}.timer"),
+            reply(0, &show.text(task, spec)),
+        );
+        self.world.fix(
+            &format!("systemctl timeout maintainer@fx-{task}.service"),
+            reply(0, &format!("TimeoutStartUSec={timeout}\n")),
+        );
+        self.world.fix(&format!("systemd-analyze {spec}"), reply(0, &calendar_output(spec, gap)));
+    }
+
+    fn timer(&self, task: &str) {
+        let (spec, gap, delay, timeout) = match task {
+            "review" => ("*-*-* 00/6:00:00", 6 * 3600, "5min", "2h"),
+            "issues" => ("*-*-* 06,18:00:00", 12 * 3600, "10min", "1h"),
+            _ => ("*-*-* 03:00:00", 24 * 3600, "5min", "3h"),
+        };
+        self.timer_with(task, spec, gap, timeout, &Show::healthy(delay));
+    }
+
+    /// A user session that answers, and the timers of the tasks the fixture profile has.
+    fn session(&self) {
+        self.world.fix("systemctl env", reply(0, "HOME=/home/fx\n"));
+        for task in ["review", "issues", "ci"] {
+            self.timer(task);
+        }
+    }
+
+    fn overdue_popups(&self) -> Vec<Vec<String>> {
+        self.calls_of("notify-send")
+            .into_iter()
+            .map(|call| call.argv)
+            .filter(|argv| argv[5].ends_with("· OVERDUE"))
+            .collect()
+    }
+
+    fn first_report_line(&self) -> String {
+        std::fs::read_to_string(self.report())
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// A pass of `review` with a session, an established profile and a report to stamp.
+    fn overdue_fx(tag: &str) -> Self {
+        let fx = Self::new(tag);
+        fx.session();
+        fx.established();
+        fx.write_report();
+        fx
+    }
+}
+
+#[test]
+fn a_last_success_past_the_limit_raises_the_critical_popup_logs_it_and_heads_the_report() {
+    let _turn = serial();
+    let fx = Fx::overdue_fx("overdue-late");
+    fx.last_ran("issues", 272_160);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    let popups = fx.overdue_popups();
+    assert_eq!(popups.len(), 1, "{popups:?}");
+    assert_eq!(popups[0][1..5], strings(&["-u", "critical", "-a", "maintainer"])[..]);
+    assert_eq!(popups[0][5], "maintainer · fx issues · OVERDUE");
+    assert_eq!(
+        popups[0][6],
+        format!(
+            "{ISSUES_LATE}\nfix  systemctl --user status maintainer@fx-issues.timer\nlog  {}",
+            fx.log().display()
+        )
+    );
+    assert!(fx.read_log().contains(&format!("overdue: {ISSUES_LATE}\n")));
+    let report = std::fs::read_to_string(fx.report()).unwrap();
+    assert_eq!(report, format!("> {ISSUES_LATE}\n\n# report\nline one\nline two\nline three\n"));
+    assert!(fx.helper_args("failed").is_empty(), "an overdue task is not a failure");
+    assert_eq!(mtime_of(&fx.mark("issues")), EPOCH, "the mark carries the clock the decision used");
+}
+
+#[test]
+fn a_report_that_is_not_on_disk_is_not_stamped_and_the_log_says_nothing_about_it() {
+    let _turn = serial();
+    let fx = Fx::new("overdue-no-report");
+    fx.session();
+    fx.established();
+    fx.last_ran("issues", 272_160);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(!fx.report().exists());
+    let log = fx.read_log();
+    assert!(!log.contains("could not write the overdue finding"), "{log}");
+    assert!(!log.contains("the finding is on the first line"), "{log}");
+}
+
+#[test]
+fn the_overdue_check_asks_the_session_then_the_clock_then_the_timer_its_service_and_its_schedule() {
+    let _turn = serial();
+    let fx = Fx::overdue_fx("overdue-calls");
+    fx.last_ran("issues", 3600);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    let keys = fx.keys();
+    let at = keys.iter().position(|k| k == "systemctl env").expect("the session was asked");
+    assert_eq!(
+        keys[at - 1..at + 5],
+        [
+            "date -Is",
+            "systemctl env",
+            "date +%s",
+            "systemctl timer maintainer@fx-issues.timer",
+            "systemctl timeout maintainer@fx-issues.service",
+            "systemd-analyze *-*-* 06,18:00:00",
+        ]
+    );
+    let timer = &fx.calls_of("systemctl timer maintainer@fx-issues.timer")[0].argv;
+    assert_eq!(
+        timer[..5],
+        strings(&["systemctl", "--user", "show", "--timestamp=unix", "maintainer@fx-issues.timer"])
+            [..]
+    );
+    let calendar = &fx.calls_of("systemd-analyze *-*-* 06,18:00:00")[0].argv;
+    assert_eq!(
+        calendar[..],
+        strings(&[
+            "systemd-analyze",
+            "calendar",
+            "--iterations=400",
+            &format!("--base-time=@{EPOCH}"),
+            "*-*-* 06,18:00:00"
+        ])[..]
+    );
+}
+
+#[test]
+fn a_last_success_at_the_limit_is_on_time_and_one_second_past_it_is_overdue() {
+    let _turn = serial();
+    for seconds in [170_000, ISSUES_LIMIT_SECS] {
+        let fx = Fx::overdue_fx("overdue-on-time");
+        fx.last_ran("issues", seconds);
+        assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+        assert!(fx.overdue_popups().is_empty(), "{seconds}");
+        assert!(!fx.read_log().contains("overdue:"), "{seconds}");
+        assert_eq!(fx.first_report_line(), "# report", "{seconds}");
+        assert!(!fx.mark("issues").exists(), "{seconds}");
+    }
+    let fx = Fx::overdue_fx("overdue-one-second");
+    fx.last_ran("issues", ISSUES_LIMIT_SECS + 1);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.first_report_line().contains("last success 49h10m ago, limit 49h10m"));
+}
+
+#[test]
+fn each_task_is_judged_by_its_own_timer_so_a_run_of_issues_judges_review_by_review() {
+    let _turn = serial();
+    let fx = Fx::overdue_fx("overdue-other-timer");
+    fx.last_ran("review", REVIEW_LIMIT_SECS + 1);
+    fx.last_ran("issues", 150_000);
+    assert_eq!(fx.run(&["fx", "issues"]).rc, 0);
+    assert_eq!(
+        fx.first_report_line(),
+        "> review is overdue: last success 14h05m ago, limit 14h05m (12h00m for 2 firings of maintainer@fx-review.timer, 2h00m TimeoutStartSec, 0h05m RandomizedDelaySec)"
+    );
+    // The same age for issues is on time: its own timer allows 49h10m.
+    assert!(fx.calls_of("systemctl timer maintainer@fx-issues.timer").is_empty());
+    assert_eq!(fx.calls_of("systemctl timer maintainer@fx-review.timer").len(), 1);
+}
+
+#[test]
+fn the_task_a_run_is_running_is_not_judged_by_that_run() {
+    let _turn = serial();
+    let mut fx = Fx::overdue_fx("overdue-own-task");
+    fx.set("MAINTAINER_FORCE", "1");
+    fx.last_ran("review", 2_000_000);
+    fx.last_ran("issues", 3600);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.overdue_popups().is_empty());
+    assert_eq!(fx.first_report_line(), "# report");
+    assert!(fx.calls_of("systemctl timer maintainer@fx-review.timer").is_empty());
+}
+
+#[test]
+fn a_missing_file_is_judged_by_the_timer_stamp_and_then_by_the_state_directory_and_the_finding_says_which()
+ {
+    let _turn = serial();
+    // An old state directory.
+    let fx = Fx::overdue_fx("overdue-state-dir");
+    set_mtime(&fx.state, 272_160);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(
+        fx.first_report_line(),
+        "> issues is overdue: no completion on record and the state directory is 75h36m old, limit 49h10m (48h00m for 2 firings of maintainer@fx-issues.timer, 1h00m TimeoutStartSec, 0h10m RandomizedDelaySec)"
+    );
+    // An old stamp in a young directory.
+    let fx = Fx::overdue_fx("overdue-stamp");
+    fx.timer_stamp("issues", 272_160);
+    set_mtime(&fx.state, 300);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(
+        fx.first_report_line()
+            .contains("no completion on record and the timer stamp is 75h36m old")
+    );
+    // A young stamp outranks an old directory.
+    let fx = Fx::overdue_fx("overdue-stamp-young");
+    fx.timer_stamp("issues", 3600);
+    set_mtime(&fx.state, 272_160);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.overdue_popups().is_empty());
+    // A file that exists outranks both.
+    let fx = Fx::overdue_fx("overdue-file-wins");
+    fx.last_ran("issues", 3600);
+    fx.timer_stamp("issues", 999_999);
+    set_mtime(&fx.state, 999_999);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.overdue_popups().is_empty());
+}
+
+#[test]
+fn a_missing_file_in_a_profile_five_minutes_old_is_not_overdue() {
+    let _turn = serial();
+    let fx = Fx::overdue_fx("overdue-new-profile");
+    set_mtime(&fx.state, 300);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.overdue_popups().is_empty());
+    assert_eq!(fx.first_report_line(), "# report");
+    assert!(!fx.mark("issues").exists());
+}
+
+#[test]
+fn min_hours_zero_or_empty_judges_by_the_raw_schedule_and_a_word_is_a_finding_that_asks_no_timer() {
+    let _turn = serial();
+    // No gate to model: 2 consecutive 12 h gaps, 24h + 1h + 10 min = 25h10m.
+    for line in ["MIN_HOURS_issues=0", "MIN_HOURS_issues=\"\""] {
+        let fx = Fx::new("overdue-ungated");
+        fx.session();
+        fx.profile_add(line);
+        fx.established();
+        fx.write_report();
+        fx.last_ran("issues", 100_000);
+        assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+        assert_eq!(
+            fx.first_report_line(),
+            "> issues is overdue: last success 27h46m ago, limit 25h10m (24h00m for 2 firings of maintainer@fx-issues.timer, 1h00m TimeoutStartSec, 0h10m RandomizedDelaySec)",
+            "{line}"
+        );
+    }
+    let fx = Fx::new("overdue-unreadable");
+    fx.session();
+    fx.profile_add("MIN_HOURS_issues=six");
+    fx.established();
+    fx.write_report();
+    fx.last_ran("issues", 3600);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    let finding = "issues: MIN_HOURS_issues='six' is not a whole number of hours, so its cadence gate cannot be modelled and the task was not judged";
+    assert_eq!(fx.overdue_popups().len(), 1);
+    assert!(fx.read_log().contains(&format!("overdue: {finding}\n")));
+    assert_eq!(fx.first_report_line(), format!("> {finding}"));
+    assert!(fx.calls_of("systemctl timer maintainer@fx-issues.timer").is_empty());
+}
+
+#[test]
+fn a_leading_zero_in_min_hours_is_decimal() {
+    let _turn = serial();
+    let fx = Fx::new("overdue-leading-zero");
+    fx.session();
+    fx.profile_add("MIN_HOURS_issues=036");
+    fx.established();
+    fx.write_report();
+    fx.last_ran("issues", 272_160);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.first_report_line(), format!("> {ISSUES_LATE}"));
+}
+
+#[test]
+fn the_popup_goes_out_once_a_day_per_task_and_a_held_popup_leaves_the_mark_alone() {
+    let _turn = serial();
+    // An hour old: held, and the log says why. The finding is still in the report.
+    let fx = Fx::overdue_fx("overdue-rate-hour");
+    fx.last_ran("issues", 272_160);
+    std::fs::write(fx.mark("issues"), "").unwrap();
+    set_mtime(&fx.mark("issues"), 3600);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.overdue_popups().is_empty());
+    assert!(
+        fx.read_log().contains("overdue: issues was reported less than a day ago, so no popup\n")
+    );
+    assert_eq!(fx.first_report_line(), format!("> {ISSUES_LATE}"));
+    // 23h59m59s old: held, and holding does not refresh the mark.
+    let fx = Fx::overdue_fx("overdue-rate-23h59");
+    fx.last_ran("issues", 272_160);
+    std::fs::write(fx.mark("issues"), "").unwrap();
+    set_mtime(&fx.mark("issues"), 86_399);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.overdue_popups().is_empty());
+    assert_eq!(mtime_of(&fx.mark("issues")), EPOCH - 86_399);
+    // Exactly a day old: out, and the mark moves to now.
+    let fx = Fx::overdue_fx("overdue-rate-24h");
+    fx.last_ran("issues", 272_160);
+    std::fs::write(fx.mark("issues"), "").unwrap();
+    set_mtime(&fx.mark("issues"), 86_400);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.overdue_popups().len(), 1);
+    assert_eq!(mtime_of(&fx.mark("issues")), EPOCH);
+    // A mark from a clock that ran ahead does not hold the popup.
+    let fx = Fx::overdue_fx("overdue-rate-future");
+    fx.last_ran("issues", 272_160);
+    std::fs::write(fx.mark("issues"), "").unwrap();
+    set_mtime(&fx.mark("issues"), -3600);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.overdue_popups().len(), 1);
+}
+
+#[test]
+fn a_second_run_an_hour_later_puts_the_finding_in_its_report_and_raises_no_second_popup() {
+    let _turn = serial();
+    let fx = Fx::overdue_fx("overdue-second-run");
+    fx.last_ran("issues", 272_160);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.overdue_popups().len(), 1);
+    fx.write_report();
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.overdue_popups().len(), 1, "the second run raised a second popup");
+    assert_eq!(fx.first_report_line(), format!("> {ISSUES_LATE}"));
+}
+
+#[test]
+fn each_task_has_its_own_mark_and_the_report_names_every_overdue_task_in_task_order() {
+    let _turn = serial();
+    let fx = Fx::new("overdue-per-task");
+    fx.session();
+    fx.profile_add("TASKS=\"review issues ci\"");
+    fx.profile_add("MIN_HOURS_ci=6");
+    fx.established();
+    fx.write_report();
+    fx.last_ran("issues", 272_160);
+    fx.last_ran("ci", 190_000);
+    std::fs::write(fx.mark("issues"), "").unwrap();
+    set_mtime(&fx.mark("issues"), 3600);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    let popups = fx.overdue_popups();
+    assert_eq!(popups.len(), 1);
+    assert_eq!(popups[0][5], "maintainer · fx ci · OVERDUE");
+    assert_eq!(mtime_of(&fx.mark("ci")), EPOCH);
+    let report = std::fs::read_to_string(fx.report()).unwrap();
+    let head: Vec<&str> = report.lines().take(3).collect();
+    assert_eq!(
+        head,
+        [
+            format!("> {ISSUES_LATE}").as_str(),
+            "> ci is overdue: last success 52h46m ago, limit 51h05m (48h00m for 2 firings of maintainer@fx-ci.timer, 3h00m TimeoutStartSec, 0h05m RandomizedDelaySec)",
+            ""
+        ]
+    );
+}
+
+#[test]
+fn a_run_that_cannot_reach_github_still_raises_the_popup_before_it_exits_75() {
+    let _turn = serial();
+    let fx = Fx::new("overdue-before-network");
+    fx.session();
+    fx.established();
+    fx.last_ran("issues", 272_160);
+    fx.world.fix("gh api user", reply(1, ""));
+    assert_eq!(fx.run(&["fx", "review"]).rc, 75);
+    assert_eq!(fx.overdue_popups().len(), 1);
+    let keys = fx.keys();
+    let popup = keys.iter().position(|k| k == "notify-send").unwrap();
+    let first_gh = keys.iter().position(|k| k == "gh api user").unwrap();
+    assert!(popup < first_gh, "the popup came after the first call to GitHub: {keys:?}");
+}
+
+#[test]
+fn a_preview_judges_nothing_asks_systemd_nothing_notifies_nobody_and_writes_no_mark() {
+    let _turn = serial();
+    let fx = Fx::new("overdue-preview");
+    fx.session();
+    fx.established();
+    fx.last_ran("issues", 272_160);
+    assert_eq!(fx.run(&["--show-prompt", "fx", "review"]).rc, 0);
+    assert!(fx.calls_of("notify-send").is_empty());
+    assert!(fx.calls_of("systemctl env").is_empty());
+    assert!(!fx.mark("issues").exists());
+}
+
+#[test]
+fn a_report_finish_refuses_and_a_report_that_is_not_on_disk_are_left_as_they_are() {
+    let _turn = serial();
+    let fx = Fx::overdue_fx("overdue-refused");
+    fx.last_ran("issues", 272_160);
+    fx.world.fix("maintainer finish", reply(1, "maintainer: fixture rather than a report\n"));
+    assert_eq!(fx.run(&["fx", "review"]).rc, 1);
+    assert_eq!(fx.first_report_line(), "# report");
+    let fx = Fx::new("overdue-no-report");
+    fx.session();
+    fx.established();
+    fx.last_ran("issues", 272_160);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(!fx.report().exists(), "the stamp created a report nobody wrote");
+}
+
+#[test]
+fn notification_off_silences_the_popup_and_leaves_the_log_line_and_the_report_line() {
+    let _turn = serial();
+    let mut fx = Fx::overdue_fx("overdue-notify-off");
+    fx.set("MAINTAINER_NOTIFY", "off");
+    fx.last_ran("issues", 272_160);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.calls_of("notify-send").is_empty());
+    assert!(fx.read_log().contains(&format!("overdue: {ISSUES_LATE}\n")));
+    assert_eq!(fx.first_report_line(), format!("> {ISSUES_LATE}"));
+}
+
+#[test]
+fn the_alert_hook_hears_an_overdue_finding_for_the_overdue_task_and_not_a_held_one() {
+    let _turn = serial();
+    let mut fx = Fx::overdue_fx("overdue-hook");
+    fx.set("MAINTAINER_ALERT_CMD", "echo hook");
+    fx.last_ran("issues", 272_160);
+    fx.world.fix("sh", reply(0, "hook-output\n"));
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    let hook = fx.calls_of("sh").remove(0);
+    assert_eq!(hook.argv[..3], strings(&["sh", "-c", "echo hook"])[..]);
+    assert_eq!(hook.argv[3], fx.tree.join("lib/run.sh").to_string_lossy());
+    assert_eq!(hook.argv[4], ISSUES_LATE);
+    assert_eq!(hook.env.get("MAINTAINER_ALERT_TASK").map(String::as_str), Some("fx/issues"));
+    assert!(fx.read_log().contains("hook-output\n"));
+    // A failing hook is noted and never stops the run.
+    let mut fx = Fx::overdue_fx("overdue-hook-fails");
+    fx.set("MAINTAINER_ALERT_CMD", "exit 3");
+    fx.last_ran("issues", 272_160);
+    fx.world.fix("sh", reply(3, ""));
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.read_log().contains(
+        "run.sh: MAINTAINER_ALERT_CMD failed; the finding is in this log and in the report\n"
+    ));
+    // A held popup does not run the hook.
+    let mut fx = Fx::overdue_fx("overdue-hook-held");
+    fx.set("MAINTAINER_ALERT_CMD", "echo hook");
+    fx.last_ran("issues", 272_160);
+    std::fs::write(fx.mark("issues"), "").unwrap();
+    set_mtime(&fx.mark("issues"), 3600);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.calls_of("sh").is_empty());
+}
+
+#[test]
+fn a_timer_that_cannot_run_is_a_finding_with_a_popup_even_when_the_last_success_is_fresh() {
+    let _turn = serial();
+    let spec = "*-*-* 06,18:00:00";
+    let cases: [(&str, Show, &str); 5] = [
+        (
+            "not installed",
+            Show { load: "not-found", ..Show::healthy("10min") },
+            "is not installed (LoadState=not-found)",
+        ),
+        (
+            "inactive",
+            Show { active: "inactive", ..Show::healthy("10min") },
+            "is not active (ActiveState=inactive)",
+        ),
+        (
+            "disabled",
+            Show { file: "disabled", ..Show::healthy("10min") },
+            "is disabled (UnitFileState=disabled)",
+        ),
+        (
+            "no next elapse",
+            Show { next: "@0", ..Show::healthy("10min") },
+            "has no next elapse (NextElapseUSecRealtime=@0)",
+        ),
+        (
+            "no schedule",
+            Show { calendar: false, ..Show::healthy("10min") },
+            "has no OnCalendar line, so it has no schedule to judge",
+        ),
+    ];
+    for (name, show, reason) in cases {
+        let fx = Fx::overdue_fx("overdue-timer-cannot-run");
+        fx.timer_with("issues", spec, 12 * 3600, "1h", &show);
+        fx.last_ran("issues", 100);
+        assert_eq!(fx.run(&["fx", "review"]).rc, 0, "{name}");
+        let finding = format!("issues: timer maintainer@fx-issues.timer {reason}");
+        assert_eq!(fx.first_report_line(), format!("> {finding}"), "{name}");
+        let popups = fx.overdue_popups();
+        assert_eq!(popups.len(), 1, "{name}");
+        assert_eq!(popups[0][5], "maintainer · fx issues · OVERDUE", "{name}");
+        assert!(fx.read_log().contains(&format!("overdue: {finding}\n")), "{name}");
+        assert!(fx.mark("issues").exists(), "{name}");
+    }
+}
+
+#[test]
+fn a_timer_systemd_cannot_read_and_a_schedule_systemd_cannot_expand_are_findings_naming_the_reason()
+{
+    let _turn = serial();
+    let fx = Fx::overdue_fx("overdue-unreadable-timer");
+    fx.world.fix(
+        "systemctl timer maintainer@fx-issues.timer",
+        Reply {
+            rc: 1,
+            out: String::new(),
+            err: "Failed to connect to bus\nsecond line\n".to_string(),
+        },
+    );
+    fx.last_ran("issues", 100);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(
+        fx.first_report_line(),
+        "> issues: timer maintainer@fx-issues.timer could not be read: systemctl exited 1: Failed to connect to bus"
+    );
+    let fx = Fx::overdue_fx("overdue-unreadable-calendar");
+    fx.world.fix(
+        "systemd-analyze *-*-* 06,18:00:00",
+        Reply {
+            rc: 1,
+            out: String::new(),
+            err: "Failed to parse calendar specification\n".to_string(),
+        },
+    );
+    fx.last_ran("issues", 100);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(
+        fx.first_report_line(),
+        "> issues: timer maintainer@fx-issues.timer could not be read: OnCalendar=*-*-* 06,18:00:00: systemd-analyze exited 1: Failed to parse calendar specification"
+    );
+    let fx = Fx::overdue_fx("overdue-infinite-timeout");
+    fx.world.fix(
+        "systemctl timeout maintainer@fx-issues.service",
+        reply(0, "TimeoutStartUSec=infinity\n"),
+    );
+    fx.last_ran("issues", 100);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(
+        fx.first_report_line(),
+        "> issues: timer maintainer@fx-issues.timer has a service with TimeoutStartSec=infinity, so a run has no time bound"
+    );
+}
+
+#[test]
+fn a_timer_that_last_fired_longer_ago_than_its_schedule_allows_is_stale() {
+    let _turn = serial();
+    // issues: 2 consecutive 12 h gaps and the 10 min delay: 24h10m.
+    let fired = |seconds_ago: i64| Show {
+        last_trigger: Some(EPOCH - seconds_ago),
+        ..Show::healthy("10min")
+    };
+    let fx = Fx::overdue_fx("overdue-stale");
+    fx.timer_with("issues", "*-*-* 06,18:00:00", 12 * 3600, "1h", &fired(24 * 3600 + 601));
+    fx.last_ran("issues", 100);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(
+        fx.first_report_line(),
+        "> issues: timer maintainer@fx-issues.timer last fired 24h10m ago, limit 24h10m (2 firings of the schedule plus 0h10m RandomizedDelaySec)"
+    );
+    assert_eq!(fx.overdue_popups().len(), 1);
+    let fx = Fx::overdue_fx("overdue-not-stale");
+    fx.timer_with("issues", "*-*-* 06,18:00:00", 12 * 3600, "1h", &fired(24 * 3600 + 600));
+    fx.last_ran("issues", 100);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.first_report_line(), "# report");
+}
+
+#[test]
+fn the_last_check_is_named_on_a_finding_and_a_fresh_check_does_not_excuse_an_old_success() {
+    let _turn = serial();
+    let fx = Fx::overdue_fx("overdue-checked");
+    fx.last_ran("issues", 272_160);
+    std::fs::write(fx.state.join("state/checked-issues.json"), "{}\n").unwrap();
+    set_mtime(&fx.state.join("state/checked-issues.json"), 7200);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.first_report_line(), format!("> {ISSUES_LATE}; last check 2h00m ago"));
+    // A check beside a success that is on time changes nothing.
+    let fx = Fx::overdue_fx("overdue-checked-fresh");
+    fx.last_ran("issues", 3600);
+    std::fs::write(fx.state.join("state/checked-issues.json"), "{}\n").unwrap();
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.first_report_line(), "# report");
+}
+
+#[test]
+fn without_a_user_session_nothing_is_judged_and_systemd_is_asked_nothing_more() {
+    let _turn = serial();
+    // The default world answers `show-environment` with a failure.
+    let fx = Fx::new("overdue-no-session");
+    fx.established();
+    fx.write_report();
+    fx.last_ran("issues", 272_160);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.calls_of("systemctl env").len(), 1);
+    assert!(fx.keys().iter().all(|key| !key.starts_with("systemctl timer") && key != "date +%s"));
+    assert!(fx.overdue_popups().is_empty());
+    assert_eq!(fx.first_report_line(), "# report");
+    // No systemctl on the search path: not even the session is asked.
+    let mut fx = Fx::new("overdue-no-systemctl");
+    std::fs::remove_file(fx.home.join(".local/bin/systemctl")).unwrap();
+    // `flock` is required to run, so the fixture keeps one on the path it builds.
+    let flock = fx.home.join(".local/bin/flock");
+    std::fs::write(&flock, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&flock, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fx.set("PATH", "/nonexistent-bin");
+    fx.established();
+    fx.write_report();
+    fx.last_ran("issues", 272_160);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 0, "{}{}", out.stdout, out.stderr);
+    assert!(fx.calls_of("systemctl env").is_empty());
+    assert!(fx.overdue_popups().is_empty());
 }

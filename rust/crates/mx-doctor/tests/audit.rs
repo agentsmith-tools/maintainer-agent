@@ -588,6 +588,688 @@ fn a_task_name_with_a_hyphen_and_a_success_on_record_aborts_the_rest_of_the_sect
     assert!(!lines(&o.report).iter().any(|l| l.contains("zeta") || l.contains("every task")));
 }
 
+// --- tasks that have stopped without a failure record (magent#335) -----------------------
+
+const TIMERS: &str = "/home/u/.local/share/systemd/timers";
+const HOUR: i64 = 3600;
+
+/// `1_767_614_400` is Monday 2026-01-05 12:00 UTC; the schedules below start after it.
+fn utc_line(epoch: i64) -> String {
+    let days = epoch.div_euclid(86_400);
+    let secs = epoch.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
+        [usize::try_from(days.rem_euclid(7)).unwrap()];
+    format!(
+        "{weekday} {year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
+/// What `systemctl --user show` and `systemd-analyze calendar` say about one task's timer.
+#[derive(Clone)]
+struct Timer {
+    load: &'static str,
+    active: &'static str,
+    file: &'static str,
+    last_trigger: Option<i64>,
+    next: &'static str,
+    delay: &'static str,
+    timeout: &'static str,
+    calendar: bool,
+    /// Seconds between firings, the first one 18 hours after `NOW`.
+    gap: i64,
+    firings: usize,
+}
+
+impl Timer {
+    /// A healthy timer that fires every `gap` seconds, with a 3 h timeout and a 5 min delay.
+    fn every(gap: i64) -> Self {
+        Self {
+            load: "loaded",
+            active: "active",
+            file: "enabled",
+            last_trigger: None,
+            next: "@1767679200",
+            delay: "5min",
+            timeout: "3h",
+            calendar: true,
+            gap,
+            firings: 12,
+        }
+    }
+
+    fn with(mut self, change: impl FnOnce(&mut Self)) -> Self {
+        change(&mut self);
+        self
+    }
+}
+
+/// The schedule of a task: `issues` fires twice a day, every other task once.
+fn spec(task: &str) -> &'static str {
+    if task == "issues" { "*-*-* 06,18:00:00" } else { "*-*-* 06:00:00" }
+}
+
+fn timer_argv(task: &str) -> Vec<String> {
+    let mut argv: Vec<String> =
+        ["systemctl", "--user", "show", "--timestamp=unix"].map(str::to_string).into();
+    argv.push(format!("maintainer@magent-{task}.timer"));
+    for prop in [
+        "LoadState",
+        "ActiveState",
+        "UnitFileState",
+        "LastTriggerUSec",
+        "NextElapseUSecRealtime",
+        "RandomizedDelayUSec",
+        "Unit",
+        "TimersCalendar",
+    ] {
+        argv.push("-p".to_string());
+        argv.push(prop.to_string());
+    }
+    argv
+}
+
+fn service_argv(task: &str) -> Vec<String> {
+    ["systemctl", "--user", "show", "--timestamp=unix"]
+        .map(str::to_string)
+        .into_iter()
+        .chain([format!("maintainer@magent-{task}.service")])
+        .chain(["-p".to_string(), "TimeoutStartUSec".to_string()])
+        .collect()
+}
+
+fn calendar_argv(task: &str) -> Vec<String> {
+    ["systemd-analyze", "calendar", "--iterations=400", &format!("--base-time=@{NOWI}"), spec(task)]
+        .map(str::to_string)
+        .into()
+}
+
+fn refs(argv: &[String]) -> Vec<&str> {
+    argv.iter().map(String::as_str).collect()
+}
+
+fn calendar_output(spec: &str, first: i64, gap: i64, count: usize) -> String {
+    use std::fmt::Write as _;
+    let mut text = format!("  Original form: {spec}\nNormalized form: {spec}\n");
+    for n in 0..count {
+        let at = first + gap * i64::try_from(n).unwrap();
+        let label =
+            if n == 0 { "    Next elapse".to_string() } else { format!("       Iter. #{}", n + 1) };
+        writeln!(text, "{label}: {}", utc_line(at)).unwrap();
+    }
+    text
+}
+
+/// Scripts the timer, its service and the schedule of `task`.
+fn script(rig: &Rig, task: &str, timer: &Timer) {
+    use std::fmt::Write as _;
+    let mut show = format!(
+        "LoadState={}\nActiveState={}\nUnitFileState={}\nLastTriggerUSec={}\nNextElapseUSecRealtime={}\nRandomizedDelayUSec={}\nUnit=maintainer@magent-{task}.service\n",
+        timer.load,
+        timer.active,
+        timer.file,
+        timer.last_trigger.map(|at| format!("@{at}")).unwrap_or_default(),
+        timer.next,
+        timer.delay,
+    );
+    if timer.calendar {
+        writeln!(
+            show,
+            "TimersCalendar={{ OnCalendar={} ; next_elapse={} }}",
+            spec(task),
+            utc_line(NOWI + 18 * HOUR)
+        )
+        .unwrap();
+    }
+    rig.proc.on(&refs(&timer_argv(task)), 0, &show);
+    rig.proc.on(&refs(&service_argv(task)), 0, &format!("TimeoutStartUSec={}\n", timer.timeout));
+    rig.proc.on(
+        &refs(&calendar_argv(task)),
+        0,
+        &calendar_output(spec(task), NOWI + 18 * HOUR, timer.gap, timer.firings),
+    );
+}
+
+/// A user session and a profile with `review` (a firing every 24 h, `MIN_HOURS_review=20`) and
+/// `issues` (a firing every 12 h, `MIN_HOURS_issues=36`, 1 h timeout, 10 min delay).
+///
+/// `review`: 2 firings 48 h apart, the gate lets every one through, so the limit is
+/// 48 h + 3 h + 5 min = 51h05m. `issues`: the gate (36 h minus the 10 min delay) lets the
+/// firings 36 h and 48 h later through, so the span is 48 h: 48 h + 1 h + 10 min = 49h10m.
+fn overdue_rig(pairs: &[(&str, &str)]) -> Rig {
+    let mut all =
+        vec![("TASKS", "review issues"), ("MIN_HOURS_review", "20"), ("MIN_HOURS_issues", "36")];
+    all.extend_from_slice(pairs);
+    let rig = task_rig(&all);
+    session(&rig);
+    script(&rig, "review", &Timer::every(24 * HOUR));
+    script(
+        &rig,
+        "issues",
+        &Timer::every(12 * HOUR).with(|t| {
+            t.delay = "10min";
+            t.timeout = "1h";
+        }),
+    );
+    rig
+}
+
+fn session(rig: &Rig) {
+    rig.proc.have("systemctl", "/usr/bin/systemctl");
+    rig.proc.on(&["systemctl", "--user", "show-environment"], 0, "HOME=/home/u\n");
+}
+
+fn overdue_lines(o: &mx_doctor::ctx::Out<'_>) -> Vec<String> {
+    lines(&o.report)
+        .into_iter()
+        .filter(|l| l.contains("is overdue") || l.contains("timer maintainer@"))
+        .collect()
+}
+
+fn all_clear(n: u32) -> String {
+    format!("{n} task(s) completed within the limit their timers set")
+}
+
+fn unit_fix(task: &str) -> String {
+    format!(
+        "systemctl --user status maintainer@magent-{task}.timer, then {SHARE}/run.sh magent {task}"
+    )
+}
+
+fn timers_fix(task: &str) -> String {
+    format!("systemctl --user status maintainer@magent-{task}.timer, then ./install.sh --timers")
+}
+
+/// A state file `secs` old, to the second.
+fn exact(rig: &Rig, name: &str, secs: i64) {
+    rig.host.file(&format!("{ST}/state/{name}"), b"{}", false, NOWI - secs);
+}
+
+const REVIEW_LIMIT: &str = "limit 51h05m (48h00m for 2 firings of maintainer@magent-review.timer, 3h00m TimeoutStartSec, 0h05m RandomizedDelaySec)";
+const ISSUES_LIMIT: &str = "limit 49h10m (48h00m for 2 firings of maintainer@magent-issues.timer, 1h00m TimeoutStartSec, 0h10m RandomizedDelaySec)";
+
+#[test]
+fn a_last_success_inside_the_limit_of_its_own_timer_is_on_time_and_the_all_clear_counts_the_tasks()
+{
+    let rig = overdue_rig(&[]);
+    age(&rig, "last-review.json", 50, "{}");
+    age(&rig, "last-issues.json", 48, "{}");
+    let (o, _) = run_audit(&rig);
+    assert!(overdue_lines(&o).is_empty(), "{:?}", lines(&o.report));
+    assert!(has_ok(&o.report, &all_clear(2)));
+}
+
+#[test]
+fn a_last_success_past_the_limit_is_a_failure_naming_the_task_the_age_the_limit_and_its_parts() {
+    let rig = overdue_rig(&[]);
+    age(&rig, "last-review.json", 52, "{}");
+    age(&rig, "last-issues.json", 3, "{}");
+    let (o, _) = run_audit(&rig);
+    assert!(
+        has_fail(
+            &o.report,
+            &format!("review is overdue: last success 52h20m ago, {REVIEW_LIMIT}"),
+            &unit_fix("review")
+        ),
+        "{:?}",
+        lines(&o.report)
+    );
+    assert!(
+        !lines(&o.report).iter().any(|l| l.contains("task(s) completed")),
+        "no all-clear beside a finding"
+    );
+}
+
+#[test]
+fn each_task_is_judged_by_its_own_timer_so_the_same_age_is_late_for_one_and_on_time_for_the_other()
+{
+    let rig = overdue_rig(&[]);
+    age(&rig, "last-review.json", 50, "{}");
+    age(&rig, "last-issues.json", 50, "{}");
+    let (o, _) = run_audit(&rig);
+    assert_eq!(overdue_lines(&o).len(), 1, "{:?}", lines(&o.report));
+    assert!(overdue_lines(&o)[0].contains("issues is overdue"), "{:?}", lines(&o.report));
+    // Both timers and both services were asked, each with its own unit name.
+    let calls = rig.proc.tool_calls();
+    for task in ["review", "issues"] {
+        assert!(
+            calls.contains(&timer_argv(task).join(" "))
+                && calls.contains(&service_argv(task).join(" ")),
+            "{task}: {calls:?}"
+        );
+    }
+    let rig = overdue_rig(&[]);
+    age(&rig, "last-review.json", 52, "{}");
+    age(&rig, "last-issues.json", 3, "{}");
+    let (o, _) = run_audit(&rig);
+    assert!(has_fail(
+        &o.report,
+        &format!("review is overdue: last success 52h20m ago, {REVIEW_LIMIT}"),
+        &unit_fix("review")
+    ));
+    assert_eq!(overdue_lines(&o).len(), 1);
+}
+
+#[test]
+fn the_age_equal_to_the_limit_is_on_time_and_one_second_more_is_overdue() {
+    let limit = 51 * HOUR + 5 * 60;
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    exact(&rig, "last-review.json", limit);
+    let (o, _) = run_audit(&rig);
+    assert!(overdue_lines(&o).is_empty(), "{:?}", lines(&o.report));
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    exact(&rig, "last-review.json", limit + 1);
+    let (o, _) = run_audit(&rig);
+    assert_eq!(overdue_lines(&o).len(), 1, "{:?}", lines(&o.report));
+}
+
+#[test]
+fn a_file_stamped_in_the_future_is_not_old() {
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    exact(&rig, "last-review.json", -999 * HOUR);
+    let (o, _) = run_audit(&rig);
+    assert!(overdue_lines(&o).is_empty(), "{:?}", lines(&o.report));
+}
+
+#[test]
+fn the_cadence_gate_is_modelled_so_a_gated_task_gets_a_longer_limit_than_an_ungated_one() {
+    // issues fires every 12 h. Gated at 36 h the 2nd firing the gate lets through is 48 h away; with no gate
+    // two consecutive firings are 24 h apart.
+    for (min, limit) in [("36", "49h10m (48h00m"), ("0", "25h10m (24h00m"), ("", "25h10m (24h00m")]
+    {
+        let rig = overdue_rig(&[("TASKS", "issues"), ("MIN_HOURS_issues", min)]);
+        age(&rig, "last-issues.json", 100, "{}");
+        let (o, _) = run_audit(&rig);
+        let found = overdue_lines(&o);
+        assert_eq!(found.len(), 1, "MIN_HOURS_issues={min:?}: {:?}", lines(&o.report));
+        assert!(
+            found[0].contains(&format!("limit {limit} for 2 firings")),
+            "MIN_HOURS_issues={min:?}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn an_interval_with_a_leading_zero_is_decimal() {
+    let rig = overdue_rig(&[("TASKS", "issues"), ("MIN_HOURS_issues", "036")]);
+    age(&rig, "last-issues.json", 74, "{}");
+    let (o, _) = run_audit(&rig);
+    assert!(has_fail(
+        &o.report,
+        &format!("issues is overdue: last success 74h20m ago, {ISSUES_LIMIT}"),
+        &unit_fix("issues")
+    ));
+}
+
+#[test]
+fn an_interval_that_is_not_a_whole_number_is_a_failure_with_a_fix_and_no_timer_is_asked() {
+    let rig = task_rig(&[("TASKS", "review"), ("MIN_HOURS_review", "six")]);
+    session(&rig);
+    age(&rig, "last-review.json", 500, "{}");
+    let (o, _) = run_audit(&rig);
+    assert!(
+        has_fail(
+            &o.report,
+            "review: MIN_HOURS_review='six' is not a whole number of hours, so its cadence gate cannot be modelled and the task was not judged",
+            "set MIN_HOURS_review in profiles/magent/profile.env to a whole number of hours, or 0 for no gate"
+        ),
+        "{:?}",
+        lines(&o.report)
+    );
+    assert!(!rig.proc.tool_calls().iter().any(|c| c.contains("maintainer@magent-review")));
+    assert!(!lines(&o.report).iter().any(|l| l.contains("task(s) completed")));
+}
+
+#[test]
+fn a_missing_file_in_an_old_profile_is_judged_by_the_state_directory_and_says_so() {
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    rig.host.set_dir_mtime(ST, NOWI - 60 * HOUR - 1200);
+    let (o, _) = run_audit(&rig);
+    assert!(
+        has_fail(
+            &o.report,
+            &format!(
+                "review is overdue: no completion on record and the state directory is 60h20m old, {REVIEW_LIMIT}"
+            ),
+            &unit_fix("review")
+        ),
+        "{:?}",
+        lines(&o.report)
+    );
+}
+
+#[test]
+fn a_missing_file_in_a_new_profile_is_not_overdue() {
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    rig.host.set_dir_mtime(ST, NOWI - 3600);
+    let (o, _) = run_audit(&rig);
+    assert!(overdue_lines(&o).is_empty(), "{:?}", lines(&o.report));
+    assert!(has_ok(&o.report, &all_clear(1)));
+}
+
+#[test]
+fn a_timer_stamp_judges_a_missing_file_before_the_state_directory_does() {
+    let stamp = format!("{TIMERS}/stamp-maintainer@magent-review.timer");
+    // An old stamp in a young directory is overdue, and the finding names the stamp.
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    rig.host.file(&stamp, b"", false, NOWI - 60 * HOUR - 1200);
+    rig.host.set_dir_mtime(ST, NOWI - 3600);
+    let (o, _) = run_audit(&rig);
+    assert!(
+        has_fail(
+            &o.report,
+            &format!(
+                "review is overdue: no completion on record and the timer stamp is 60h20m old, {REVIEW_LIMIT}"
+            ),
+            &unit_fix("review")
+        ),
+        "{:?}",
+        lines(&o.report)
+    );
+    // A young stamp in an old directory is on time.
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    rig.host.file(&stamp, b"", false, NOWI - 3600);
+    rig.host.set_dir_mtime(ST, NOWI - 60 * HOUR - 1200);
+    let (o2, _) = run_audit(&rig);
+    assert!(overdue_lines(&o2).is_empty(), "{:?}", lines(&o2.report));
+}
+
+#[test]
+fn a_file_that_exists_is_judged_whatever_the_stamp_and_the_directory_say() {
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    age(&rig, "last-review.json", 1, "{}");
+    rig.host.file(
+        &format!("{TIMERS}/stamp-maintainer@magent-review.timer"),
+        b"",
+        false,
+        NOWI - 99 * HOUR,
+    );
+    rig.host.set_dir_mtime(ST, NOWI - 99 * HOUR);
+    let (o, _) = run_audit(&rig);
+    assert!(overdue_lines(&o).is_empty(), "{:?}", lines(&o.report));
+}
+
+#[test]
+fn the_last_check_is_named_on_a_finding_and_does_not_count_as_a_success() {
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    age(&rig, "last-review.json", 52, "{}");
+    age(&rig, "checked-review.json", 2, "{}");
+    let (o, _) = run_audit(&rig);
+    assert!(
+        has_fail(
+            &o.report,
+            &format!(
+                "review is overdue: last success 52h20m ago, {REVIEW_LIMIT}; last check 2h20m ago"
+            ),
+            &unit_fix("review")
+        ),
+        "{:?}",
+        lines(&o.report)
+    );
+    // A fresh check beside a stale success is still overdue; a fresh success is not.
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    age(&rig, "last-review.json", 3, "{}");
+    age(&rig, "checked-review.json", 1, "{}");
+    let (o, _) = run_audit(&rig);
+    assert!(overdue_lines(&o).is_empty(), "{:?}", lines(&o.report));
+}
+
+#[test]
+fn a_timer_that_cannot_run_is_a_failure_at_once_even_when_the_last_success_is_fresh() {
+    let cases: [(&str, Timer, &str); 6] = [
+        (
+            "not installed",
+            Timer::every(24 * HOUR).with(|t| t.load = "not-found"),
+            "is not installed (LoadState=not-found)",
+        ),
+        (
+            "not loaded",
+            Timer::every(24 * HOUR).with(|t| t.load = "error"),
+            "is not loaded (LoadState=error)",
+        ),
+        (
+            "inactive",
+            Timer::every(24 * HOUR).with(|t| t.active = "inactive"),
+            "is not active (ActiveState=inactive)",
+        ),
+        (
+            "disabled",
+            Timer::every(24 * HOUR).with(|t| t.file = "disabled"),
+            "is disabled (UnitFileState=disabled)",
+        ),
+        (
+            "masked",
+            Timer::every(24 * HOUR).with(|t| t.file = "masked"),
+            "is disabled (UnitFileState=masked)",
+        ),
+        (
+            "no next elapse",
+            Timer::every(24 * HOUR).with(|t| t.next = "@0"),
+            "has no next elapse (NextElapseUSecRealtime=@0)",
+        ),
+    ];
+    for (name, timer, reason) in cases {
+        let rig = overdue_rig(&[("TASKS", "review")]);
+        script(&rig, "review", &timer);
+        age(&rig, "last-review.json", 1, "{}");
+        let (o, _) = run_audit(&rig);
+        assert!(
+            has_fail(
+                &o.report,
+                &format!("review: timer maintainer@magent-review.timer {reason}"),
+                &timers_fix("review")
+            ),
+            "{name}: {:?}",
+            lines(&o.report)
+        );
+        assert!(!lines(&o.report).iter().any(|l| l.contains("task(s) completed")), "{name}");
+    }
+}
+
+#[test]
+fn a_timer_with_no_schedule_or_no_time_bound_or_too_few_firings_is_a_failure() {
+    let cases: [(&str, Timer, &str); 3] = [
+        (
+            "no OnCalendar",
+            Timer::every(24 * HOUR).with(|t| t.calendar = false),
+            "has no OnCalendar line, so it has no schedule to judge",
+        ),
+        (
+            "infinite timeout",
+            Timer::every(24 * HOUR).with(|t| t.timeout = "infinity"),
+            "has a service with TimeoutStartSec=infinity, so a run has no time bound",
+        ),
+        (
+            "two firings",
+            Timer::every(24 * HOUR).with(|t| t.firings = 2),
+            "has fewer firings than the 2 the limit needs in the next 7 days, so it has no schedule to judge",
+        ),
+    ];
+    for (name, timer, reason) in cases {
+        let rig = overdue_rig(&[("TASKS", "review")]);
+        script(&rig, "review", &timer);
+        age(&rig, "last-review.json", 1, "{}");
+        let (o, _) = run_audit(&rig);
+        assert!(
+            has_fail(
+                &o.report,
+                &format!("review: timer maintainer@magent-review.timer {reason}"),
+                &timers_fix("review")
+            ),
+            "{name}: {:?}",
+            lines(&o.report)
+        );
+    }
+}
+
+#[test]
+fn a_timer_or_schedule_that_cannot_be_read_is_a_failure_naming_the_reason() {
+    // systemctl cannot answer for the timer.
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    rig.proc.on_err(
+        &refs(&timer_argv("review")),
+        1,
+        "",
+        "Failed to connect to bus: No medium found\n",
+    );
+    age(&rig, "last-review.json", 1, "{}");
+    let (o, _) = run_audit(&rig);
+    assert!(
+        has_fail(
+            &o.report,
+            "review: timer maintainer@magent-review.timer could not be read: systemctl exited 1: Failed to connect to bus: No medium found",
+            &timers_fix("review")
+        ),
+        "{:?}",
+        lines(&o.report)
+    );
+    // systemd-analyze cannot answer for the schedule.
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    rig.proc.on_err(
+        &refs(&calendar_argv("review")),
+        1,
+        "",
+        "Failed to parse calendar specification\n",
+    );
+    age(&rig, "last-review.json", 1, "{}");
+    let (o, _) = run_audit(&rig);
+    assert!(
+        has_fail(
+            &o.report,
+            "review: timer maintainer@magent-review.timer could not be read: OnCalendar=*-*-* 06:00:00: systemd-analyze exited 1: Failed to parse calendar specification",
+            &timers_fix("review")
+        ),
+        "{:?}",
+        lines(&o.report)
+    );
+    // systemd-analyze answers with no firing in UTC.
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    rig.proc.on(&refs(&calendar_argv("review")), 0, "  Original form: *-*-* 06:00:00\n");
+    age(&rig, "last-review.json", 1, "{}");
+    let (o, _) = run_audit(&rig);
+    assert!(
+        has_fail(
+            &o.report,
+            "review: timer maintainer@magent-review.timer could not be read: OnCalendar=*-*-* 06:00:00: no firing in the output of systemd-analyze",
+            &timers_fix("review")
+        ),
+        "{:?}",
+        lines(&o.report)
+    );
+}
+
+#[test]
+fn a_timer_that_last_fired_longer_ago_than_its_schedule_allows_is_stale() {
+    // Two consecutive 24 h gaps and the 5 min delay: 48h05m. The last success is fresh.
+    let fired = |hours_ago: i64| {
+        Timer::every(24 * HOUR).with(|t| t.last_trigger = Some(NOWI - hours_ago * HOUR))
+    };
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    script(&rig, "review", &fired(49));
+    age(&rig, "last-review.json", 1, "{}");
+    let (o, _) = run_audit(&rig);
+    assert!(
+        has_fail(
+            &o.report,
+            "review: timer maintainer@magent-review.timer last fired 49h00m ago, limit 48h05m (2 firings of the schedule plus 0h05m RandomizedDelaySec)",
+            &unit_fix("review")
+        ),
+        "{:?}",
+        lines(&o.report)
+    );
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    script(&rig, "review", &fired(48));
+    age(&rig, "last-review.json", 1, "{}");
+    let (o, _) = run_audit(&rig);
+    assert!(overdue_lines(&o).is_empty(), "{:?}", lines(&o.report));
+}
+
+#[test]
+fn without_a_user_session_no_task_is_checked_and_the_finding_is_a_warning() {
+    for lacking in [true, false] {
+        let rig = task_rig(&[("TASKS", "review"), ("MIN_HOURS_review", "20")]);
+        if lacking {
+            rig.proc.lack("systemctl");
+        } else {
+            rig.proc.have("systemctl", "/usr/bin/systemctl");
+            rig.proc.on(&["systemctl", "--user", "show-environment"], 1, "");
+        }
+        age(&rig, "last-review.json", 500, "{}");
+        let (o, _) = run_audit(&rig);
+        assert!(
+            has_warn(
+                &o.report,
+                "no systemd user session, so no task was checked for being overdue",
+                "the Scheduler section above says how to get one"
+            ),
+            "lacking={lacking}: {:?}",
+            lines(&o.report)
+        );
+        assert!(!rig.proc.tool_calls().iter().any(|c| c.contains("maintainer@")));
+    }
+}
+
+#[test]
+fn a_profile_with_no_tasks_prints_no_overdue_line_at_all() {
+    let rig = task_rig(&[]);
+    age(&rig, "last-review.json", 500, "{}");
+    let (o, _) = run_audit(&rig);
+    let all = lines(&o.report);
+    assert!(
+        !all.iter().any(|l| l.contains("overdue")
+            || l.contains("task(s) completed")
+            || l.contains("systemd user session")),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn a_tasks_entry_that_is_not_an_identifier_is_not_judged_and_no_all_clear_claims_it_was() {
+    let rig = task_rig(&[("TASKS", "a-b")]);
+    session(&rig);
+    let (o, _) = run_audit(&rig);
+    let all = lines(&o.report);
+    assert!(
+        !all.iter().any(|l| l.contains("overdue") || l.contains("task(s) completed")),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn the_overdue_lines_come_after_the_failure_records() {
+    let rig = overdue_rig(&[]);
+    age(&rig, "failed-review.json", 9, "{\"reason\": \"network down\"}");
+    age(&rig, "last-issues.json", 80, "{}");
+    let (o, _) = run_audit(&rig);
+    let all = lines(&o.report);
+    let failure =
+        all.iter().position(|l| l.contains("review has never completed")).expect("failure line");
+    let overdue = all.iter().position(|l| l.contains("issues is overdue")).expect("overdue line");
+    assert!(failure < overdue, "{all:?}");
+}
+
+#[test]
+fn a_task_with_a_failure_and_no_success_is_reported_by_both_checks() {
+    let rig = overdue_rig(&[("TASKS", "review")]);
+    age(&rig, "failed-review.json", 9, "{\"reason\": \"network down\"}");
+    rig.host.set_dir_mtime(ST, NOWI - 60 * HOUR - 1200);
+    let (o, _) = run_audit(&rig);
+    let all = lines(&o.report);
+    assert!(all.iter().any(|l| l.contains("review has never completed")));
+    assert!(all.iter().any(|l| l.contains("review is overdue: no completion on record")));
+}
+
 #[test]
 fn the_failure_reason_follows_python_print_for_strings_numbers_and_containers() {
     let known = |text: &str| failure_reason(&Fact::Known(text.as_bytes().to_vec()));

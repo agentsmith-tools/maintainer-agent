@@ -31,6 +31,32 @@ middle digit.
   configuration files as build-time code; it used to call the JSON and YAML forms inert. `maintainer-doctor`
   prints the build command for each missing image and names any tool an image lacks.
 
+- **A task that has stopped is reported, with or without a failure record.** ([#335](https://github.com/agentsmith-tools/maintainer-agent/issues/335))
+  The dead-task check of `maintainer-doctor` reads `failed-<task>.json`, so a task whose timer never fired, or
+  fired into a closed laptop for a week, passed. The doctor and every run now judge each task against what its
+  own timer allows: the longest wait for two scheduled runs that the cadence gate lets through in the next
+  seven days, plus the service's `TimeoutStartSec` and the timer's `RandomizedDelaySec`. Both come from
+  `systemctl --user show --timestamp=unix` (systemd 251 or later; an older systemd reads as a timer that cannot
+  be read) and the schedule from `systemd-analyze calendar`. A task is overdue when `last-<task>.json` is
+  older than that limit. `MIN_HOURS_<task>` only models the gate: of the 25 gaps between successful `review`
+  runs of the `magent` profile since 2026-11-01, twice `MIN_HOURS_review` (12 hours) would flag 23 and the
+  timer-derived limit (32h05m) flags 3. A timer that is not installed, not loaded, not
+  active, disabled or masked, with no next elapse, no `OnCalendar` line or a service with no start timeout, or
+  whose properties or schedule cannot be read, is red with the reason. So is a timer that last fired
+  longer ago than two firings of its schedule allow. When `last-<task>.json` is missing the check judges the
+  timer stamp that `install.sh --timers` writes, then the state directory, so a new profile is not reported
+  before its first run could have happened. A `MIN_HOURS` that is not a whole number is red and its timer is not read; empty or 0 leaves no gate
+  to model. The red line names the task, its age, the limit with its three parts and the timer unit. A run that
+  skips on the cadence gate now writes `state/checked-<task>.json`, never `last-<task>.json`, and the finding
+  names the last check beside the last success. `lib/run.sh` runs the check for the other tasks of its profile
+  after it writes the log header and before the first call to GitHub: it raises a critical popup (and runs
+  `MAINTAINER_ALERT_CMD`) at most once per task per day, kept in the mtime of `state/overdue-<task>.notified`,
+  logs the finding, and puts it on the first line of the run report once `finish` has accepted it. The decision
+  is the `maintainer_overdue_*` functions of `lib/profile.sh` and `mx_profile::overdue` in Rust, both held to
+  the rows of `tests/fixtures/overdue.tsv`, whose `real` rows pin the red count of each November series;
+  `bin/maintainer-doctor`, `mx-doctor`, `lib/run.sh` and `mx-run` call them. Two runs that start in the same
+  second can both pass the rate limit and raise one popup each.
+
 - **`approve-runs` in the Rust gate.** ([#316](https://github.com/agentsmith-tools/maintainer-agent/issues/316))
   `rust/crates/mx-gate` now has `approve-runs <pr> <sha>` with the same checks in the same order, exit codes
   (3 needs the maintainer, 1 could not finish the check, 64 usage) and message bytes as the bash verb. Each of
@@ -56,6 +82,13 @@ middle digit.
   `rust/scripts/test-assemble-tree.sh` gains `copy-deleted`, `copy-unreadable`, `copy-short` and
   `copy-links`. In a transient unit with the timer's four directives it went from 91 failed of 128 checks to
   0 failed of 139.
+
+- **The cadence gate skipped a run that was within the timer's jitter of its minimum.** ([#335](https://github.com/agentsmith-tools/maintainer-agent/issues/335))
+  A timer fires up to `RandomizedDelaySec` early, so a task whose `MIN_HOURS` equals its interval can meet a
+  last success a few minutes short of the minimum and wait a whole interval for the next tick. `lib/run.sh` and
+  `mx-run` now skip only when the age of the last success plus the delay of the task's timer is still short of
+  `MIN_HOURS` (the whole-hour test still comes first). A delay that cannot be read counts as 0, the gate as it
+  was.
 
 ## [0.13.0] — 2026-11-30
 

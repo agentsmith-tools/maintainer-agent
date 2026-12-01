@@ -139,6 +139,9 @@ pub struct Pass<'a, 'b> {
     run_id: String,
     /// Descriptor 9, held until the pass ends.
     lock: Option<lock::RunLock>,
+    /// The findings of the overdue check, one per overdue task, for the first lines of the
+    /// report once the run is closed (magent#335).
+    overdue_lines: Vec<String>,
 }
 
 fn text_of(bytes: &[u8]) -> String {
@@ -197,6 +200,7 @@ impl<'a, 'b> Pass<'a, 'b> {
             context: String::new(),
             run_id: String::new(),
             lock: None,
+            overdue_lines: Vec::new(),
         };
         pass.check_profile_library()?;
         pass.read_arguments()?;
@@ -463,13 +467,22 @@ impl<'a, 'b> Pass<'a, 'b> {
                     .unwrap_or(0),
             ),
         };
-        let facts = CadenceFacts { forced: self.forced, min_hours: min_text, stamp };
+        let mut facts =
+            CadenceFacts { forced: self.forced, min_hours: min_text, stamp, tolerance: 0 };
         // `date` is asked only when the gate has something to decide, as in the bash.
         let needs_clock = !self.forced && facts.min_hours != "0" && stamp != Stamp::Missing;
         let now = if needs_clock { self.now() } else { 0 };
-        match cadence::decide(&facts, now) {
+        let mut decision = cadence::decide(&facts, now);
+        // With no tolerance the decision is the whole-hour test alone, so the timer is asked only
+        // for a run that test would skip, and a skip has to survive the exact test.
+        if matches!(decision, Decision::Skip { .. }) {
+            facts.tolerance = self.gate_tolerance();
+            decision = cadence::decide(&facts, now);
+        }
+        match decision {
             Decision::Run => Ok(()),
             Decision::Skip { age_hours, min_hours } => {
+                self.record_check(now, "cadence");
                 // `[` reads " 6 " as a number, but `printf %d` takes no trailing blank and
                 // says so on standard error before it prints the line.
                 if facts.min_hours.ends_with([' ', '\t']) {

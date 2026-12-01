@@ -938,6 +938,9 @@ echo "== a task whose last attempt failed is reported, not left in a log =="
 # exactly the condition, and it needs no new bookkeeping.
 fh="$stub_dir/failhome"; mkdir -p "$fh/.local/share/maintainer/profiles/p"
 fst="$fh/state"; mkdir -p "$fst/state" "$fst/runs"
+# This block is about failure records. Its profile has no timers, so the doctor is told there is no
+# user session and the overdue check (magent#335) stays out of what it asserts.
+mkdir -p "$fh/nosess"; printf '#!/bin/sh\nexit 1\n' > "$fh/nosess/systemctl"; chmod +x "$fh/nosess/systemctl"
 printf 'PROFILE_NAME=p\nTASKS="review issues"\nSTATE_DIR=%s\nREPO_PATH=%s\n' "$fst" "$fh" \
     > "$fh/.local/share/maintainer/profiles/p/profile.env"
 mkfail() { # $1 task, $2 age of the success in hours, $3 age of the failure in hours
@@ -951,7 +954,7 @@ mkfail review 40 2
 # issues: failed 40h ago, succeeded 2h ago -> recovered, must stay quiet.
 mkfail issues 2 40
 touch -d "2 hours ago" "$fst/state/last-issues.json"
-fout="$(PATH="$stub_dir:$PATH" HOME="$fh" MAINTAINER_PROFILE=p bash "$d" --quick 2>&1 || true)"
+fout="$(PATH="$fh/nosess:$stub_dir:$PATH" HOME="$fh" MAINTAINER_PROFILE=p bash "$d" --quick 2>&1 || true)"
 grep -q "review.*failed" <<<"$fout" \
     && ok "doctor names a task whose newest attempt failed" \
     || bad "a task that has not succeeded since its last failure is invisible"
@@ -975,7 +978,7 @@ grep -q 'could not reach GitHub' <<<"$fout" \
 touch -d "40 hours ago" "$fst/state/last-review.json"
 printf 'PROFILE_NAME=p\nTASKS="review issues"\nSTATE_DIR=%s\nREPO_PATH=%s\nMIN_HOURS_review=100\n' "$fst" "$fh" \
     > "$fh/.local/share/maintainer/profiles/p/profile.env"
-cout="$(PATH="$stub_dir:$PATH" HOME="$fh" MAINTAINER_PROFILE=p bash "$d" --quick 2>&1 || true)"
+cout="$(PATH="$fh/nosess:$stub_dir:$PATH" HOME="$fh" MAINTAINER_PROFILE=p bash "$d" --quick 2>&1 || true)"
 grep -qE 'warn.*review.*failed' <<<"$cout" \
     && ok "a failed attempt on a task still inside its cadence is a warning" \
     || bad "a task that completed inside its own interval is called dead"
@@ -985,7 +988,7 @@ grep -qE 'FAIL.*review' <<<"$cout" \
 # Overdue AND its last attempt failed is the original emergency, still red.
 printf 'PROFILE_NAME=p\nTASKS="review issues"\nSTATE_DIR=%s\nREPO_PATH=%s\nMIN_HOURS_review=6\n' "$fst" "$fh" \
     > "$fh/.local/share/maintainer/profiles/p/profile.env"
-oout="$(PATH="$stub_dir:$PATH" HOME="$fh" MAINTAINER_PROFILE=p bash "$d" --quick 2>&1 || true)"
+oout="$(PATH="$fh/nosess:$stub_dir:$PATH" HOME="$fh" MAINTAINER_PROFILE=p bash "$d" --quick 2>&1 || true)"
 grep -qE 'FAIL.*review' <<<"$oout" \
     && ok "a task that is overdue and whose last attempt failed is still a failure" \
     || bad "the four-day outage this check was written for would not be reported"
@@ -994,17 +997,269 @@ printf 'PROFILE_NAME=p\nTASKS="review issues"\nSTATE_DIR=%s\nREPO_PATH=%s\n' "$f
 touch -d "40 hours ago" "$fst/state/last-review.json"
 # Never ran at all is the same emergency: a failure with no success behind it.
 rm -f "$fst/state/last-review.json"
-nout="$(PATH="$stub_dir:$PATH" HOME="$fh" MAINTAINER_PROFILE=p bash "$d" --quick 2>&1 || true)"
+nout="$(PATH="$fh/nosess:$stub_dir:$PATH" HOME="$fh" MAINTAINER_PROFILE=p bash "$d" --quick 2>&1 || true)"
 grep -qE 'FAIL.*review' <<<"$nout" \
     && ok "a task that has never succeeded is reported too" \
     || bad "a failure with no prior success reads as healthy"
 # And a clean profile stays clean: no failure files, no complaint.
 rm -f "$fst"/state/failed-*.json
 touch "$fst/state/last-review.json"
-PATH="$stub_dir:$PATH" HOME="$fh" MAINTAINER_PROFILE=p bash "$d" --quick 2>&1 \
+PATH="$fh/nosess:$stub_dir:$PATH" HOME="$fh" MAINTAINER_PROFILE=p bash "$d" --quick 2>&1 \
     | grep -qE 'FAIL.*(review|issues).*failed' \
     && bad "doctor invents a failure for a profile that has none" \
     || ok "no failure files, no failure report"
+
+echo "== a task whose timer says it should have run is reported, with or without a failure record =="
+# The dead-task check above reads failed-<task>.json, so a task that never started leaves nothing
+# to read. The timers run on one laptop whose network is down overnight; a week with the lid
+# closed, or a timer somebody disabled, looked healthy (magent#335). The limit comes from the
+# task's own timer, and tests/fixtures/overdue.tsv is the one table the bash and the Rust
+# implementations are both held to. A multiple of MIN_HOURS was the first design and alarmed on 23 of
+# 25 real review gaps, so the table pins the real November gaps too.
+ovt="$suite_root/tests/fixtures/overdue.tsv"
+ovj="$suite_root/tests/fixtures/overdue-gaps-november.json"
+ov_n="$(awk -F'\t' '!/^#/ && ($1=="secs" || $1=="min" || $1=="span" || $1=="limit" || $1=="real" || $1=="decide" || $1=="notify" || $1=="sched")' "$ovt" | wc -l)"
+if [ "${ov_n:-0}" -gt 100 ]; then ok "the overdue table holds $ov_n rows"; else bad "the overdue table parsed to $ov_n rows, so every case below would pass on nothing"; ov_n=1; fi
+if sc_case "$ov_n"; then
+declare -A ov_sched=() ov_limit=()
+ov_unemp() { [ "$1" = EMPTY ] && printf '' || printf '%s' "$1"; }
+while IFS=$'\t' read -r ov_kind ov_a ov_b ov_c ov_d ov_e ov_f ov_g ov_h ov_i ov_j ov_k ov_l; do
+    case "$ov_kind" in ''|'#'*) continue ;; esac
+    case "$ov_kind" in
+        secs)
+            ov_t="$(ov_unemp "$ov_a")"
+            ov_got="$( . "$root/lib/profile.sh" && maintainer_overdue_secs "$ov_t" 2>/dev/null )"; ov_rc=$?
+            if [ "$ov_b" = - ]; then
+                [ "$ov_rc" != 0 ] && [ -z "$ov_got" ] && ok "overdue table: timespan '$ov_a' is unreadable" || bad "overdue table: timespan '$ov_a' should be unreadable (rc=$ov_rc, got '$ov_got')"
+            else
+                [ "$ov_rc" = 0 ] && [ "$ov_got" = "$ov_b" ] && ok "overdue table: timespan '$ov_a' is $ov_b s" || bad "overdue table: timespan '$ov_a' (rc=$ov_rc, got '$ov_got', want '$ov_b')"
+            fi ;;
+        min)
+            ov_t="$(ov_unemp "$ov_a")"
+            ov_got="$( . "$root/lib/profile.sh" && maintainer_overdue_min_secs "$ov_t" 2>&1 )"
+            [ "$ov_got" = "$ov_b" ] && ok "overdue table: MIN_HOURS '$ov_a' is $ov_b" || bad "overdue table: MIN_HOURS '$ov_a' (got '$ov_got', want '$ov_b')" ;;
+        sched)
+            ov_sched[$ov_a]="$ov_b"
+            ov_n_f="$(printf '%s' "$ov_b" | tr ',' '\n' | wc -l)"
+            [ "$ov_n_f" -gt 1 ] && ok "overdue table: schedule $ov_a holds $ov_n_f firings" || bad "overdue table: schedule $ov_a holds $ov_n_f firings" ;;
+        span)
+            # ov_a SCHED, ov_b NOW, ov_c MIN_S, ov_d TOL, ov_e K, ov_f EXPECT
+            ov_got="$( . "$root/lib/profile.sh" && maintainer_overdue_span "$(printf '%s' "${ov_sched[$ov_a]}" | tr ',' '\n')" "$ov_b" "$ov_c" "$ov_d" "$ov_e" 2>&1 )"
+            [ "$ov_got" = "$ov_f" ] && ok "overdue table: span $ov_a min=$ov_c tol=$ov_d k=$ov_e is $ov_f" || bad "overdue table: span $ov_a min=$ov_c tol=$ov_d k=$ov_e (got '$ov_got', want '$ov_f')" ;;
+        limit)
+            # ov_a NAME, ov_b SCHED, ov_c MIN_HOURS, ov_d DELAY, ov_e TIMEOUT, ov_f EXPECT. NOW is the table's.
+            ov_sp="$( . "$root/lib/profile.sh" && maintainer_overdue_span "$(printf '%s' "${ov_sched[$ov_b]}" | tr ',' '\n')" 1796145601 $((ov_c * 3600)) "$ov_d" 2 2>&1 )"
+            ov_got=$((ov_sp + ov_e + ov_d)); ov_limit[$ov_a]="$ov_got"
+            [ "$ov_got" = "$ov_f" ] && ok "overdue table: limit of $ov_a is $ov_f s" || bad "overdue table: limit of $ov_a (got '$ov_got', want '$ov_f')" ;;
+        real)
+            # ov_a PROFILE, ov_b TASK, ov_c LIMIT NAME, ov_d TOTAL, ov_e RED
+            ov_got="$(python3 -I - "$ovj" "$ov_a" "$ov_b" "${ov_limit[$ov_c]:-0}" <<'PY'
+import json, sys
+g = json.load(open(sys.argv[1]))[sys.argv[2] + "-maint"][sys.argv[3]]["gaps_hours"]
+print(len(g), sum(1 for x in g if x * 3600 > int(sys.argv[4])))
+PY
+)"
+            [ "$ov_got" = "$ov_d $ov_e" ] \
+                && ok "overdue table: of $ov_d real November gaps of $ov_a $ov_b, $ov_e are past its limit and the rest are not" \
+                || bad "overdue table: November gaps of $ov_a $ov_b past the limit of $ov_c: got '$ov_got', want '$ov_d $ov_e'" ;;
+        decide)
+            # ov_a LAST, ov_b KIND, ov_c BASIS, ov_d TRIGGER, ov_e SPAN, ov_f RAW, ov_g TIMEOUT, ov_h DELAY, then verdict, age, limit, via
+            ov_got="$( . "$root/lib/profile.sh" && maintainer_overdue_decide "$ov_a" "$ov_b" "$ov_c" "$ov_d" "$ov_e" "$ov_f" "$(ov_unemp "$ov_g")" "$ov_h" 2>&1 )"; ov_rc=$?
+            ov_want="$(printf '%s\t%s\t%s\t%s' "$ov_i" "$ov_j" "$ov_k" "$ov_l")"
+            [ "$ov_rc" = 0 ] && [ "$ov_got" = "$ov_want" ] \
+                && ok "overdue table: decide last=$ov_a $ov_b/$ov_c trigger=$ov_d span=$ov_e raw=$ov_f is $ov_i" \
+                || bad "overdue table: decide last=$ov_a $ov_b/$ov_c trigger=$ov_d span=$ov_e raw=$ov_f (rc=$ov_rc, got '$(printf '%s' "$ov_got" | tr '\t' ' ')', want '$(printf '%s' "$ov_want" | tr '\t' ' ')')" ;;
+        notify)
+            ov_t="$(ov_unemp "$ov_a")"
+            ov_got="$( . "$root/lib/profile.sh" && maintainer_overdue_notify_due "$ov_t" 2>&1 )"; ov_rc=$?
+            [ "$ov_rc" = 0 ] && [ "$ov_got" = "$ov_b" ] \
+                && ok "overdue table: popup rate limit, last popup '$ov_a' s ago is $ov_b" \
+                || bad "overdue table: popup rate limit, last popup '$ov_a' s ago (rc=$ov_rc, got '$ov_got', want '$ov_b')" ;;
+        *) bad "overdue table: a row of kind '$ov_kind' that no case reads" ;;
+    esac
+done < "$ovt"
+sc_end; fi
+
+# The sched rows are the real output of systemd-analyze, not a model of it. A host without the tool says so.
+if command -v systemd-analyze >/dev/null 2>&1; then
+    if sc_case 9; then
+    while IFS=$'\t' read -r ov_kind ov_a ov_b ov_c; do
+        [ "$ov_kind" = sched ] || continue
+        ov_real=""
+        IFS='|' read -r -a ov_spec_list <<<"$ov_c"
+        for ov_spec in "${ov_spec_list[@]}"; do
+            ov_txt="$(TZ=UTC LC_ALL=C systemd-analyze calendar --iterations=400 --base-time=@1796145601 "$ov_spec" 2>&1)"
+            ov_real="$ov_real$( . "$root/lib/profile.sh" && maintainer_overdue_firings "$ov_txt" )"$'\n'
+        done
+        ov_real="$(printf '%s' "$ov_real" | sort -n -u | awk '$1 <= 1796145601 + 40 * 86400' | paste -sd, -)"
+        [ "$ov_real" = "$ov_b" ] \
+            && ok "overdue table: schedule $ov_a is what systemd-analyze prints for its OnCalendar lines" \
+            || bad "overdue table: schedule $ov_a differs from systemd-analyze (systemd $(systemctl --version 2>/dev/null | head -1)); the table or the parser is stale"
+    done < "$ovt"
+    sc_end; fi
+else
+    noenv "overdue table: no systemd-analyze on this host, so the nine schedules were not compared with the real tool"
+fi
+
+# The doctor, end to end: a profile `p` with two tasks, review (MIN_HOURS 6, timer 11:17 and 16:17) and
+# issues (MIN_HOURS 36, timer 12:17 and 17:17), with systemctl answering from files.
+oh="$stub_dir/overduehome"; rm -rf "$oh"
+mkdir -p "$oh/.local/share/maintainer/profiles/p" "$oh/.local/share/systemd/timers"
+ost="$oh/state"; mkdir -p "$ost/state" "$ost/runs"
+ovs="$stub_dir/overduesc"; rm -rf "$ovs"; mkdir -p "$ovs/ans"
+cat > "$ovs/systemctl" <<'STUB'
+#!/usr/bin/env bash
+# A user session whose units answer from files: --user show --timestamp=unix UNIT -p ... prints ans/UNIT.
+a="$(dirname "$0")/ans"
+[ "$1 $2" = "--user show-environment" ] && exit 0
+if [ "$1 $2 $3" = "--user show --timestamp=unix" ] && [ -e "$a/$4" ]; then cat "$a/$4"; exit 0; fi
+printf 'systemctl %s\n' "$*" >> "$a/unplanned"; exit 99
+STUB
+chmod +x "$ovs/systemctl"
+ov_profile() { # $1 = extra profile lines
+    printf 'PROFILE_NAME=p\nTASKS="review issues"\nSTATE_DIR=%s\nREPO_PATH=%s\n%s\n' "$ost" "$oh" "$1" \
+        > "$oh/.local/share/maintainer/profiles/p/profile.env"
+}
+ov_timer() { # $1 = task, $2 = ActiveState, $3 = UnitFileState, $4 = seconds since it fired, $5 = "spec ; spec"
+    local now cal="" spec; now="$(date +%s)"
+    local IFS=';'; set -f; for spec in $5; do cal="$cal"$'TimersCalendar={ OnCalendar='"${spec# }"$' ; next_elapse=@'"$((now + 3600))"$' }\n'; done; set +f
+    printf 'LoadState=loaded\nActiveState=%s\nUnitFileState=%s\nLastTriggerUSec=@%s\nNextElapseUSecRealtime=@%s\nRandomizedDelayUSec=5min\nUnit=maintainer@p-%s.service\n%s' \
+        "$2" "$3" "$((now - $4))" "$((now + 3600))" "$1" "$cal" > "$ovs/ans/maintainer@p-$1.timer"
+    printf 'LoadState=loaded\nTimeoutStartUSec=3h\n' > "$ovs/ans/maintainer@p-$1.service"
+}
+ov_timers() { # both timers healthy
+    ov_timer review active enabled 3600 '*-*-* 11:17:00; *-*-* 16:17:00'
+    ov_timer issues active enabled 3600 '*-*-* 12:17:00; *-*-* 17:17:00'
+}
+ov_doctor() { PATH="$ovs:$PATH" HOME="$oh" MAINTAINER_PROFILE=p bash "$d" --quick 2>&1 || true; }
+ov_age() { touch -d "@$(( $(date +%s) - $2 * 60 ))" "$1"; }  # $1 = path, $2 = minutes ago
+ov_reset() {
+    rm -f "$ost"/state/* "$oh"/.local/share/systemd/timers/* "$ovs/ans"/*
+    ov_age "$ost" 5
+    ov_timers
+}
+ov_lines() { grep -E 'FAIL.*(is overdue|timer maintainer|last fired)' <<<"$1" | sed 's/\x1b\[[0-9;]*m//g; s/^ *//'; }
+
+if command -v systemd-analyze >/dev/null 2>&1; then
+ov_reset; ov_profile $'MIN_HOURS_review=6\nMIN_HOURS_issues=36'
+printf '{}\n' > "$ost/state/last-review.json"; ov_age "$ost/state/last-review.json" $((31 * 60))
+printf '{}\n' > "$ost/state/last-issues.json"; ov_age "$ost/state/last-issues.json" $((55 * 60))
+ov_out="$(ov_doctor)"
+[ -z "$(ov_lines "$ov_out")" ] \
+    && ok "doctor: last successes at 31h (review, limit 32h05m) and 55h (issues, limit 56h05m) are on time" \
+    || bad "doctor calls a task overdue inside its limit: $(ov_lines "$ov_out")"
+grep -q '2 task(s) completed within the limit their timers set' <<<"$ov_out" \
+    && ok "doctor: and it says how many tasks it judged, so a check that did not run shows" \
+    || bad "doctor prints no line for the overdue check when every task is on time"
+
+ov_age "$ost/state/last-review.json" $((33 * 60))
+ov_out="$(ov_doctor)"
+ov_want='FAIL  review is overdue: last success 33h00m ago, limit 32h05m (29h00m for 2 firings of maintainer@p-review.timer, 3h00m TimeoutStartSec, 0h05m RandomizedDelaySec)'
+[ "$(ov_lines "$ov_out")" = "$ov_want" ] \
+    && ok "doctor: a last success at 33h is red, and names the task, the age, the limit and the timer unit" \
+    || bad "doctor: the overdue line is wrong: '$(ov_lines "$ov_out")'"
+grep -q 'task(s) completed within the limit' <<<"$ov_out" \
+    && bad "doctor prints the all-clear line beside an overdue task" \
+    || ok "doctor: and no all-clear line beside it"
+grep -q 'systemctl --user status maintainer@p-review.timer' <<<"$ov_out" \
+    && ok "doctor: and the fix names the timer" \
+    || bad "doctor: the overdue finding has no fix naming the timer"
+# Each task is held to its own timer: 40 hours is past review's limit and inside issues'.
+ov_age "$ost/state/last-review.json" $((40 * 60)); ov_age "$ost/state/last-issues.json" $((40 * 60))
+ov_out="$(ov_doctor)"
+[ "$(ov_lines "$ov_out" | wc -l)" = 1 ] && grep -q '^FAIL  review is overdue: last success 40h00m ago' <<<"$(ov_lines "$ov_out")" \
+    && ok "doctor: the same age is red for the task whose timer fires twice a day and fine for the one that waits for MIN_HOURS" \
+    || bad "doctor: one age, two timers, gave: '$(ov_lines "$ov_out")'"
+# MIN_HOURS is the gate, not the limit: with no MIN_HOURS review is judged on its schedule alone (27h05m).
+ov_profile 'MIN_HOURS_issues=36'
+ov_age "$ost/state/last-review.json" $((28 * 60))
+ov_out="$(ov_doctor)"
+grep -q '^FAIL  review is overdue: last success 28h00m ago, limit 27h05m (24h00m for 2 firings' <<<"$(ov_lines "$ov_out")" \
+    && ok "doctor: a task with no MIN_HOURS has no gate, and its limit is two firings of its timer" \
+    || bad "doctor: the no-gate limit is wrong: '$(ov_lines "$ov_out")'"
+ov_profile $'MIN_HOURS_review=6\nMIN_HOURS_issues=36'
+
+# A timer that cannot run is red at once, whatever the age of the last success.
+ov_reset; ov_profile $'MIN_HOURS_review=6\nMIN_HOURS_issues=36'
+printf '{}\n' > "$ost/state/last-review.json"; printf '{}\n' > "$ost/state/last-issues.json"
+ov_timer review active disabled 3600 '*-*-* 11:17:00; *-*-* 16:17:00'
+ov_out="$(ov_doctor)"
+[ "$(ov_lines "$ov_out" | head -1)" = 'FAIL  review: timer maintainer@p-review.timer is disabled (UnitFileState=disabled)' ] \
+    && ok "doctor: a disabled timer is red at once, with a fresh last success" \
+    || bad "doctor: the disabled-timer finding is wrong: '$(ov_lines "$ov_out")'"
+ov_timer review inactive enabled 3600 '*-*-* 11:17:00; *-*-* 16:17:00'
+ov_out="$(ov_doctor)"
+[ "$(ov_lines "$ov_out" | head -1)" = 'FAIL  review: timer maintainer@p-review.timer is not active (ActiveState=inactive)' ] \
+    && ok "doctor: an inactive timer is red at once" \
+    || bad "doctor: the inactive-timer finding is wrong: '$(ov_lines "$ov_out")'"
+rm -f "$ovs/ans/maintainer@p-review.timer"
+ov_out="$(ov_doctor)"
+[ -n "$(ov_lines "$ov_out")" ] && grep -q 'could not be read' <<<"$(ov_lines "$ov_out")" \
+    && ok "doctor: a timer systemctl cannot show is red with the reason, never a pass" \
+    || bad "doctor: an unreadable timer was not reported: '$(ov_lines "$ov_out")'"
+ov_reset; ov_profile $'MIN_HOURS_review=6\nMIN_HOURS_issues=36'
+printf '{}\n' > "$ost/state/last-review.json"; printf '{}\n' > "$ost/state/last-issues.json"
+ov_timer review active enabled $((100 * 3600)) '*-*-* 11:17:00; *-*-* 16:17:00'
+ov_out="$(ov_doctor)"
+grep -q '^FAIL  review: timer maintainer@p-review.timer last fired 100h00m ago, limit 24h05m' <<<"$(ov_lines "$ov_out")" \
+    && ok "doctor: a timer that is active and has not fired for longer than two firings is red" \
+    || bad "doctor: the stale-timer finding is wrong: '$(ov_lines "$ov_out")'"
+
+# A missing file: the timer stamp, then the state directory.
+ov_reset; ov_profile $'MIN_HOURS_review=6\nMIN_HOURS_issues=36'
+ov_age "$ost" $((40 * 60))
+ov_out="$(ov_doctor)"
+grep -q 'FAIL  review is overdue: no completion on record and the state directory is 40h00m old, limit 32h05m' <<<"$(ov_lines "$ov_out")" \
+    && ok "doctor: a missing last-review.json in a profile older than the limit is red and says it judged the state directory" \
+    || bad "doctor: the missing-file line for an old profile is wrong: '$(ov_lines "$ov_out")'"
+ov_age "$ost" 5
+ov_out="$(ov_doctor)"
+[ -z "$(ov_lines "$ov_out")" ] \
+    && ok "doctor: a missing last-review.json in a new profile is not red" \
+    || bad "doctor alarms on a profile five minutes old: $(ov_lines "$ov_out")"
+ov_stamp="$oh/.local/share/systemd/timers/stamp-maintainer@p-review.timer"
+: > "$ov_stamp"; ov_age "$ov_stamp" $((40 * 60)); ov_age "$ost" 5
+ov_out="$(ov_doctor)"
+grep -q 'FAIL  review is overdue: no completion on record and the timer stamp is 40h00m old' <<<"$(ov_lines "$ov_out")" \
+    && ok "doctor: an old timer stamp makes a missing file red and the line says it judged the stamp" \
+    || bad "doctor: the timer-stamp line is wrong: '$(ov_lines "$ov_out")'"
+printf '{}\n' > "$ost/state/last-issues.json"; ov_age "$ov_stamp" 60; ov_age "$ost" $((99 * 60))
+ov_out="$(ov_doctor)"
+[ -z "$(ov_lines "$ov_out")" ] \
+    && ok "doctor: a young timer stamp outranks an old state directory" \
+    || bad "doctor judges the state directory although a timer stamp exists: $(ov_lines "$ov_out")"
+
+# last-<task>.json is the last success and checked-<task>.json the last check: a fresh check does not save a stale success.
+ov_reset; ov_profile $'MIN_HOURS_review=6\nMIN_HOURS_issues=36'
+printf '{}\n' > "$ost/state/last-review.json"; ov_age "$ost/state/last-review.json" $((40 * 60))
+printf '{}\n' > "$ost/state/checked-review.json"; ov_age "$ost/state/checked-review.json" 60
+printf '{}\n' > "$ost/state/last-issues.json"; ov_age "$ost/state/last-issues.json" 60
+ov_out="$(ov_doctor)"
+grep -q 'FAIL  review is overdue: last success 40h00m ago.*; last check 1h00m ago' <<<"$(ov_lines "$ov_out")" \
+    && ok "doctor: a recent check never reads as a success, and the line shows when the task was last checked" \
+    || bad "doctor: a fresh checked-review.json hid a stale success: '$(ov_lines "$ov_out")'"
+
+# A MIN_HOURS that is not a whole number cannot be modelled: red, not a guess.
+ov_reset; ov_profile $'MIN_HOURS_review=six\nMIN_HOURS_issues=36'
+printf '{}\n' > "$ost/state/last-review.json"; printf '{}\n' > "$ost/state/last-issues.json"
+ov_out="$(ov_doctor)"
+sed 's/\x1b\[[0-9;]*m//g; s/^ *//' <<<"$ov_out" | grep -q "^FAIL  review: MIN_HOURS_review='six' is not a whole number of hours" \
+    && ok "doctor: a MIN_HOURS that is not a number is red and not a guess" \
+    || bad "doctor: a non-numeric MIN_HOURS was not reported"
+else
+    noenv "doctor overdue end-to-end cases: no systemd-analyze on this host"
+fi
+
+# A run that finishes is a success and a check: finish writes last-<task>.json and checked-<task>.json.
+ov_fin="$(mktemp -d "${TMPDIR:-/tmp}/ov-finish.XXXXXX")"
+mkdir -p "$ov_fin/runs" "$ov_fin/state"
+printf '# r\nline one\nline two\nline three\nline four\n' > "$ov_fin/runs/2026-01-01T00-00-review.md"
+echo '{"run_id": "2026-01-01T00-00-review"}' > "$ov_fin/state/pending-review.json"
+ov_fin_out="$(MAINTAINER_PROFILE=magent MAINTAINER_STATE="$ov_fin" HOME="$ov_fin" PYTHONDONTWRITEBYTECODE=1 python3 "$root/bin/maintainer" finish 2026-01-01T00-00-review 2>&1)"; ov_fin_rc=$?
+[ "$ov_fin_rc" = 0 ] && [ -f "$ov_fin/state/last-review.json" ] && [ -f "$ov_fin/state/checked-review.json" ] \
+    && ok "overdue: finish writes last-review.json and checked-review.json" \
+    || bad "overdue: finish should write both records (rc=$ov_fin_rc, state: $(ls "$ov_fin/state" 2>&1 | tr '\n' ' '), out: $ov_fin_out)"
+rm -rf "$ov_fin"
 
 echo "== a verify suite's image must carry what its tests invoke =="
 # sysknife's shell suite ran in bash:5, which has no python3. When sysknife#386

@@ -2452,6 +2452,7 @@ def cmd_finish(run_id: str) -> None:
     # is resolved. Only this task's marker: a review succeeding says nothing
     # about the ci sweep.
     clear_failure(skill)
+    record_check(skill, run_id)
     print(f"maintainer: recorded {run_id} in {INDEX}")
 
 
@@ -2525,6 +2526,24 @@ def record_failure(task: str, reason: str, log: str = "") -> None:
 
 def clear_failure(task: str) -> None:
     failure_marker(task).unlink(missing_ok=True)
+
+
+def record_check(task: str, run_id: str) -> None:
+    """Write state/checked-<task>.json: the last time a run looked at the task.
+
+    last-<task>.json stays the last SUCCESS. A run that checks and decides not to start (the
+    cadence gate in lib/run.sh, and a gate that finds nothing changed, magent#334) writes only
+    this file, and the overdue check reads last-<task>.json alone, so a task that is checked and
+    never succeeds still goes red. A success writes both. Best effort: it only adds a line to
+    the finding.
+    """
+    final = STATE / f"checked-{task}.json"
+    tmp = final.with_name(final.name + f".{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps({"task": task, "run_id": run_id}) + "\n")
+        os.replace(tmp, final)
+    except OSError:
+        tmp.unlink(missing_ok=True)
 
 
 def open_failures() -> list[dict]:

@@ -331,6 +331,21 @@ scheduling forks.
 `MIN_HOURS_<task>` in `profile.env`, and `run.sh` declines a task that ran more
 recently than that, printing why. Schedulers only decide when to *try*.
 
+The same machinery guards the other direction. A task is overdue when its `last-<task>.json` is older than its
+own timer allows: the longest wait for two scheduled runs that the cadence gate lets through, plus the service's
+`TimeoutStartSec` and the timer's `RandomizedDelaySec`, read from `systemctl --user show` and `systemd-analyze
+calendar` (systemd 251 or later). `MIN_HOURS_<task>` models the gate and sets no limit, because it sits below the
+interval on purpose: of the 25 gaps between successful `magent` review runs since November, twice `MIN_HOURS`
+(12 hours) would flag 23 and the timer's limit flags 3. A task that never succeeded is judged by its timer stamp (`install.sh --timers` writes
+one) or, with no stamp, its state directory. A timer that is not installed, not active, disabled, without a next
+elapse or an `OnCalendar` line, or that cannot be read, is red, and so is one that last fired longer ago
+than two firings of its schedule allow. `maintainer-doctor` goes red and names the task, the age, the limit and its
+parts. Every run checks the other tasks of its profile at the start: it raises the critical popup (once per task
+per day), logs the finding and puts it on the first line of its report. A run the cadence gate skips writes
+`checked-<task>.json` and leaves `last-<task>.json` alone, so a task that is checked and never succeeds still goes
+red, and the finding shows the last check beside the last success. A timer that never fires leaves no
+`failed-<task>.json`, so this is the only check that sees it.
+
 That is not tidiness. launchd's `StartCalendarInterval` cannot say "every five
 days" at all, and cron's day-of-month stepping fires on the 31st and again on
 the 1st. Before the gate existed, `install-launchd.sh` claimed the since-last-run

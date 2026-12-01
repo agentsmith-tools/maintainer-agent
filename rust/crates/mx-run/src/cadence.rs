@@ -13,6 +13,10 @@
 //! - A task with no stamp has never run, so it runs.
 //! - The age is `(now - mtime) / 3600` in whole hours, truncated toward zero.
 //! - The task is skipped when `age < minimum`, and the skip line says so.
+//! - And only when the exact age, with the timer's `RandomizedDelaySec` added, is also short of
+//!   the minimum in seconds (magent#335): a timer fires that much early or late, and a task whose
+//!   `MIN_HOURS` equals its interval met a last success a few minutes short of it on every other
+//!   tick and skipped. A timer that cannot be read has a tolerance of 0, the gate as it was.
 //! - A stamp whose mtime cannot be read counts as mtime 0, which is a very old
 //!   stamp.
 //!
@@ -46,6 +50,10 @@ pub struct CadenceFacts {
     pub min_hours: String,
     /// The stamp file.
     pub stamp: Stamp,
+    /// `RandomizedDelaySec` of the task's timer in seconds, 0 when it cannot be read. The caller
+    /// reads it only after a first decision with 0 says skip, because with 0 the exact test
+    /// can never skip a run the whole-hour test lets through.
+    pub tolerance: i64,
 }
 
 /// What the gate decided.
@@ -96,7 +104,14 @@ pub fn decide(facts: &CadenceFacts, now: i64) -> Decision {
         return Decision::Run;
     }
     let age_hours = (now - last) / SECONDS_PER_HOUR;
-    if age_hours < min_hours { Decision::Skip { age_hours, min_hours } } else { Decision::Run }
+    // Whole hours are the cheap test and a skip has to survive the exact one. A minimum too big
+    // for the product saturates, which skips as the hour test does.
+    let exact_short = now - last + facts.tolerance < min_hours.saturating_mul(SECONDS_PER_HOUR);
+    if age_hours < min_hours && exact_short {
+        Decision::Skip { age_hours, min_hours }
+    } else {
+        Decision::Run
+    }
 }
 
 /// The line `min_gate` prints when it skips, with its newline. `suffix` says
@@ -124,7 +139,7 @@ mod tests {
     const NOW: i64 = 1_767_225_600;
 
     fn facts(min: &str, stamp: Stamp) -> CadenceFacts {
-        CadenceFacts { forced: false, min_hours: min.to_string(), stamp }
+        CadenceFacts { forced: false, min_hours: min.to_string(), stamp, tolerance: 0 }
     }
 
     fn aged(seconds: i64) -> Stamp {
@@ -141,6 +156,33 @@ mod tests {
             decide(&facts("6", aged(21_599)), NOW),
             Decision::Skip { age_hours: 5, min_hours: 6 }
         );
+    }
+
+    #[test]
+    fn the_timers_delay_is_added_to_the_age_before_the_gate_skips() {
+        // 6 h minimum, 5 min delay: a success 5h56m ago is 4 min short, inside the delay.
+        let tolerant = |seconds: i64, tolerance: i64| {
+            let mut facts = facts("6", aged(seconds));
+            facts.tolerance = tolerance;
+            decide(&facts, NOW)
+        };
+        assert_eq!(tolerant(21_600 - 240, 300), Decision::Run);
+        assert_eq!(tolerant(21_600 - 301, 300), Decision::Skip { age_hours: 5, min_hours: 6 });
+        // Exactly the delay short is on the line, and the line runs.
+        assert_eq!(tolerant(21_600 - 300, 300), Decision::Run);
+        assert_eq!(tolerant(21_600 - 240, 0), Decision::Skip { age_hours: 5, min_hours: 6 });
+    }
+
+    #[test]
+    fn a_delay_never_turns_a_run_into_a_skip() {
+        let mut facts = facts("6", aged(21_600));
+        facts.tolerance = 3600;
+        assert_eq!(decide(&facts, NOW), Decision::Run);
+        facts.min_hours = "999999999".to_string();
+        facts.stamp = aged(5 * 3600);
+        assert!(matches!(decide(&facts, NOW), Decision::Skip { .. }));
+        facts.min_hours = "9223372036854775807".to_string();
+        assert!(matches!(decide(&facts, NOW), Decision::Skip { .. }), "no overflow");
     }
 
     #[test]

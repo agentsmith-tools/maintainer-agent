@@ -263,6 +263,7 @@ impl Pass<'_, '_> {
         if !done.ok() {
             return self.report_missing(end, &finish_out);
         }
+        self.overdue_stamp_report();
         // Say what happened, to a person: the digest is built from what the run
         // MEASURED, not from what it claims.
         let digest = {
