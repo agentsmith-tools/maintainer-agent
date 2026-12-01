@@ -22,6 +22,22 @@ middle digit.
   new `GhPort` calls read the pull request, its files and the held runs with the same shape checks, and the
   POST goes through a run type that only a successful read can build.
 
+### Fixed
+
+- **The end-to-end characterization case and `assemble-tree.sh` copy the tree with `cp`, not `tar`.** (closes [#254](https://github.com/agentsmith-tools/maintainer-agent/issues/254))
+  Under the timer unit `RestrictSUIDSGID=yes` makes tar 1.35 fail with `Function not implemented` on the
+  files it stats and creates. The case in `tests/suites/11-leases-deps-characterization.sh` piped
+  `tar -c | tar -x` into its scratch repository, the pipe dropped tar's status, and the gate then refused
+  `run-backends.sh` as a case filter because the copy had lost the file. The shell suite read
+  `2194 passed, 2 failed` in the unit and was green in CI. The case now copies with `cp -a` and fails on a
+  non-zero status, and a new assertion before the gate fails with its own message when
+  `tests/characterization/run-backends.sh` is not in the copy. `rust/scripts/assemble-tree.sh` copies its
+  file list with `cp --parents`, leaves out a tracked file the work tree has lost, and refuses when `cp`
+  fails or the copy holds fewer files than git lists (an unreadable file was skipped without a word).
+  `rust/scripts/test-assemble-tree.sh` gains `copy-deleted`, `copy-unreadable`, `copy-short` and
+  `copy-links`. In a transient unit with the timer's four directives it went from 91 failed of 128 checks to
+  0 failed of 139.
+
 ## [0.13.0] — 2026-11-30
 
 ### Added

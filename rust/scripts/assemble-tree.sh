@@ -204,8 +204,12 @@ for i in "${!names[@]}"; do
     [ -x "$target_dir/release/${names[$i]}" ] || die "the build left no $target_dir/release/${names[$i]}"
 done
 
-# 2. the tree copy. A tracked file that is deleted in the working tree is
-# skipped by tar's --ignore-failed-read; both tar exit codes are checked.
+# 2. the tree copy, made with cp and never with tar (magent#254). The timer unit sets
+# RestrictSUIDSGID=yes, whose seccomp filter answers ENOSYS to the calls tar 1.35 uses to stat
+# and to create a file, so under the unit the copy held a handful of files. cp uses plain open
+# and mkdir calls. A tracked file that is deleted in the working tree is listed by git and has
+# nothing to copy, so it is left out of the list; a file that exists and cannot be copied is
+# fatal, and so is a copy that holds fewer files than the list names.
 list="$(mktemp "${TMPDIR:-/tmp}/assemble-list.XXXXXX")" || die "cannot make a scratch file"
 trap 'rm -f "$list"' EXIT
 git -C "$root" ls-files -z --cached --others --exclude-standard > "$list"; rc=$?
@@ -230,9 +234,18 @@ for rel in sys.stdin.buffer.read().split(b"\0"):
 for top in bin lib platform scripts evals tests .rust-bin; do
     if [ -L "$root/$top" ]; then die "$top is a symlink in the source tree; refusing to copy it"; fi
 done
-tar -C "$root" --null --ignore-failed-read -T "$list" -cf - | tar -C "$dest" -xf -
-rcs=("${PIPESTATUS[@]}")
-if [ "${rcs[0]}" != 0 ] || [ "${rcs[1]}" != 0 ]; then die "copying the tree failed (tar exited ${rcs[*]})"; fi
+present="$(mktemp "${TMPDIR:-/tmp}/assemble-present.XXXXXX")" || die "cannot make a scratch file"
+trap 'rm -f "$list" "$present"' EXIT
+while IFS= read -r -d '' rel; do
+    if [ -e "$root/$rel" ] || [ -L "$root/$rel" ]; then printf '%s\0' "$rel"; fi
+done < "$list" > "$present"
+rc=$?
+[ "$rc" = 0 ] || die "could not filter the file list (exit $rc)"
+want="$(tr -cd '\0' < "$present" | wc -c)"
+( cd "$root" && xargs -0 -a "$present" cp -a --parents -t "$dest" ); rc=$?
+[ "$rc" = 0 ] || die "copying the tree failed (cp exited $rc)"
+got="$(find "$dest" \( -type f -o -type l \) -print0 | tr -cd '\0' | wc -c)"
+[ "$((got))" -eq "$((want))" ] || die "the copy holds $((got)) of the $((want)) files git lists"
 [ -f "$dest/bin/maintainer-merge" ] || die "the copy has no bin/maintainer-merge"
 
 # 3. the binaries and their wrappers. Every directory written into must be a real

@@ -1870,7 +1870,25 @@ command -v podman >/dev/null 2>&1 && chrt=podman
 if [ -n "$chrt" ] && ( "$chrt" image inspect docker.io/library/python:3.12 >/dev/null 2>&1 \
                        || "$chrt" pull -q docker.io/library/python:3.12 >/dev/null 2>&1 ); then
     cr="$stub_dir/charrepo"; rm -rf "$cr"; mkdir -p "$cr"
-    tar --exclude=.git -C "$root" -cf - . | tar -C "$cr" -xf -
+    # The copy is cp, never tar (magent#254). The timer unit sets RestrictSUIDSGID=yes, whose
+    # seccomp filter answers ENOSYS to the openat2 call tar 1.35 creates every file with, so
+    # `tar -x` wrote 11 of 666 files there, the pipe dropped its status, and the gate then
+    # blamed the case filter for a file the copy had lost. cp creates files with plain open and
+    # mkdir calls. git clone and git checkout-index would also avoid tar, and both need a
+    # repository at $root: a tree under test can be a plain copy with no .git
+    # (rust/crates/*/tests/blackbox.sh --with-suite hands the suite one), and the copy must hold
+    # the working tree, uncommitted work included. find -exec ... + exits non-zero when any
+    # cp does, so a failed copy is read from the status and not from the pipe.
+    copy_out="$(find "$root" -mindepth 1 -maxdepth 1 ! -name .git -exec cp -a -t "$cr" {} + 2>&1)"; copy_rc=$?
+    crf=tests/characterization/run-backends.sh
+    if [ "$copy_rc" = 0 ] && [ -f "$cr/$crf" ]; then
+        ok "the scratch copy of the tree holds $crf"
+        chrt_copied=1
+    else
+        bad "the scratch copy of the tree is incomplete (copy exit $copy_rc, $crf $([ -f "$cr/$crf" ] && echo present || echo missing) in the copy, $([ -f "$root/$crf" ] && echo present || echo missing) in the tree under test): $(printf '%s' "$copy_out" | tr '\n' ' ' | cut -c1-200)"
+        chrt_copied=0
+    fi
+    if [ "$chrt_copied" = 1 ]; then
     git -C "$cr" init -q -b main; git -C "$cr" config user.email t@t; git -C "$cr" config user.name t
     git -C "$cr" add -A; git -C "$cr" commit -qm base
     git -C "$cr" remote add origin "$cr"
@@ -1906,6 +1924,7 @@ if [ -n "$chrt" ] && ( "$chrt" image inspect docker.io/library/python:3.12 >/dev
     [ "$rc" != 0 ] && grep -qF '^[a-z]+-[a-z0-9-]+' <<<"$out" && ! grep -q 'receipt recorded' <<<"$out" \
         && ok "verify refuses a path as the filter and the log names the filter rule" \
         || bad "a path filter was not refused with the rule (rc=$rc): $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)"
+    fi
     rm -rf "$cr"
 else
     noenv "verify through the characterization suite records a receipt for a change a case file pins (needs podman or docker)"

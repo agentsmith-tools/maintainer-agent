@@ -18,6 +18,10 @@
 #   platform-link platform is a symlink to an outside directory. Building `alert` refuses.
 #   git-init    DEST is a fresh repository with one commit that holds the copied
 #               files, and the source repository is byte for byte what it was.
+#   copy-deleted  git lists a tracked file the work tree no longer has: the helper skips it and copies the rest.
+#   copy-unreadable  a file that exists and cannot be read is a refusal that says the copy failed.
+#   copy-short  a cp that exits 0 and leaves files behind is a refusal that gives the counts.
+#   copy-links  a tracked symlink is copied as a symlink, whether its target exists or not.
 #   git-env     the same with GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE exported, as
 #               a git hook exports them: the helper still writes only into DEST.
 #   git-config  the user's git configuration (signing, hooks, templates) does not reach the
@@ -235,6 +239,51 @@ check "git-init: the commit holds the wrapper, not the bash program" \
     cmp -s <(git -C "$gi_dest" show HEAD:bin/prog 2>/dev/null) "$gi_dest/bin/prog"
 check "git-init: the binary is in the copy and no repository tracks it" \
     test -x "$gi_dest/.rust-bin/prog" -a -z "$(git -C "$gi_dest" ls-files -- .rust-bin 2>/dev/null)"
+
+# 6b. copy: the tree is copied with cp, never tar (magent#254: under the timer unit's
+# RestrictSUIDSGID=yes tar 1.35 cannot create a file), and the copy is read three ways. A
+# tracked file the work tree has lost is listed by git and has nothing to copy, so it is
+# skipped. A file that exists and cannot be read is a refusal, and so is a cp that exits 0
+# and leaves files behind: either would hand a suite a tree with a hole in it.
+fixture copy-deleted
+printf 'gone\n' > "$scratch/copy-deleted/repo/gone.txt"
+printf 'kept\n' > "$scratch/copy-deleted/repo/kept.txt"
+commit_fixture copy-deleted
+rm "$scratch/copy-deleted/repo/gone.txt"
+run_helper copy-deleted
+check "copy-deleted: the helper finished although git lists a file the work tree lost (exit $RC: ${OUT: -120})" test "$RC" = 0
+check "copy-deleted: the lost file is not in the copy and its neighbour is" \
+    test ! -e "$scratch/copy-deleted/dest/gone.txt" -a -f "$scratch/copy-deleted/dest/kept.txt"
+check "copy-deleted: the copy has bin/maintainer-merge" test -f "$scratch/copy-deleted/dest/bin/maintainer-merge"
+
+fixture copy-unreadable
+printf 'locked\n' > "$scratch/copy-unreadable/repo/locked.txt"
+commit_fixture copy-unreadable
+chmod 000 "$scratch/copy-unreadable/repo/locked.txt"
+run_helper copy-unreadable
+check "copy-unreadable: the file is unreadable to this user (as root this case proves nothing)" test ! -r "$scratch/copy-unreadable/repo/locked.txt"
+check "copy-unreadable: the helper refused (exit $RC)" test "$RC" != 0
+check "copy-unreadable: it says the copy failed" grep -q "copying the tree failed" <<<"$OUT"
+
+fixture copy-short
+commit_fixture copy-short
+mkdir -p "$scratch/copy-short/shim"
+printf '#!/bin/sh\nexit 0\n' > "$scratch/copy-short/shim/cp"; chmod +x "$scratch/copy-short/shim/cp"
+OUT="$(cd "$scratch/copy-short/repo" && PATH="$scratch/copy-short/shim:$PATH" bash rust/scripts/assemble-tree.sh "$scratch/copy-short/dest" prog 2>&1)"; RC=$?
+check "copy-short: a cp that copied nothing and exited 0 was refused (exit $RC)" test "$RC" != 0
+check "copy-short: it gives the counts" grep -q "the copy holds 0 of the" <<<"$OUT"
+
+fixture copy-links
+printf 'target\n' > "$scratch/copy-links/repo/target.txt"
+ln -s target.txt "$scratch/copy-links/repo/live"
+ln -s nowhere "$scratch/copy-links/repo/dangling"
+commit_fixture copy-links
+run_helper copy-links
+check "copy-links: the helper finished (exit $RC: ${OUT: -120})" test "$RC" = 0
+check "copy-links: a link whose target exists is a link in the copy" \
+    test -L "$scratch/copy-links/dest/live" -a "$(readlink "$scratch/copy-links/dest/live")" = target.txt
+check "copy-links: a link whose target is missing is a link in the copy" \
+    test -L "$scratch/copy-links/dest/dangling" -a "$(readlink "$scratch/copy-links/dest/dangling")" = nowhere
 
 # 7. git-env: a hook exports GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE. The helper must write
 # only into DEST even then, and the source repository must come out as it went in.
