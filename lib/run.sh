@@ -259,7 +259,7 @@ session_display() {
 # that matters.
 alert_transient() {
     printf '%s\n' "$1" | tee -a "$log" >&2
-    "$HELPER" failed "$task" "$1" "$log" >/dev/null 2>&1 || \
+    "$HELPER" failed "$task" "$1" "$log" >/dev/null 2>&1 9>&- || \
         printf 'run.sh: could not even record the failure marker\n' >&2
     notify low "maintainer · $profile $task · will retry" \
         "$(humanise "$1")" "log  $log"
@@ -274,7 +274,7 @@ alert() {
     # 1. Disk first. No display, no bus, no network, no way for this to be
     #    swallowed. `maintainer status` prints it in red at the top until a
     #    successful run of the same task clears it.
-    "$HELPER" failed "$task" "$1" "$log" >/dev/null 2>&1 || \
+    "$HELPER" failed "$task" "$1" "$log" >/dev/null 2>&1 9>&- || \
         printf 'run.sh: could not even record the failure marker\n' >&2
     # 2. Desktop, best effort.
     notify critical "maintainer · $profile $task · FAILED" \
@@ -388,6 +388,12 @@ if ! command -v flock >/dev/null 2>&1; then
     exit 1
 fi
 exec 9>"$STATE_DIR/run.lock"
+# 9 stays open here for the life of the run; that is what holds the lock. It
+# must never reach a child: bash has no close-on-exec, so a process the run
+# leaves behind (a dev server, a watcher, a supervisor) would keep the lock
+# held for its own lifetime, and the next run would wait out LOCK_WAIT and exit
+# 75 while no run is in progress. Every helper call and backend_run below close
+# it on the way out (`9>&-`); this process keeps it until it exits.
 if flock -w "$LOCK_WAIT" 9; then
     :
 else
@@ -424,9 +430,9 @@ min_gate "after waiting for the lock"
 # file left by a killed run beside a free lock is ignored. Failing to write it
 # is logged and never stops the run.
 clear_run_lease() {
-    "$HELPER" run-lease --clear >>"$log" 2>&1 || true
+    "$HELPER" run-lease --clear >>"$log" 2>&1 9>&- || true
 }
-"$HELPER" run-lease "$task" "$$" >>"$log" 2>&1 \
+"$HELPER" run-lease "$task" "$$" >>"$log" 2>&1 9>&- \
     || echo "run-lease: could not write leases/run.json; the run goes on without it" >>"$log"
 trap clear_run_lease EXIT
 
@@ -579,7 +585,7 @@ if [ ! -d "$REPO_PATH/.git" ]; then
 fi
 
 # 1. Refresh the checkout and compute what moved since the last run of this task.
-if ! context="$("$HELPER" start "$task" 2>&1)"; then
+if ! context="$("$HELPER" start "$task" 2>&1 9>&-)"; then
     printf '%s\n' "$context" >>"$log"
     alert "refresh failed, no agent run started. See $log"
     exit 1
@@ -613,7 +619,7 @@ if [ "$log" != "$log_by_id" ]; then
     printf 'log renamed to match run id %s\n' "$run_id" >>"$log"
 fi
 # The run id exists now; add it to the lease.
-"$HELPER" run-lease "$task" "$$" "$run_id" >>"$log" 2>&1 \
+"$HELPER" run-lease "$task" "$$" "$run_id" >>"$log" 2>&1 9>&- \
     || echo "run-lease: could not add the run id to leases/run.json" >>"$log"
 
 else
@@ -741,7 +747,7 @@ cd "$REPO_PATH" || { alert "cannot cd to $REPO_PATH"; exit 1; }
 backend_why=""
 backend_human=""
 backend_alerted=0
-if ! backend_run "$prompt_file" "$model" "$log" "$STATE_DIR"; then
+if ! backend_run "$prompt_file" "$model" "$log" "$STATE_DIR" 9>&-; then
     # A model usage window that resets on a clock, or an overloaded upstream, is
     # the same class as an unreachable GitHub: recorded, reported by doctor,
     # retried by the next slot, and worth nobody's attention at `critical`.
@@ -763,7 +769,7 @@ if ! backend_run "$prompt_file" "$model" "$log" "$STATE_DIR"; then
 fi
 
 # 4. Close the run. `finish` refuses an empty report, which is the point.
-finish_out="$("$HELPER" finish "$run_id" 2>&1)"; finish_rc=$?
+finish_out="$("$HELPER" finish "$run_id" 2>&1 9>&-)"; finish_rc=$?
 printf '%s\n' "$finish_out" >>"$log"
 if [ "$finish_rc" -ne 0 ]; then
     # Write the absence into the index BEFORE alerting, so the record exists
@@ -781,9 +787,9 @@ if [ "$finish_rc" -ne 0 ]; then
     # runs on 2026-10-25 were indexed "no report" with the report in place (#133).
     refused="$(grep -m1 -o 'fixture rather than a report' <<<"$finish_out")"
     if [ -n "$refused" ]; then
-        "$HELPER" abort "$run_id" "report refused by finish: $refused (see runs/$run_id.md)" >>"$log" 2>&1 || true
+        "$HELPER" abort "$run_id" "report refused by finish: $refused (see runs/$run_id.md)" >>"$log" 2>&1 9>&- || true
     else
-        "$HELPER" abort "$run_id" "no report; ${abort_why:-cause not determined}" >>"$log" 2>&1 || true
+        "$HELPER" abort "$run_id" "no report; ${abort_why:-cause not determined}" >>"$log" 2>&1 9>&- || true
     fi
     if [ -n "$backend_why" ]; then
         # The backend never got far enough to write anything, and the reason
@@ -819,7 +825,7 @@ fi
 #    leaves the ordinary question -- did it run, what did it cost -- answerable
 #    only by opening a log. The digest is built from what the run MEASURED: its
 #    own line count, its own command record, and the usage the model reported.
-digest="$("$HELPER" digest "$run_id" --compact 2>/dev/null)" || digest=""
+digest="$("$HELPER" digest "$run_id" --compact 2>/dev/null 9>&-)" || digest=""
 if [ -n "$digest" ]; then
     printf '\n=== digest ===\n%s\n' "$digest" >>"$log"
     notify normal "maintainer · $profile $task" "$digest"

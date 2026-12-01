@@ -1927,3 +1927,45 @@ bb_n="$(sed -n 's/^self-test: \([0-9][0-9]*\) checks passed, 0 failed$/\1/p' <<<
     && ok "the install black-box comparison gives one verdict for both directory orders ($bb_n checks)" \
     || bad "blackbox.sh --self-test failed or ran no check (rc=$bb_rc): $(tail -n 3 <<<"$bb_out" | tr '\n' ' ' | cut -c1-300)"
 
+
+echo "== a process a run leaves behind does not keep run.lock held =="
+# The lock means "a run is in progress". A child of the run that inherits
+# descriptor 9 keeps it held for its own life, and the next run waits out
+# LOCK_WAIT and exits 75 while nothing is running. The stub backend leaves a
+# setsid sleep behind, the way a dev server outlives the pass that started it.
+lk9="$stub_dir/lockinherit"; rm -rf "$lk9"; mkdir -p "$lk9/.local/bin" "$lk9/bin" "$lk9/state/state" "$lk9/state/runs"
+lk9_repo="$lk9/repo"; git init -q -b main "$lk9_repo"
+printf '{"permissions":{"deny":[]}}\n' > "$lk9/settings.json"
+printf '#!/usr/bin/env bash\ncase "$*" in *"auth switch"*) exit 0;; *"auth token"*) echo TOKENTOKENTOKENTOKEN;; *"api user"*) echo vladimirrott;; esac\n' > "$lk9/bin/gh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$lk9/bin/notify-send"
+cat > "$lk9/bin/claude" <<LK9EOF
+#!/usr/bin/env bash
+setsid bash -c 'echo \$\$ > "$lk9/sleep.pid"; exec sleep 20' >/dev/null 2>&1 &
+exit 0
+LK9EOF
+cat > "$lk9/.local/bin/maintainer" <<LK9EOF
+#!/usr/bin/env bash
+case "\$1" in
+  run-lease) MAINTAINER_PROFILE=sysknife exec python3 "$root/bin/maintainer" "\$@" ;;
+  start) echo "=== maintainer 2031-02-03T04-05-review ==="; echo "context" ;;
+  *) exit 0 ;;
+esac
+LK9EOF
+chmod +x "$lk9/bin/"* "$lk9/.local/bin/maintainer"
+PATH="$lk9/bin:$lk9/.local/bin:$PATH" HOME="$lk9" MAINTAINER_NOTIFY=off MAINTAINER_SETTINGS="$lk9/settings.json" \
+    MAINTAINER_STATE_DIR="$lk9/state" MAINTAINER_REPO_PATH="$lk9_repo" MAINTAINER_GH_TRIES=1 MAINTAINER_GH_BACKOFF=0 \
+    bash "$root/lib/run.sh" sysknife review >"$lk9/run.out" 2>&1
+lk9_sleep=""
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$lk9/sleep.pid" ] && break; sleep 0.2; done
+[ -s "$lk9/sleep.pid" ] && lk9_sleep="$(cat "$lk9/sleep.pid")"
+[ -n "$lk9_sleep" ] && kill -0 "$lk9_sleep" 2>/dev/null \
+    && ok "control: the pass left a process behind, and it is still alive after the run returned" \
+    || bad "the stub left no live process to test the lock against: $(tail -3 "$lk9/run.out" 2>&1)"
+if [ -n "$lk9_sleep" ]; then
+    if flock -n "$lk9/state/run.lock" true; then
+        ok "run.lock is free the moment the run returns, even while a process it started is alive"
+    else
+        bad "run.lock is still held by a leftover child after the run returned"
+    fi
+    kill "$lk9_sleep" 2>/dev/null
+fi
