@@ -262,6 +262,22 @@
    }
   },
   {
+   "id": "A12",
+   "title": "a comment between steps, after a uses: step with a with: block",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -6,7 +6,8 @@\n jobs:\n   test:\n     steps:\n       - uses: actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa # v4.2.2\n         with:\n           fetch-depth: 0\n+      # build next\n       - run: make"
+    }
+   ],
+   "expect": {
+    "rc": 0,
+    "receipt": true,
+    "last": "  workflow receipt recorded for #7 at a1b2c3d4 (1 changed line(s) in 1 workflow file(s), 0 pin(s) verified against their tags)"
+   }
+  },
+  {
    "id": "F1",
    "title": "pull_request_target added",
    "files": [
@@ -1307,6 +1323,118 @@
     "rc": 3,
     "receipt": false,
     "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 10 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F60",
+   "title": "a blank line between two continuation lines of a plain value",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -1,4 +1,5 @@\n name: ci for the\n   whole\n+\n   repository\n on: push"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 3 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F61",
+   "title": "a blank line between the second and third lines of a run: value",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -6,6 +6,7 @@\n jobs:\n   test:\n     steps:\n       - run: echo a\n           b\n+\n           c"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 11 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F62",
+   "title": "a comment inside a quoted string whose middle line sits at column 0",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -1,5 +1,6 @@\n name: ci\n env:\n   A: \"foo\n bar\n+# x\n baz\""
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 5 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F63",
+   "title": "a blank line inside a quoted string whose middle line sits at column 0",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -1,5 +1,6 @@\n name: ci\n env:\n   A: \"foo\n bar\n+\n baz\""
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 5 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F64",
+   "title": "a blank line between continuation lines that start with a dash",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -6,6 +6,7 @@\n jobs:\n   test:\n     steps:\n       - run: echo a\n           - b\n+\n           - c"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 11 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F65",
+   "title": "a comment inside a document-level quoted string whose middle line reads as a top-level key",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -1,3 +1,4 @@\n --- \"foo\n bar: x\n+# c\n baz\""
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 3 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
+   }
+  },
+  {
+   "id": "F66",
+   "title": "a blank line inside a document-level single-quoted string whose middle line reads as a top-level key",
+   "files": [
+    {
+     "filename": ".github/workflows/ci.yml",
+     "status": "modified",
+     "patch": "@@ -1,3 +1,4 @@\n --- 'foo\n bar: x\n+\n baz'"
+    }
+   ],
+   "expect": {
+    "rc": 3,
+    "receipt": false,
+    "first": "maintainer-merge: will not verify the workflows of #7: .github/workflows/ci.yml: the added line 3 is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |:"
    }
   }
  ],

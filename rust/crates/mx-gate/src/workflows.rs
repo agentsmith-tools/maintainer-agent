@@ -375,9 +375,30 @@ fn open_value(text: &str) -> bool {
     text.contains(['"', '\'']) || count('[') != count(']') || count('{') != count('}')
 }
 
+/// `entry(s)`: the column of the key past its dashes and whether the line holds a value, for a line that
+/// opens a mapping entry or a sequence item; `None` for any other line.
+fn entry(text: &str) -> Option<(usize, bool)> {
+    let (mut key, mut rest, mut dash) = (0, text, false);
+    while rest.starts_with("- ") || rest == "-" {
+        let after = &rest[1..];
+        let trimmed = after.trim_start_matches(' ');
+        key += 1 + after.len() - trimmed.len();
+        (rest, dash) = (trimmed, true);
+    }
+    let value = match rest.split_once(": ") {
+        Some((_, after)) => after.trim_matches(' '),
+        None if rest.ends_with(':') => "",
+        None if dash => rest,
+        None => return None,
+    };
+    Some((key, !value.is_empty() && !value.starts_with('#')))
+}
+
 /// `unplaced(side, x, top)`: true unless the lines before `side[x]` in its hunk show it is outside every
 /// multi-line value. The walk starts at the last line before it at column 0 that is neither blank nor a
-/// comment; with none, it shows nothing unless the hunk starts at the top of the file.
+/// comment; with none, it shows nothing unless the hunk starts at the top of the file. A line that is
+/// neither a mapping entry nor a sequence item, or a line indented past the key of a value before it, ends
+/// the walk unplaced: either can be the middle of a plain or quoted value that goes on over lines.
 fn unplaced(side: &[String], x: usize, top: bool) -> bool {
     let anchor =
         side[..x].iter().rposition(|line| !matches!(line.chars().next(), None | Some(' ' | '#')));
@@ -386,7 +407,7 @@ fn unplaced(side: &[String], x: usize, top: bool) -> bool {
         None if top => 0,
         None => return true,
     };
-    let mut block: Option<usize> = None;
+    let (mut block, mut value): (Option<usize>, Option<usize>) = (None, None);
     for line in &side[start..x] {
         let rest = line.trim_start_matches(' ');
         if rest.is_empty() || rest.starts_with('#') {
@@ -405,9 +426,17 @@ fn unplaced(side: &[String], x: usize, top: bool) -> bool {
         if open_value(rest) {
             return true;
         }
-        if block_indicator(rest) {
-            block = Some(indent);
+        if value.is_some_and(|key| indent > key) {
+            return true;
         }
+        if block_indicator(rest) {
+            (block, value) = (Some(indent), None);
+            continue;
+        }
+        let Some((key, holds)) = entry(rest) else {
+            return true;
+        };
+        value = holds.then_some(indent + key);
     }
     let rest = side[x].trim_start_matches(' ');
     if block.is_some_and(|open| rest.is_empty() || side[x].len() - rest.len() > open) {

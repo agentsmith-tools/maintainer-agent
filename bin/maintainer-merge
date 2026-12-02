@@ -3042,13 +3042,33 @@ def open_value(s):
     `run: &a"b "echo` opens a string with an even count."""
     return "\"" in s or chr(39) in s or s.count("[") != s.count("]") or s.count("{") != s.count("}")
 
+def entry(s):
+    """(column of the key past its dashes, whether the line holds a value) for a line that opens a
+    mapping entry or a sequence item, or (None, False) for any other line."""
+    key, v, dash = 0, s, False
+    while v.startswith("- ") or v == "-":
+        dash, rest = True, v[1:]
+        key += 1 + len(rest) - len(rest.lstrip(" "))
+        v = rest.lstrip(" ")
+    if ": " in v:
+        val = v.split(": ", 1)[1].strip(" ")
+    elif v.endswith(":"):
+        val = ""
+    elif dash:
+        val = v
+    else:
+        return None, False
+    return key, val != "" and not val.startswith("#")
+
 def unplaced(side, x, top):
     """True unless the lines before side[x] in its hunk show it is outside every multi-line value. The
     walk starts at the last line before it at column 0 that is neither blank nor a comment: a top-level
     key, which no block scalar holds. With no such line in the hunk it shows nothing, unless the hunk
     starts at the top of the file. A line with a block indicator (`run: |`, `- >-`) opens a block
     until a later line at its indentation or less; a quote, a bracket left open, or a character
-    outside printable ASCII on a line outside a block ends the walk unplaced."""
+    outside printable ASCII on a line outside a block ends the walk unplaced. So does a line that is
+    neither a mapping entry nor a sequence item, and a line indented past the key of a value before
+    it: either can be the middle of a plain or quoted value that goes on over lines."""
     a = x - 1
     while a >= 0 and side[a][:1] in ("", " ", "#"):
         a -= 1
@@ -3056,7 +3076,7 @@ def unplaced(side, x, top):
         if not top:
             return True
         a = 0
-    block = None
+    block = value = None
     for t in side[a:x]:
         s = t.lstrip(" ")
         if s == "" or s.startswith("#"):
@@ -3070,8 +3090,15 @@ def unplaced(side, x, top):
             continue
         if open_value(s):
             return True
+        if value is not None and ind > value:
+            return True
         if BLOCK.fullmatch(s):
-            block = ind
+            block, value = ind, None
+            continue
+        key, holds = entry(s)
+        if key is None:
+            return True
+        value = ind + key if holds else None
     s = side[x].lstrip(" ")
     if block is not None and (s == "" or len(side[x]) - len(s) > block):
         return True

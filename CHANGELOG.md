@@ -83,7 +83,7 @@ middle digit.
   after the receipt counts as a production change. Inside a run, a workflow change on any receipt but
   `workflow` or `dependency` exits 3. The Rust gate has the same verb with the refusals in the same order and
   the same exit codes, a typed `WorkflowRefusal` variant for each message, and the receipt kind in
-  `mx-receipt`. One table of 70 verify rows and 13 merge rows
+  `mx-receipt`. One table of 78 verify rows and 13 merge rows
   (`rust/crates/mx-gate/tests/fixtures/workflow_cases.json`) drives both the bash characterization cases and
   the Rust tests.
 
