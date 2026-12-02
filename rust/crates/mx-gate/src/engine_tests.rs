@@ -2089,6 +2089,25 @@ fn a_setting_that_is_not_whole_seconds_refuses_before_the_window_and_before_anyt
 }
 
 #[test]
+fn a_zero_queue_poll_is_refused_before_the_queue_is_enqueued() {
+    let mut w = queued(&[]);
+    w.cfg.queue_poll = Some("0".into());
+    w.cfg.queue_wait = Some("1500".into());
+    let exit = w.merge().unwrap_err();
+    assert_eq!(
+        exit,
+        Exit::from(&GateDecision::QueueSettingBelowMinimum {
+            pr: pr("7"),
+            name: "MERGE_QUEUE_POLL_SECONDS".into(),
+            value: "0".into(),
+            minimum: 1,
+        })
+    );
+    assert_eq!(w.calls_of("Merge {"), 0);
+    assert_eq!(w.helper.calls(), vec![lease()], "no window was taken");
+}
+
+#[test]
 fn the_queue_settings_matter_only_under_a_queue() {
     let mut w = World::new();
     w.cfg.queue_poll = Some("soon".into());

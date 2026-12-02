@@ -131,6 +131,11 @@ pub enum GateDecision {
     #[error("{name} is '{value}', not a whole number of seconds, so I will not enqueue #{pr}")]
     QueueSettingInvalid { pr: PrNumber, name: String, value: String },
 
+    /// bash `queue_settings`: a numeric poll interval below the one-second floor.
+    /// die "MERGE_QUEUE_POLL_SECONDS must be at least 1, got $MERGE_QUEUE_POLL_SECONDS, so I will not enqueue #$1"
+    #[error("{name} must be at least {minimum}, got {value}, so I will not enqueue #{pr}")]
+    QueueSettingBelowMinimum { pr: PrNumber, name: String, value: String, minimum: u64 },
+
     /// bash `queue_wait`: a read shows the enqueued pull request CLOSED.
     /// die "#$pr was enqueued and then closed without being merged. Nothing was merged; the receipt is kept."
     #[error(
@@ -587,6 +592,7 @@ impl GateDecision {
             | Self::QueueBaseUnreadable { .. }
             | Self::QueueRulesUnreadable { .. }
             | Self::QueueSettingInvalid { .. }
+            | Self::QueueSettingBelowMinimum { .. }
             | Self::QueueClosed { .. }
             | Self::QueueNotMerged { .. }
             | Self::NoProdGlobs
@@ -731,8 +737,9 @@ pub(crate) mod tests {
             GateDecision::QueueBaseUnreadable { .. } => 57,
             GateDecision::QueueRulesUnreadable { .. } => 58,
             GateDecision::QueueSettingInvalid { .. } => 59,
-            GateDecision::QueueClosed { .. } => 60,
-            GateDecision::QueueNotMerged { .. } => 61,
+            GateDecision::QueueSettingBelowMinimum { .. } => 60,
+            GateDecision::QueueClosed { .. } => 61,
+            GateDecision::QueueNotMerged { .. } => 62,
         }
     }
 
@@ -1018,6 +1025,10 @@ pub(crate) mod tests {
             (
                 GateDecision::QueueSettingInvalid { pr: pr(), name: "MERGE_QUEUE_WAIT_SECONDS".into(), value: "soon".into() },
                 "MERGE_QUEUE_WAIT_SECONDS is 'soon', not a whole number of seconds, so I will not enqueue #7".into(),
+            ),
+            (
+                GateDecision::QueueSettingBelowMinimum { pr: pr(), name: "MERGE_QUEUE_POLL_SECONDS".into(), value: "0".into(), minimum: 1 },
+                "MERGE_QUEUE_POLL_SECONDS must be at least 1, got 0, so I will not enqueue #7".into(),
             ),
             // queue_wait: the pull request was closed in the queue
             (

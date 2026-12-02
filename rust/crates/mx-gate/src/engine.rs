@@ -288,11 +288,20 @@ impl<'a> Gate<'a> {
     fn queue_settings(&self, pr: &crate::PrNumber) -> R<QueueSettings> {
         QueueSettings::parse(self.cfg.queue_poll.as_deref(), self.cfg.queue_wait.as_deref())
             .map_err(|bad| {
-                Exit::from(&GateDecision::QueueSettingInvalid {
-                    pr: pr.clone(),
-                    name: bad.name.to_string(),
-                    value: bad.value,
-                })
+                if let Some(minimum) = bad.minimum {
+                    Exit::from(&GateDecision::QueueSettingBelowMinimum {
+                        pr: pr.clone(),
+                        name: bad.name.to_string(),
+                        value: bad.value,
+                        minimum,
+                    })
+                } else {
+                    Exit::from(&GateDecision::QueueSettingInvalid {
+                        pr: pr.clone(),
+                        name: bad.name.to_string(),
+                        value: bad.value,
+                    })
+                }
             })
     }
 
