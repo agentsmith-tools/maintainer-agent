@@ -1046,7 +1046,7 @@ pub(crate) mod tests {
     #[test]
     fn every_variant_has_exactly_one_sample() {
         let table = samples();
-        assert_eq!(table.len(), 62, "one row per variant");
+        assert_eq!(table.len(), 63, "one row per variant");
         for (at, (decision, _)) in table.iter().enumerate() {
             assert_eq!(rank(decision), at, "row {at} is out of order: {decision:?}");
         }
@@ -1059,7 +1059,7 @@ pub(crate) mod tests {
             assert_eq!(decision.to_string(), bash, "{decision:?}");
             checked += 1;
         }
-        assert_eq!(checked, 62);
+        assert_eq!(checked, 63);
     }
 
     #[test]
