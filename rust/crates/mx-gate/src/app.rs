@@ -181,16 +181,17 @@ pub(crate) fn shell_quote(word: &str) -> String {
     out
 }
 
-/// `${N:?name}`: bash names its own file and the line of the read (bash 406, 465, 1242, 1783 and
-/// 2155), so the Rust program does the same with the line of each.
+/// `${N:?name}`: bash names its own file and the line of the read, so the Rust program does the same
+/// with the line of each. A test reads the lines from bin/maintainer-merge, so they follow its edits.
 fn missing_argument(argv0: &str, args: &[String], position: u8, name: &str) -> Exit {
     let line = match args.first().map(String::as_str) {
-        Some("receipt") => 406,
-        Some("verify-deps") => 465,
-        Some("verify" | "verify-part") => 1242,
-        Some("merge") => 1783,
-        Some("approve-runs") => 2691,
-        _ => 2155,
+        Some("receipt") => 614,
+        Some("verify-deps") => 749,
+        Some("verify" | "verify-part") => 1460,
+        Some("merge") => 2001,
+        Some("approve-runs") => 2763,
+        Some("verify-workflows") => 3294,
+        _ => 2398,
     };
     Exit { code: 1, stderr: format!("{argv0}: line {line}: {position}: {name}\n") }
 }
@@ -525,6 +526,18 @@ fn run_inner(
             verify: &settings,
         },
     );
+    if let Command::VerifyWorkflows { pr, sha } = &command {
+        // The tags are asked the way `verify-deps` asks them: `gh` with the credentials, through the
+        // same adapter, so a pin is checked one way.
+        let mut net_env = child_env(vars);
+        net_env.extend(
+            TOKENS.iter().filter_map(|n| vars.get(*n).map(|v| ((*n).to_string(), v.clone()))),
+        );
+        let net_proc = RealProc::new(search_path, net_env);
+        let net = crate::deps::RealNet::new(&net_proc, PathBuf::new(), PathBuf::new());
+        gate.verify_workflows(pr, sha, &net)?;
+        return Ok(0);
+    }
     let printed = gate.run(command)?;
     drop(std::io::stdout().write_all(&printed.stdout));
     drop(std::io::stderr().write_all(printed.stderr.as_bytes()));
@@ -652,17 +665,45 @@ mod tests {
 
     #[test]
     fn a_missing_argument_names_the_program_the_bash_line_and_the_position() {
-        let line = |sub: &str| {
-            missing_argument("bin/maintainer-merge", &[sub.to_string()], 1, "pr").stderr
+        // The line is read from the bash gate itself: the first `${1:?pr}` after the `cmd_*() {` line
+        // of the function each verb dispatches to. A line written down by hand went stale as the bash
+        // file grew, and the generated differential showed it as 9 unexplained differences.
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../bin/maintainer-merge"
+        ))
+        .expect("bin/maintainer-merge is two directories above rust/crates/mx-gate");
+        let lines: Vec<&str> = source.lines().collect();
+        let bash_line = |function: &str| -> usize {
+            let start = lines
+                .iter()
+                .position(|l| *l == format!("{function}() {{"))
+                .unwrap_or_else(|| panic!("no {function}() in bin/maintainer-merge"));
+            start
+                + 1
+                + lines[start..]
+                    .iter()
+                    .position(|l| l.contains("${1:?pr}"))
+                    .unwrap_or_else(|| panic!("no ${{1:?pr}} in {function}"))
         };
-        assert_eq!(line("receipt"), "bin/maintainer-merge: line 406: 1: pr\n");
-        assert_eq!(line("verify-deps"), "bin/maintainer-merge: line 465: 1: pr\n");
-        assert_eq!(line("verify"), "bin/maintainer-merge: line 1242: 1: pr\n");
-        assert_eq!(line("verify-part"), "bin/maintainer-merge: line 1242: 1: pr\n");
-        assert_eq!(line("merge"), "bin/maintainer-merge: line 1783: 1: pr\n");
-        assert_eq!(line("update"), "bin/maintainer-merge: line 2155: 1: pr\n");
-        assert_eq!(line("approve-runs"), "bin/maintainer-merge: line 2691: 1: pr\n");
-        assert_eq!(missing_argument("m", &["merge".into()], 1, "pr").code, 1);
+        for (sub, function) in [
+            ("receipt", "cmd_receipt"),
+            ("verify-deps", "cmd_verify_deps"),
+            ("verify", "cmd_verify"),
+            ("verify-part", "cmd_verify"),
+            ("merge", "cmd_merge"),
+            ("update", "cmd_update"),
+            ("approve-runs", "cmd_approve_runs"),
+            ("verify-workflows", "cmd_verify_workflows"),
+        ] {
+            let printed = missing_argument("bin/maintainer-merge", &[sub.to_string()], 1, "pr");
+            assert_eq!(
+                printed.stderr,
+                format!("bin/maintainer-merge: line {}: 1: pr\n", bash_line(function)),
+                "{sub}"
+            );
+            assert_eq!(printed.code, 1, "{sub}");
+        }
     }
 
     #[test]

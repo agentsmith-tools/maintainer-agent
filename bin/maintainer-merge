@@ -8,6 +8,7 @@
 #   maintainer-merge merge       <pr>
 #   maintainer-merge update      <pr>
 #   maintainer-merge approve-runs <pr> <sha>
+#   maintainer-merge verify-workflows <pr> <sha>
 #   maintainer-merge show        [pr]
 #
 # The point is not to merge. The point is that a merge is impossible unless
@@ -434,26 +435,29 @@ receipt_check() {  # $1 = pr
     # The layer that is not evadable. An asserted receipt is a human's claim
     # that a guard bites; nothing checked it. A human may merge on one. An
     # unattended run may not, whatever it managed to write.
-    # `dependency` sits beside `observed` because the gate performed its checks
-    # itself: the classifier read every changed line and every action pin was
-    # compared against GitHub. `asserted` is the one an unattended run may not
-    # spend, because nothing checked it.
+    # `dependency` and `workflow` sit beside `observed` because the gate
+    # performed their checks itself: the classifier read every changed line and
+    # every action pin was compared against GitHub. `asserted` is the one an
+    # unattended run may not spend, because nothing checked it.
     case "$kind" in
-        observed|dependency) ;;
+        observed|dependency|workflow) ;;
         *) if [ -n "${MAINTAINER_IN_RUN:-}" ]; then
                die "the receipt for #$pr is '$kind', not 'observed'. An unattended run merges
   only on a receipt \`maintainer-merge verify\` produced by watching the
-  mutation fail, or \`verify-deps\` for a pure dependency bump."
+  mutation fail, or \`verify-deps\` for a pure dependency bump, or
+  \`verify-workflows\` for a workflow change of comments and pins."
            fi ;;
     esac
     case "$kind" in
         observed) ;;
         dependency) say "the receipt is a DEPENDENCY receipt: nothing but dependency metadata
      changed, and every action pin was checked against its tag" ;;
+        workflow) say "the receipt is a WORKFLOW receipt: every changed workflow line is blank, a comment
+     or an action pin checked against its tag" ;;
         *) say "the receipt is ASSERTED, not observed: it records a claim a
      human made, and nothing here checked it" ;;
     esac
-    RECEIPT_PATH="$receipt"; RECEIPT_HEAD="$verified_head"
+    RECEIPT_PATH="$receipt"; RECEIPT_HEAD="$verified_head"; RECEIPT_KIND="$kind"
 }
 
 # Does what the receipt was earned by reach every production path of #$1?
@@ -484,6 +488,62 @@ receipt_covers() {  # $1 = pr; reads RECEIPT_PATH and RECEIPT_HEAD
   the receipt proves less than the merge claims. Prove the rest:
     maintainer-merge verify-part $pr $verified_head <test> <mutation> <suite>"
     fi
+}
+
+# What may a receipt say about the workflow files of #$1? Called by merge and update after
+# receipt_covers, with $2 the verb for the refusal.
+#
+# A `workflow` receipt (verify-workflows) proves the workflow paths and nothing else, and no suite
+# ran to write it, so it lands a pull request only when every changed path is a workflow file. A
+# static coverage map is not a run: a doc beside the pin bump goes to `verify` or to a person. Its
+# workflow paths must be under PROD_GLOBS, or receipt_fresh would let a push after the receipt
+# change them unseen.
+#
+# Any other receipt in an unattended run may not land a workflow change: the review prompts
+# already send those to a person, and this is the layer an agent cannot talk its way past. A
+# `dependency` receipt is the exception, because verify-deps read every changed line itself.
+# Outside a run a person merges what they read, as before.
+receipt_workflows() {  # $1 = pr, $2 = merge or update; reads RECEIPT_KIND
+    local pr="$1" verb="$2" kind="$RECEIPT_KIND"
+    case "$kind" in
+        workflow) ;;
+        dependency) return 0 ;;
+        *) [ -n "${MAINTAINER_IN_RUN:-}" ] || return 0 ;;
+    esac
+    local facts changed out rc=0
+    facts="$(approve_facts "$pr")"
+    changed="$(sed -n 's/^changed=//p' <<<"$facts")"
+    [ -n "$changed" ] || die "#$pr: I could not read the changed files, so I cannot tell whether the
+  receipt covers them. Refusing rather than merging on a question I did not ask."
+    out="$(workflow_files "$pr" "$WORKFLOW_PY_PATHS" "$changed")" || rc=$?
+    case "$rc" in
+        0) ;;
+        4) die "the changed files of #$pr name $(sed -n 's/^dup=//p' <<<"$out") twice, so the pages overlapped and a file may be missing. Refusing." ;;
+        5) die "the changed files of #$pr came back incomplete (read $(sed -n 's/^got=//p' <<<"$out"), GitHub counts $(sed -n 's/^want=//p' <<<"$out"); it lists at most 3000), so I cannot tell which are workflow files. Refusing." ;;
+        *) die "#$pr: I could not read the changed files, so I cannot tell whether the
+  receipt covers them. Refusing rather than merging on a question I did not ask." ;;
+    esac
+    local -a wf=() other=() odd=()
+    mapfile -t wf < <(sed -n 's/^wf=//p' <<<"$out")
+    mapfile -t other < <(sed -n 's/^other=//p' <<<"$out")
+    mapfile -t odd < <(sed -n 's/^odd=//p' <<<"$out")
+    if [ "$kind" != workflow ]; then
+        [ "${#wf[@]}" -eq 0 ] && return 0
+        refuse3 "$verb" "$pr" "it changes ${wf[0]}, a workflow file, and its receipt is '$kind', not 'workflow'.
+  An unattended run merges a workflow change only on a receipt \`maintainer-merge verify-workflows\` wrote at this head."
+    fi
+    [ "${#odd[@]}" -eq 0 ] \
+        || die "#$pr changes ${odd[0]}, a path that is not plain printable ASCII, so I will not name it to a suite. Refusing."
+    [ "${#wf[@]}" -gt 0 ] \
+        || die "the receipt for #$pr is a workflow receipt, and #$pr changes no file under .github/workflows/. It proves nothing about this diff."
+    local p
+    for p in "${wf[@]}"; do
+        is_production "$p" || die "PROD_GLOBS does not name $p, so a push after the workflow receipt could change it
+  unseen. Add .github/* to PROD_GLOBS in the profile."
+    done
+    [ "${#other[@]}" -eq 0 ] \
+        || refuse3 "$verb" "$pr" "${other[0]} is not a workflow file, and a workflow receipt proves only the workflow files.
+  No suite ran on it. Prove the pull request with \`maintainer-merge verify\`, or leave the merge to a maintainer."
 }
 
 # Has production code moved between the verified head and head $2 of #$1? The
@@ -580,6 +640,82 @@ json.dump({
 PYEOF
     receipt_seal "$RECEIPTS/$pr.json"
     say "receipt recorded for #$pr at $sha (asserted, not observed)"
+}
+
+# One action pin against GitHub: `$1@$2 # $3`, where $4 is `tag` (the comment names a tag, which must
+# resolve to that commit) or `branch` (the comment names a branch, which must contain it). It dies on
+# anything else, and on any answer it cannot read, and says one line when GitHub agrees.
+#
+# `verify-deps` and `verify-workflows` both call this, so a pin is checked one way. Both hand it an action
+# and a tag that already passed the classifier's plain-segment rule, because both go into an API path.
+check_action_pin() {  # $1 = action, $2 = the pinned sha, $3 = the tag or branch, $4 = tag or branch
+    local action="$1" pinsha="$2" tag="$3" pinkind="$4" upstream repo status
+    # `owner/repo/sub/dir@sha` is one action inside a repository; the tag
+    # belongs to the repository.
+    repo="${action%%/*}/$(cut -d/ -f2 <<<"$action")"
+    if [ "$pinkind" = branch ]; then
+        # `# stable (branch)`: the comment names a branch, so the claim is
+        # that the SHA is on it. First that the name IS a branch, asked of
+        # the ref endpoint and read back exactly: compare resolves any ref
+        # the name reaches after GitHub normalises the path, a pull
+        # request's head included (the tag case below has the history).
+        local headref
+        headref="$(gh api "repos/$repo/git/ref/heads/$tag" --jq .ref 2>&1)" || \
+            die "could not ask GitHub whether $repo has a branch named $tag, so the pin is unverified:
+
+$(printf '%s' "$headref" | sed 's/^/    /')"
+        [ "$headref" = "refs/heads/$tag" ] || die "the pin comment is not a branch: $action names '$tag', and GitHub
+  answers $headref for refs/heads/$tag. A name that resolves to another ref
+  is how a pin to a pull request's head passes as a branch."
+        # Compare puts the pin at the head side: identical or behind means
+        # the branch contains it.
+        status="$(gh api "repos/$repo/compare/$tag...$pinsha" --jq .status 2>&1)" || \
+            die "could not ask GitHub whether $repo $pinsha is on $tag, so the pin is unverified:
+
+$(printf '%s' "$status" | sed 's/^/    /')"
+        case "$status" in
+            identical|behind) ;;
+            *) die "the pin comment is not true: $action is pinned to ${pinsha:0:12},
+  which is not reachable from $tag in $repo (compare says '${status}'). A
+  branch pin off its branch is a commit nobody on that branch published." ;;
+        esac
+        say "pin: $action ${pinsha:0:12} is reachable from $tag (GitHub agrees)"
+        return 0
+    fi
+    # The tag, asked for as a tag. This was `commits/$tag --jq .sha`, and
+    # `commits/` resolves whatever the string names once GitHub has
+    # normalised the path: `commits/pull/1/head` is a pull request's head,
+    # which anyone can push, and a comment `v4.2.2/../pull/1/head` reaches
+    # it too. The ref endpoint answers with the ref it found, and only
+    # `refs/tags/<tag>` exactly is the tag the comment claims.
+    local refline refname objtype objsha depth=0
+    refline="$(gh api "repos/$repo/git/ref/tags/$tag" --jq '[.ref, .object.type, .object.sha] | @tsv' 2>&1)" || \
+        die "could not ask GitHub for the tag $tag in $repo, so the pin is unverified:
+
+$(printf '%s' "$refline" | sed 's/^/    /')"
+    IFS=$'\t' read -r refname objtype objsha <<<"$refline"
+    [ "$refname" = "refs/tags/$tag" ] || die "the pin comment is not a tag: $action names '$tag', and GitHub
+  answers ${refname:-nothing} for refs/tags/$tag. A name that resolves to another
+  ref is how a pin to a pull request's head passes as a release."
+    # An annotated tag names a tag object, which names the commit. Real ones
+    # are one level deep; the bound is for a chain that never reaches one.
+    while [ "$objtype" = tag ]; do
+        depth=$((depth+1))
+        [ "$depth" -le 4 ] || die "the tag $tag in $repo is nested more than 4 tag objects deep
+  without reaching a commit, so the pin is unverified."
+        refline="$(gh api "repos/$repo/git/tags/$objsha" --jq '[.object.type, .object.sha] | @tsv' 2>&1)" || \
+            die "could not read the tag object ${objsha:0:12} behind $repo $tag, so the pin is unverified:
+
+$(printf '%s' "$refline" | sed 's/^/    /')"
+        IFS=$'\t' read -r objtype objsha <<<"$refline"
+    done
+    [ "$objtype" = commit ] || die "the tag $tag in $repo points at a ${objtype:-nothing}, not a commit,
+  so no pin can be on it."
+    upstream="$objsha"
+    [ "$upstream" = "$pinsha" ] || die "the pin comment is not true: $action is pinned to
+  ${pinsha:0:12} and $repo $tag is ${upstream:0:12}. A pin whose comment names a
+  version it is not on is the shape a supply-chain swap hides in."
+    say "pin: $action $tag = ${pinsha:0:12} (GitHub agrees)"
 }
 
 # maintainer-merge verify-deps <pr> <head-sha>
@@ -684,76 +820,10 @@ for p in json.load(sys.stdin).get("pip", []):
     declared_pip="$(python3 -c 'import json,sys;print(len(json.load(sys.stdin).get("pip",[])))' <<<"$verdict")" \
         || die "could not count the pip packages the classifier declared"
 
-    local checked=0 action tag pinsha upstream repo pinkind status
+    local checked=0 action tag pinsha pinkind
     while IFS=$'\t' read -r action pinsha tag pinkind; do
         [ -n "$action" ] || continue
-        # `owner/repo/sub/dir@sha` is one action inside a repository; the tag
-        # belongs to the repository.
-        repo="${action%%/*}/$(cut -d/ -f2 <<<"$action")"
-        if [ "$pinkind" = branch ]; then
-            # `# stable (branch)`: the comment names a branch, so the claim is
-            # that the SHA is on it. First that the name IS a branch, asked of
-            # the ref endpoint and read back exactly: compare resolves any ref
-            # the name reaches after GitHub normalises the path, a pull
-            # request's head included (the tag case below has the history).
-            local headref
-            headref="$(gh api "repos/$repo/git/ref/heads/$tag" --jq .ref 2>&1)" || \
-                die "could not ask GitHub whether $repo has a branch named $tag, so the pin is unverified:
-
-$(printf '%s' "$headref" | sed 's/^/    /')"
-            [ "$headref" = "refs/heads/$tag" ] || die "the pin comment is not a branch: $action names '$tag', and GitHub
-  answers $headref for refs/heads/$tag. A name that resolves to another ref
-  is how a pin to a pull request's head passes as a branch."
-            # Compare puts the pin at the head side: identical or behind means
-            # the branch contains it.
-            status="$(gh api "repos/$repo/compare/$tag...$pinsha" --jq .status 2>&1)" || \
-                die "could not ask GitHub whether $repo $pinsha is on $tag, so the pin is unverified:
-
-$(printf '%s' "$status" | sed 's/^/    /')"
-            case "$status" in
-                identical|behind) ;;
-                *) die "the pin comment is not true: $action is pinned to ${pinsha:0:12},
-  which is not reachable from $tag in $repo (compare says '${status}'). A
-  branch pin off its branch is a commit nobody on that branch published." ;;
-            esac
-            say "pin: $action ${pinsha:0:12} is reachable from $tag (GitHub agrees)"
-            checked=$((checked+1))
-            continue
-        fi
-        # The tag, asked for as a tag. This was `commits/$tag --jq .sha`, and
-        # `commits/` resolves whatever the string names once GitHub has
-        # normalised the path: `commits/pull/1/head` is a pull request's head,
-        # which anyone can push, and a comment `v4.2.2/../pull/1/head` reaches
-        # it too. The ref endpoint answers with the ref it found, and only
-        # `refs/tags/<tag>` exactly is the tag the comment claims.
-        local refline refname objtype objsha depth=0
-        refline="$(gh api "repos/$repo/git/ref/tags/$tag" --jq '[.ref, .object.type, .object.sha] | @tsv' 2>&1)" || \
-            die "could not ask GitHub for the tag $tag in $repo, so the pin is unverified:
-
-$(printf '%s' "$refline" | sed 's/^/    /')"
-        IFS=$'\t' read -r refname objtype objsha <<<"$refline"
-        [ "$refname" = "refs/tags/$tag" ] || die "the pin comment is not a tag: $action names '$tag', and GitHub
-  answers ${refname:-nothing} for refs/tags/$tag. A name that resolves to another
-  ref is how a pin to a pull request's head passes as a release."
-        # An annotated tag names a tag object, which names the commit. Real ones
-        # are one level deep; the bound is for a chain that never reaches one.
-        while [ "$objtype" = tag ]; do
-            depth=$((depth+1))
-            [ "$depth" -le 4 ] || die "the tag $tag in $repo is nested more than 4 tag objects deep
-  without reaching a commit, so the pin is unverified."
-            refline="$(gh api "repos/$repo/git/tags/$objsha" --jq '[.object.type, .object.sha] | @tsv' 2>&1)" || \
-                die "could not read the tag object ${objsha:0:12} behind $repo $tag, so the pin is unverified:
-
-$(printf '%s' "$refline" | sed 's/^/    /')"
-            IFS=$'\t' read -r objtype objsha <<<"$refline"
-        done
-        [ "$objtype" = commit ] || die "the tag $tag in $repo points at a ${objtype:-nothing}, not a commit,
-  so no pin can be on it."
-        upstream="$objsha"
-        [ "$upstream" = "$pinsha" ] || die "the pin comment is not true: $action is pinned to
-  ${pinsha:0:12} and $repo $tag is ${upstream:0:12}. A pin whose comment names a
-  version it is not on is the shape a supply-chain swap hides in."
-        say "pin: $action $tag = ${pinsha:0:12} (GitHub agrees)"
+        check_action_pin "$action" "$pinsha" "$tag" "$pinkind"
         checked=$((checked+1))
     done <<<"$pinlines"
     [ "$checked" = "$declared_pins" ] || die "the classifier declared $declared_pins action pin(s) and $checked
@@ -1947,6 +2017,7 @@ cmd_merge() {
     receipt_check "$pr"
     local receipt="$RECEIPT_PATH"
     receipt_covers "$pr"
+    receipt_workflows "$pr" merge
     local head state review
     # The head is what `gh pr merge --match-head-commit` is pinned to. A read that
     # failed left it empty, an empty pin matches nothing to check, and the merge
@@ -2378,6 +2449,7 @@ cmd_update() {
     # 4. The receipt, through the questions merge asks of it.
     receipt_check "$pr"
     receipt_covers "$pr"
+    receipt_workflows "$pr" update
     receipt_fresh "$pr" "$head"
 
     # 6. Can GitHub let us push to the head? A fork is the author's branch.
@@ -2827,6 +2899,481 @@ $(printf '%s\n' "$post" | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' | sed 
     [ "$nleft" -eq 0 ] || approve_left3 "$pr" "$sha" "$left_text"
 }
 
+# maintainer-merge verify-workflows <pr> <sha>
+#
+# The receipt a routine workflow change can earn (issue 330). The review prompts send every pull request
+# that touches .github/workflows/ to a person, and a merged workflow decides what every later pull
+# request may do in CI, including the invariants approve-runs relies on. Dependabot's pin bumps had a
+# path through verify-deps; the same one-line bump from a contributor, or a typo fixed in a workflow
+# comment, waited for a human.
+#
+# This opens that one door and keeps the rest shut. It writes a receipt of kind `workflow` only when
+# every added or removed line of every changed file under .github/workflows/ is
+#
+#   1. blank,
+#   2. a whole-line comment, or
+#   3. a `uses:` line that replaces a `uses:` line of the same action at the same indentation, whose new
+#      reference is a 40-hex SHA and whose trailing comment names one plain tag, which GitHub resolves
+#      to that SHA (check_action_pin, the check verify-deps makes).
+#
+# A changed line that holds `${{` is refused wherever it is. A blank or `#` line inside a `run: |` block
+# is shell, and GitHub expands `${{ }}` in it before the shell runs; inside a quoted string or a list it
+# is part of a value too. So shapes 1 and 2 count only where the hunk shows the line is outside every
+# multi-line value: `unplaced` walks from the last top-level key before it, and a hunk that has none, a
+# block indicator still open, a quote or a bracket left open on the way, or a YAML document marker
+# anywhere in the patch makes the line one a maintainer reads.
+#
+# A workflow file that is added, removed, renamed, copied or changed in mode only, a file GitHub sends
+# no patch for, and any other changed line is refused with exit 3, naming the first such line: the
+# maintainer decides. A fact that cannot be read is exit 1, and so is a pin GitHub does not confirm,
+# because those are verify-deps' own refusals. Paths outside .github/workflows/ are not judged here:
+# `merge` applies the usual coverage rule to them and takes this receipt as the proof for the workflow
+# paths only.
+#
+# The reading is line by line, on purpose: no YAML parser. docs/verifying.md says what that does and
+# does not let through.
+#
+# Everything GitHub sends is read by python3 from stdin, as in approve-runs. A path or a line reaches the
+# terminal only through `esc`. An action or a tag reaches a gh argument only after it matched the
+# classifier's plain-segment rules, and a sha only as 40 lower-case hex digits.
+WORKFLOW_PY_COMMON='
+WF = ".github/workflows/"
+
+def is_wf(path):
+    low = path.lower()
+    return any(t.startswith(WF) for t in {low, posixpath.normpath(low).lstrip("/")})
+
+def rows_of(text):
+    """The file entries of every page: (filename, previous_filename, status, patch). No page at all is
+    unreadable, never "no files"."""
+    pages = documents(text)
+    if not pages:
+        raise ValueError("no page")
+    items = []
+    for d in pages:
+        items.extend(d if isinstance(d, list) else [d])
+    rows = []
+    for it in items:
+        fn, prev, st, patch = it["filename"], it.get("previous_filename"), it.get("status"), it.get("patch")
+        if not isinstance(fn, str) or not fn or not (prev is None or isinstance(prev, str)) \
+                or not isinstance(st, str) or not (patch is None or isinstance(patch, str)):
+            raise ValueError("a file entry is not a filename")
+        rows.append((fn, prev or None, st, patch))
+    return rows
+
+def shape(rows, want):
+    """exit 4 for a name listed twice, 5 for a list that is not changed_files long."""
+    seen = set()
+    for fn, _, _, _ in rows:
+        if fn in seen:
+            print("dup=" + esc(fn)); sys.exit(4)
+        seen.add(fn)
+    if len(rows) != want:
+        print("got=%d" % len(rows)); print("want=%d" % want); sys.exit(5)
+'
+# The changed workflow lines of a pull request, judged. $1 is changed_files. Exit 0 with `files=`, `wf=`,
+# `lines=`, `paths=` and one `pin=ACTION<TAB>SHA<TAB>TAG` per added pin; 3 and `kind=` (status, nopatch,
+# noline or line) for a change the maintainer reads; 4 a name listed twice; 5 a short list; 6 no workflow
+# file; 7 a patch that is not a unified diff (`path=`); 1 a list that could not be read.
+WORKFLOW_PY_CHECK='
+ACTION_SEG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+REF_SEG = re.compile(r"[A-Za-z0-9_+][A-Za-z0-9._+-]*")
+HUNK = re.compile(r"@@ -([0-9]{1,9})(?:,([0-9]{1,9}))? \+([0-9]{1,9})(?:,([0-9]{1,9}))? @@.*")
+SHA = re.compile(r"[0-9a-f]{40}")
+DOC = re.compile(r"(?:---|\.\.\.)(?:[ \t].*)?|%.*")
+BLOCK = re.compile(r"(?:.*[ ])?[|>][-+0-9]*[ ]*(?:#.*)?")
+WHY = {
+    "R1": "holds a character outside printable ASCII",
+    "R2": "is not blank, a whole-line comment or a uses: line",
+    "R3": "does not pin a 40-hex commit SHA",
+    "R4": "has no tag comment after its SHA",
+    "R5": "does not name one plain tag in its comment",
+    "R6": "names an action that is not plain owner/repo[/dir] segments",
+    "R7A": "does not replace a uses: line of the same action at the same indentation",
+    "R7R": "is not replaced by a uses: line of the same action at the same indentation",
+    "R8": "is blank or a comment, and this hunk does not show it outside a multi-line value such as run: |",
+    "R9": "holds ${{, the start of a GitHub expression",
+}
+
+class Bad(Exception):
+    pass
+
+def plain(text, seg):
+    return all(seg.fullmatch(s) for s in text.split("/"))
+
+def spaces(text, i):
+    while i < len(text) and text[i] == " ":
+        i += 1
+    return i
+
+def uses(text):
+    """(indent, dash, action, ref, comment) of a uses: line, comment None when there is none; or None."""
+    i = spaces(text, 0)
+    indent, rest, dash = text[:i], text[i:], ""
+    if rest.startswith("-"):
+        j = spaces(rest, 1)
+        if j == 1:
+            return None
+        dash, rest = rest[:j], rest[j:]
+    if not rest.startswith("uses:"):
+        return None
+    rest = rest[5:]
+    j = spaces(rest, 0)
+    if j == 0 or j == len(rest):
+        return None
+    rest = rest[j:]
+    k = rest.find(" ")
+    token, after = (rest, "") if k < 0 else (rest[:k], rest[k:])
+    after = after.lstrip(" ")
+    comment = None
+    if after:
+        if after[0] != "#":
+            return None
+        comment = after[1:].strip(" ")
+    action, _, ref = token.partition("@")
+    return (indent, dash, action, ref, comment)
+
+def blank_or_comment(text):
+    return text.strip(" ") == "" or text.lstrip(" ").startswith("#")
+
+def open_value(s):
+    """A quote anywhere on the line, or a bracket it leaves open: the line may start a value that goes
+    on past it. Quotes are not counted in pairs: an anchor, a tag or a plain key can hold one, so
+    `run: &a"b "echo` opens a string with an even count."""
+    return "\"" in s or chr(39) in s or s.count("[") != s.count("]") or s.count("{") != s.count("}")
+
+def entry(s):
+    """(column of the key past its dashes, whether the line holds a value) for a line that opens a
+    mapping entry or a sequence item, or (None, False) for any other line."""
+    key, v, dash = 0, s, False
+    while v.startswith("- ") or v == "-":
+        dash, rest = True, v[1:]
+        key += 1 + len(rest) - len(rest.lstrip(" "))
+        v = rest.lstrip(" ")
+    if ": " in v:
+        val = v.split(": ", 1)[1].strip(" ")
+    elif v.endswith(":"):
+        val = ""
+    elif dash:
+        val = v
+    else:
+        return None, False
+    return key, val != "" and not val.startswith("#")
+
+def unplaced(side, x, top):
+    """True unless the lines before side[x] in its hunk show it is outside every multi-line value. The
+    walk starts at the last line before it at column 0 that is neither blank nor a comment: a top-level
+    key, which no block scalar holds. With no such line in the hunk it shows nothing, unless the hunk
+    starts at the top of the file. A line with a block indicator (`run: |`, `- >-`) opens a block
+    until a later line at its indentation or less; a quote, a bracket left open, or a character
+    outside printable ASCII on a line outside a block ends the walk unplaced. So does a line that is
+    neither a mapping entry nor a sequence item, and a line indented past the key of a value before
+    it: either can be the middle of a plain or quoted value that goes on over lines."""
+    a = x - 1
+    while a >= 0 and side[a][:1] in ("", " ", "#"):
+        a -= 1
+    if a < 0:
+        if not top:
+            return True
+        a = 0
+    block = value = None
+    for t in side[a:x]:
+        s = t.lstrip(" ")
+        if s == "" or s.startswith("#"):
+            continue
+        if any(not (0x20 <= ord(c) < 0x7f) for c in t):
+            return True
+        ind = len(t) - len(s)
+        if block is not None and ind <= block:
+            block = None
+        if block is not None:
+            continue
+        if open_value(s):
+            return True
+        if value is not None and ind > value:
+            return True
+        if BLOCK.fullmatch(s):
+            block, value = ind, None
+            continue
+        key, holds = entry(s)
+        if key is None:
+            return True
+        value = ind + key if holds else None
+    s = side[x].lstrip(" ")
+    if block is not None and (s == "" or len(side[x]) - len(s) > block):
+        return True
+    return continued(side, x)
+
+def continued(side, x):
+    """True when the last line before side[x] that is neither blank nor a comment holds a value, and
+    the next such line after it is indented deeper or is not in the hunk: a plain value can go on
+    over lines, and a blank line inside it is a newline in the value."""
+    p = next((t for t in reversed(side[:x]) if not blank_or_comment(t)), None)
+    if p is None:
+        return False
+    v = p.lstrip(" ")
+    while v.startswith("- ") or v == "-":
+        v = v[2:].lstrip(" ")
+    if ": " in v:
+        v = v.split(": ", 1)[1].strip(" ")
+    elif v.endswith(":"):
+        v = ""
+    if v == "" or v.startswith("#"):
+        return False
+    n = next((t for t in side[x + 1:] if not blank_or_comment(t)), None)
+    return n is None or len(n) - len(n.lstrip(" ")) > len(p) - len(p.lstrip(" "))
+
+def fault(sign, text):
+    """The rule a changed line breaks on its own, or None."""
+    if any(not (0x20 <= ord(c) < 0x7f) for c in text):
+        return "R1"
+    if "${{" in text:
+        return "R9"
+    if blank_or_comment(text):
+        return None
+    u = uses(text)
+    if u is None:
+        return "R2"
+    if sign == "+":
+        _, _, action, ref, comment = u
+        if len(action.split("/")) < 2 or not plain(action, ACTION_SEG):
+            return "R6"
+        if not SHA.fullmatch(ref):
+            return "R3"
+        if not comment:
+            return "R4"
+        if " " in comment or not plain(comment, REF_SEG):
+            return "R5"
+    return None
+
+def changes(patch):
+    """The changed lines of a patch as blocks: runs of [sign, number, text, loose] with no context
+    between. loose marks a blank or comment line that `unplaced` cannot place on its side of its hunk,
+    and every blank or comment line of a patch with a YAML document marker anywhere in it."""
+    lines = patch.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    blocks, block, i, marks, doc = [], [], 0, [], False
+    while i < len(lines):
+        m = HUNK.fullmatch(lines[i])
+        if not m:
+            raise Bad()
+        old, oc = int(m.group(1)), int(m.group(2)) if m.group(2) is not None else 1
+        new, nc = int(m.group(3)), int(m.group(4)) if m.group(4) is not None else 1
+        olds, news, top_old, top_new = [], [], old <= 1, new <= 1
+        i += 1
+        while oc > 0 or nc > 0:
+            if i >= len(lines):
+                raise Bad()
+            ln = lines[i]
+            i += 1
+            if ln.startswith("\\"):
+                continue
+            sign, text = ln[:1], ln[1:]
+            if sign == " ":
+                if block:
+                    blocks.append(block); block = []
+                olds.append(text); news.append(text)
+                old, new, oc, nc = old + 1, new + 1, oc - 1, nc - 1
+            elif sign == "-":
+                e = ["-", old, text, False]; block.append(e)
+                marks.append((e, olds, len(olds), top_old)); olds.append(text)
+                old, oc = old + 1, oc - 1
+            elif sign == "+":
+                e = ["+", new, text, False]; block.append(e)
+                marks.append((e, news, len(news), top_new)); news.append(text)
+                new, nc = new + 1, nc - 1
+            else:
+                raise Bad()
+            doc = doc or DOC.fullmatch(text) is not None
+            if oc < 0 or nc < 0:
+                raise Bad()
+        while i < len(lines) and lines[i].startswith("\\"):
+            i += 1
+        if block:
+            blocks.append(block); block = []
+    for e, side, x, top in marks:
+        if blank_or_comment(e[2]):
+            e[3] = doc or unplaced(side, x, top)
+    return blocks
+
+def judge(blocks):
+    """The first line that breaks a rule, as (sign, number, text, rule), or None. Each line on its own
+    first, then the uses: lines of the block in pairs: the same action at the same indentation, in order."""
+    for block in blocks:
+        for sign, num, text, loose in block:
+            r = fault(sign, text) or ("R8" if loose else None)
+            if r:
+                return (sign, num, text, r)
+        rem = [(n, t, uses(t)) for s, n, t, _ in block if s == "-"]
+        add = [(n, t, uses(t)) for s, n, t, _ in block if s == "+"]
+        rem = [(n, t, u[:3]) for n, t, u in rem if u]
+        add = [(n, t, u[:3]) for n, t, u in add if u]
+        for k in range(max(len(rem), len(add))):
+            if k < len(rem) and k < len(add) and rem[k][2] == add[k][2]:
+                continue
+            if k < len(add):
+                return ("+", add[k][0], add[k][1], "R7A")
+            return ("-", rem[k][0], rem[k][1], "R7R")
+    return None
+
+try:
+    want = int(sys.argv[1])
+    rows = rows_of(sys.stdin.read())
+except Exception:
+    sys.exit(1)
+nwf, nlines, pins, paths = 0, 0, [], []
+for fn, prev, st, patch in rows:
+    if not (is_wf(fn) or (prev and is_wf(prev))):
+        continue
+    nwf += 1
+    shown = esc(fn) if not prev or prev == fn else "%s (from %s)" % (esc(fn), esc(prev))
+    if st != "modified" or (prev and prev != fn):
+        print("kind=status"); print("path=" + shown); print("status=" + esc(st, 30)); sys.exit(3)
+    if patch is None:
+        print("kind=nopatch"); print("path=" + shown); sys.exit(3)
+    try:
+        blocks = changes(patch)
+    except Bad:
+        print("path=" + shown); sys.exit(7)
+    bad = judge(blocks)
+    if bad:
+        sign, num, text, rule = bad
+        print("kind=line"); print("path=" + shown); print("side=" + ("added" if sign == "+" else "removed"))
+        print("num=%d" % num); print("text=" + esc(sign + text)); print("why=" + WHY[rule]); sys.exit(3)
+    n = sum(len(b) for b in blocks)
+    if n == 0:
+        print("kind=noline"); print("path=" + shown); sys.exit(3)
+    nlines += n
+    paths.append(shown)
+    for block in blocks:
+        for sign, num, text, _ in block:
+            u = uses(text) if sign == "+" else None
+            if u:
+                pins.append((u[2], u[3], u[4]))
+shape(rows, want)
+if nwf == 0:
+    sys.exit(6)
+print("files=%d" % len(rows)); print("wf=%d" % nwf); print("lines=%d" % nlines); print("paths=" + ", ".join(paths))
+for action, ref, tag in pins:
+    print("pin=%s\t%s\t%s" % (action, ref, tag))
+'
+# The changed paths of a pull request, for merge: `wf=PATH` for a file under .github/workflows/ (by its
+# name or its previous name), `other=PATH` for the names of every other file, and `odd=PATH` for any
+# name that is not plain printable ASCII, which is never also printed raw. $1 is changed_files. Exit 4 a
+# name listed twice, 5 a short list, 1 a list that could not be read.
+WORKFLOW_PY_PATHS='
+try:
+    want = int(sys.argv[1])
+    rows = rows_of(sys.stdin.read())
+except Exception:
+    sys.exit(1)
+shape(rows, want)
+for fn, prev, _, _ in rows:
+    names = [fn] + ([prev] if prev and prev != fn else [])
+    wf = [n for n in names if is_wf(n)]
+    if wf:
+        print("wf=" + esc(wf[0]))
+    for n in names:
+        if esc(n, len(n)) != n:
+            print("odd=" + esc(n))
+        elif not wf:
+            print("other=" + n)
+'
+workflow_py() {  # $1 = the program, then its arguments; the file list is on stdin
+    local prog="$1"; shift
+    python3 -I -c "${APPROVE_PY_PRELUDE}${WORKFLOW_PY_COMMON}${prog}" "$@"
+}
+workflow_files() {  # $1 = pr, $2 = the program, $3 = changed_files
+    local json
+    json="$(gh api --paginate "repos/$REPO_SLUG/pulls/$1/files?per_page=100" 2>/dev/null)" || return 1
+    workflow_py "$2" "$3" <<<"$json" 2>/dev/null
+}
+
+cmd_verify_workflows() {
+    local pr="${1:?pr}" sha="${2:?head sha}"
+    pr="$(pr_or_die "$pr")" || exit 1
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] \
+        || die "the head sha must be 40 lower-case hex digits, not $(printf '%q' "${sha:0:64}")"
+    lease_gate "$pr" verify
+
+    # The pull request, as one REST read: its head and its file count come from one answer.
+    local facts head changed k v
+    facts="$(approve_facts "$pr")"
+    for k in head changed; do
+        v="$(grep -m1 "^$k=" <<<"$facts")" || die "could not read '$k' of #$pr from GitHub, so I will not verify its workflows"
+        printf -v "$k" '%s' "${v#*=}"
+    done
+    [ "$head" = "$sha" ] \
+        || die "the head of #$pr is ${head:0:8}, not ${sha:0:8}. It moved after you read it, or you read another pull request. No receipt was written; read it again."
+    [ "$changed" -gt 0 ] \
+        || die "GitHub reports no changed file for #$pr (changed_files is 0), which is not a diff to read; it may not be computed yet. No receipt was written."
+
+    # Every changed file, whole, and every changed line of every workflow file.
+    local wout wrc=0
+    wout="$(workflow_files "$pr" "$WORKFLOW_PY_CHECK" "$changed")" || wrc=$?
+    local wp; wp="$(sed -n 's/^path=//p' <<<"$wout")"
+    case "$wrc" in
+        0) ;;
+        3) case "$(sed -n 's/^kind=//p' <<<"$wout")" in
+               status) refuse3 "verify the workflows of" "$pr" "$wp is $(sed -n 's/^status=//p' <<<"$wout"), not modified.
+  A workflow file that is added, removed, renamed or copied, or whose mode changed, goes to a maintainer." ;;
+               nopatch) refuse3 "verify the workflows of" "$pr" "GitHub sent no patch for $wp (a binary file, or a diff too large to show),
+  so its lines cannot be read. A maintainer reads it." ;;
+               noline) refuse3 "verify the workflows of" "$pr" "$wp changes no line GitHub shows, so what changed is its mode or nothing.
+  A maintainer reads it." ;;
+               *) refuse3 "verify the workflows of" "$pr" "$wp: the $(sed -n 's/^side=//p' <<<"$wout") line $(sed -n 's/^num=//p' <<<"$wout") $(sed -n 's/^why=//p' <<<"$wout"):
+    $(sed -n 's/^text=//p' <<<"$wout")
+  A workflow change passes only as blank lines, whole-line comments and uses: lines
+  pinned to a tagged commit. A maintainer reads this one." ;;
+           esac ;;
+        4) die "the changed files of #$pr name $(sed -n 's/^dup=//p' <<<"$wout") twice, so the pages overlapped and a file may be missing. No receipt was written." ;;
+        5) die "the changed files of #$pr came back incomplete (read $(sed -n 's/^got=//p' <<<"$wout"), GitHub counts $(sed -n 's/^want=//p' <<<"$wout"); it lists at most 3000), so I cannot say what it touches. No receipt was written." ;;
+        6) die "#$pr changes no file under .github/workflows/, so this verb has nothing to check. No receipt was written." ;;
+        7) die "the patch GitHub sent for $wp does not read as a unified diff, so I cannot say which lines it changes. No receipt was written." ;;
+        *) die "could not read the changed files of #$pr, so I cannot say what it touches. No receipt was written." ;;
+    esac
+    local nfiles nwf nlines paths pinlines npins
+    nfiles="$(sed -n 's/^files=//p' <<<"$wout")"; nwf="$(sed -n 's/^wf=//p' <<<"$wout")"
+    nlines="$(sed -n 's/^lines=//p' <<<"$wout")"; paths="$(sed -n 's/^paths=//p' <<<"$wout")"
+    pinlines="$(sed -n 's/^pin=//p' <<<"$wout")"
+    npins="$(grep -c '^pin=' <<<"$wout" || true)"
+    say "#$pr: head ${sha:0:8}, changed files read: $nfiles, workflow files: $nwf, changed workflow lines: $nlines, pins to check: $npins"
+
+    # Every pin the diff adds, against the tag its comment names, by the check verify-deps makes.
+    local checked=0 action pinsha tag
+    while IFS=$'\t' read -r action pinsha tag; do
+        [ -n "$action" ] || continue
+        check_action_pin "$action" "$pinsha" "$tag" tag
+        checked=$((checked+1))
+    done <<<"$pinlines"
+    [ "$checked" = "$npins" ] || die "the workflow check declared $npins action pin(s) and $checked were verified. No receipt was written: the check did not run."
+
+    # A push while the files and the tags were read would make them describe another head.
+    local head_again; head_again="$(approve_facts "$pr" | sed -n 's/^head=//p')"
+    [ -n "$head_again" ] \
+        || die "could not read the head of #$pr again after its files, so I cannot say it did not move. No receipt was written."
+    [ "$head_again" = "$sha" ] \
+        || die "the head of #$pr moved while its files were being read (it was ${sha:0:8}, it is ${head_again:0:8}). No receipt was written; read it again."
+
+    mkdir -p "$RECEIPTS"
+    python3 - "$RECEIPTS/$pr.json" "$pr" "$sha" "$paths" "$nlines" "$checked" <<'PYEOF' \
+        || die "could not record the workflow receipt"
+import json, sys, datetime, getpass
+out, pr, head, files, lines, pins = sys.argv[1:7]
+json.dump({
+    "pr": int(pr), "head": head, "kind": "workflow",
+    "proof": (f"workflow change of blank lines, whole-line comments and action pins only: "
+              f"{lines} changed line(s) in {files}; {pins} action pin(s) verified against their tags"),
+    "files": files, "changed_lines": int(lines), "pins_verified": int(pins),
+    "recorded_at": datetime.datetime.now().astimezone().isoformat(),
+    "recorded_by": getpass.getuser(),
+}, open(out, "w"), indent=2)
+PYEOF
+    receipt_seal "$RECEIPTS/$pr.json"
+    say "workflow receipt recorded for #$pr at ${sha:0:8} ($nlines changed line(s) in $nwf workflow file(s), $checked pin(s) verified against their tags)"
+}
+
 _executed || return 0
 case "${1:-}" in
     receipt) shift; cmd_receipt "$@" ;;
@@ -2839,6 +3386,8 @@ case "${1:-}" in
     merge)   shift; cmd_merge "$@" ;;
     update)  shift; cmd_update "$@" ;;
     approve-runs) shift; cmd_approve_runs "$@" ;;
+    # A workflow change of blank lines, comments and action pins earns its own receipt.
+    verify-workflows) shift; cmd_verify_workflows "$@" ;;
     show)    shift; cmd_show "$@" ;;
-    *) printf 'usage: maintainer-merge {verify <pr> <sha> <test-filter> <sed-mutation> [suite]|verify-deps <pr> <sha>|verify-part <pr> <sha> <test-filter> <sed-mutation> <suite>|receipt <pr> <sha> <proof>|merge <pr>|update <pr>|approve-runs <pr> <sha>|show [pr]}\n' >&2; exit 64 ;;
+    *) printf 'usage: maintainer-merge {verify <pr> <sha> <test-filter> <sed-mutation> [suite]|verify-deps <pr> <sha>|verify-part <pr> <sha> <test-filter> <sed-mutation> <suite>|receipt <pr> <sha> <proof>|merge <pr>|update <pr>|approve-runs <pr> <sha>|verify-workflows <pr> <sha>|show [pr]}\n' >&2; exit 64 ;;
 esac

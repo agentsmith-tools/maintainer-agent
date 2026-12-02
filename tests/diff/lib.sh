@@ -378,6 +378,57 @@ esac
 STUB
 }
 
+# mx_wf_patch: a one-pin bump of actions/checkout in .github/workflows/ci.yml, as GitHub's file list
+# prints the patch. MX_WF_FILES is the whole file list; MX_WF_TAG the tab-separated answer for the tag
+# (ref, type, sha) and MX_WF_TAG_RC its exit code; MX_WF_OBJECT the answer for a tag object.
+MX_WF_OLD="1111111111111111111111111111111111111111"
+MX_WF_NEW="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+mx_wf_files() {  # PATH:STATUS:BODY ...; BODY is pin, run or none (no patch)
+    python3 -I -c '
+import json, sys
+old, new = sys.argv[1], sys.argv[2]
+bodies = {
+    "pin": "@@ -8,3 +8,3 @@ jobs:\n   build:\n     steps:\n-      - uses: actions/checkout@%s # v4.1.0\n+      - uses: actions/checkout@%s # v4.2.2\n" % (old, new),
+    "run": "@@ -10,2 +10,2 @@ jobs:\n     steps:\n-      - run: make\n+      - run: make all\n",
+}
+out = []
+for a in sys.argv[3:]:
+    path, status, body = a.split(":", 2)
+    entry = {"filename": path, "status": status}
+    if body != "none":
+        entry["patch"] = bodies[body]
+    out.append(entry)
+print(json.dumps(out))' "$MX_WF_OLD" "$MX_WF_NEW" "$@"
+}
+# mx_workflow_gh HEAD: a gh stub for `verify-workflows` and for `merge` on a receipt: pull request 5 at
+# HEAD with as many changed files as MX_WF_FILES lists, the file list, the tag and tag object answers,
+# and every question `merge` asks (as mx_merge_gh answers them).
+mx_workflow_gh() {
+    local a="$MX_WORK/gh-answers" n
+    mkdir -p "$a"
+    n="$(python3 -I -c 'import json, sys; print(len(json.loads(sys.argv[1])))' "$MX_WF_FILES")"
+    printf '%s\n' "$(mx_a_pull "$1" open "$n" contrib/r o/r)" > "$a/pull.json"
+    printf '%s\n' "$MX_WF_FILES" > "$a/files.json"
+    printf '%s\n' "${MX_WF_TAG:-}" > "$a/tag.txt"
+    printf '%s\n' "${MX_WF_OBJECT:-}" > "$a/object.txt"
+    mx_stub gh "a=\"$a\"
+case \"\$*\" in
+  *'auth switch'*) exit 0 ;;
+  *'api user'*) echo testuser ;;
+$(mx_queue_arms)
+  *'git/ref/tags/'*) cat \"\$a/tag.txt\"; exit ${MX_WF_TAG_RC:-0} ;;
+  *'git/tags/'*) cat \"\$a/object.txt\" ;;
+  *'/files?'*) cat \"\$a/files.json\" ;;
+  *'api repos/o/r/pulls/'*) cat \"\$a/pull.json\" ;;
+  *headRefOid*) echo $1 ;;
+  *mergeStateStatus*) echo CLEAN ;;
+  *reviewDecision*) echo APPROVED ;;
+  *closingIssuesReferences*) ;;
+  *'pr checks'*) printf '%s\\n' '[{\"name\":\"ci\",\"bucket\":\"pass\"}]' ;;
+  *'pr merge'*) echo 'stub gh: pr merge ran' ;;
+esac"
+}
+
 # mx_merge_gh HEAD: a gh stub that answers every question `maintainer-merge merge` asks so that the
 # merge goes ahead: testuser, the head HEAD, CLEAN, APPROVED, no closing issue, one passing check, and
 # a base branch whose rules have no merge queue (MX_RULES, MX_RULES_RC and MX_STATES change that).

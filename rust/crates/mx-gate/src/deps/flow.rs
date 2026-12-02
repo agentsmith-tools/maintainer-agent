@@ -415,7 +415,15 @@ fn check_pins(
         if pin.branch {
             check_branch_pin(ports, &repo, &pin.action, &pin.tag, &pin.sha, &pinsha_12)?;
         } else {
-            check_tag_pin(ports, &repo, &pin.action, &pin.tag, &pin.sha, &pinsha_12)?;
+            check_tag_pin(
+                ports.net,
+                ports.say,
+                &repo,
+                &pin.action,
+                &pin.tag,
+                &pin.sha,
+                &pinsha_12,
+            )?;
         }
         still_at(ports, pr, head)?;
         checked += 1;
@@ -476,15 +484,18 @@ fn check_branch_pin(
 /// The depth bound on an annotated tag's chain of tag objects.
 const TAG_DEPTH: u32 = 4;
 
-fn check_tag_pin(
-    ports: &DepsPorts<'_>,
+/// bash `check_action_pin` for a tag: the tag, asked for as a tag, then its tag objects to the commit,
+/// which must be the pin. `verify-deps` and `verify-workflows` both call this, so a pin is checked one way.
+pub(crate) fn check_tag_pin(
+    net: &dyn Net,
+    say: &dyn Say,
     repo: &ActionRepo,
     action: &str,
     tag: &str,
     pinsha: &str,
     pinsha_12: &str,
 ) -> Result<(), DepsRefusal> {
-    let found = ports.net.tag_ref(repo, tag).map_err(|failure| DepsRefusal::TagUnaskable {
+    let found = net.tag_ref(repo, tag).map_err(|failure| DepsRefusal::TagUnaskable {
         tag: tag.to_string(),
         repo: repo.to_string(),
         refline: captured(&failure.output).to_string(),
@@ -506,7 +517,7 @@ fn check_tag_pin(
                 repo: repo.to_string(),
             });
         }
-        let next = ports.net.tag_object(repo, &object_sha).map_err(|failure| {
+        let inner = net.tag_object(repo, &object_sha).map_err(|failure| {
             DepsRefusal::TagObjectUnreadable {
                 objsha_12: slice(&object_sha, 0, 12),
                 repo: repo.to_string(),
@@ -514,7 +525,7 @@ fn check_tag_pin(
                 refline: captured(&failure.output).to_string(),
             }
         })?;
-        (object_type, object_sha) = (next.object_type, next.sha);
+        (object_type, object_sha) = (inner.object_type, inner.sha);
     }
     if object_type != "commit" {
         return Err(DepsRefusal::TagNotACommit {
@@ -532,7 +543,7 @@ fn check_tag_pin(
             upstream_12: slice(&object_sha, 0, 12),
         });
     }
-    ports.say.say(&Progress::PinOnTag {
+    say.say(&Progress::PinOnTag {
         action: action.to_string(),
         tag: tag.to_string(),
         pinsha_12: pinsha_12.to_string(),

@@ -240,6 +240,9 @@ impl<'a> Gate<'a> {
             Command::VerifyDeps { .. } => {
                 Err(die("verify-deps runs through crate::deps::run, wired in app::run"))
             }
+            Command::VerifyWorkflows { .. } => Err(die(
+                "verify-workflows runs through Gate::verify_workflows with a net, wired in app::run",
+            )),
         }
     }
 
@@ -392,6 +395,7 @@ impl<'a> Gate<'a> {
         match receipt.body().kind {
             Kind::Observed => {}
             Kind::Dependency => self.p.say.say(&Progress::DependencyReceiptNotice),
+            Kind::Workflow => self.p.say.say(&Progress::WorkflowReceiptNotice),
             Kind::Asserted | Kind::Other(_) => self.p.say.say(&Progress::AssertedReceiptNotice),
         }
         Pr::open(pr.clone()).replay(receipt, &path).map_err(|d| Exit::from(&d))
@@ -679,6 +683,7 @@ impl<'a> Gate<'a> {
 
         let receipted = self.receipt_check(pr)?;
         self.receipt_covers(pr, receipted.receipt())?;
+        self.receipt_workflows(pr, &receipted.receipt().body().kind, Action::Merge)?;
         let verified_head = receipted.receipt().head().to_string();
 
         let head_text = self
@@ -860,6 +865,7 @@ impl<'a> Gate<'a> {
 
         let receipted = self.receipt_check(pr)?;
         self.receipt_covers(pr, receipted.receipt())?;
+        self.receipt_workflows(pr, &receipted.receipt().body().kind, Action::Update)?;
         let receipt_head = receipted.receipt().head().to_string();
         self.receipt_fresh(pr, &head, &receipt_head)?;
 

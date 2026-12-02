@@ -44,6 +44,35 @@ diff and checks pins and image digests instead. `verify-part` proves one suite's
 share of a diff that no single suite covers, and `merge` checks that the parts
 add up to every production path.
 
+`verify-workflows <pr> <head-sha>` is the path for a change under
+`.github/workflows/` that is only blank lines, whole-line comments and action
+pins. It reads the changed lines from the API's file list and checks each pin
+against its tag the way `verify-deps` does. As with `verify-deps`, a bump to
+any valid tag of the same action is accepted, an older one included. No suite
+runs to write the
+receipt, so `merge` takes it only for a pull request whose every changed path
+is a workflow file; a doc or any other path beside the pin bump exits 3, even
+when a suite covers it.
+
+The verb reads the diff line by line, with no YAML parser. A blank or `#` line
+inside a `run: |` block is shell, and GitHub expands `${{ }}` in it before the
+shell runs, so the verb refuses any changed line that holds `${{`, wherever it
+is. It counts a blank or comment line only where the hunk shows the line is
+outside every multi-line value. It walks from the last top-level key before
+the line, and refuses the line when the hunk has no such key (unless it starts
+at line 1), when a block indicator (`|` or `>`) is still open at the line's
+indentation, when a line on the way holds a quote or leaves a bracket open, or
+when the patch holds a YAML document marker (`---`, `...`, `%`). Quotes are not
+counted in pairs, because an anchor such as `&a"b` can hold one and still open a
+string. A blank line inside a plain value that goes on over lines is a newline
+in the value, so the walk refuses the line when any line on the way is not a
+mapping entry or a sequence item (it can only be the middle of a value), or
+sits deeper than the key of a value before it. Right after a line that holds a
+value, the line is refused unless the next line in the hunk is indented no
+deeper than that line. Three lines of context often do not reach a top-level
+key, so a comment edit deep in a job goes to a maintainer.
+A `uses:` pin bump is not affected.
+
 ## A suite
 
 A profile's `verify.d/<name>.sh` is sourced by the gate and defines functions.

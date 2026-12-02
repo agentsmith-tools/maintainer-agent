@@ -12,7 +12,7 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 cz_init
 
-USAGE='usage: maintainer-merge {verify <pr> <sha> <test-filter> <sed-mutation> [suite]|verify-deps <pr> <sha>|verify-part <pr> <sha> <test-filter> <sed-mutation> <suite>|receipt <pr> <sha> <proof>|merge <pr>|update <pr>|approve-runs <pr> <sha>|show [pr]}'
+USAGE='usage: maintainer-merge {verify <pr> <sha> <test-filter> <sed-mutation> [suite]|verify-deps <pr> <sha>|verify-part <pr> <sha> <test-filter> <sed-mutation> <suite>|receipt <pr> <sha> <proof>|merge <pr>|update <pr>|approve-runs <pr> <sha>|verify-workflows <pr> <sha>|show [pr]}'
 
 # --- the usage line -------------------------------------------------------------
 
@@ -42,15 +42,15 @@ cz_case "usage: subcommand names are case sensitive" case_usage_wrong_case
 
 case_usage_names_every_subcommand() {
     local word
-    for word in "verify <pr>" "verify-deps <pr>" "verify-part <pr>" "receipt <pr>" "merge <pr>" "update <pr>" "approve-runs <pr> <sha>" "show [pr]"; do
+    for word in "verify <pr>" "verify-deps <pr>" "verify-part <pr>" "receipt <pr>" "merge <pr>" "update <pr>" "approve-runs <pr> <sha>" "verify-workflows <pr> <sha>" "show [pr]"; do
         grep -qF -- "$word" <<<"$USAGE" || cz_note_fail "the usage line in this test lacks '$word'"
     done
     cz_mm
-    for word in "verify <pr>" "verify-deps <pr>" "verify-part <pr>" "receipt <pr>" "merge <pr>" "update <pr>" "approve-runs <pr> <sha>" "show [pr]"; do
+    for word in "verify <pr>" "verify-deps <pr>" "verify-part <pr>" "receipt <pr>" "merge <pr>" "update <pr>" "approve-runs <pr> <sha>" "verify-workflows <pr> <sha>" "show [pr]"; do
         cz_expect_stderr_has "$word"
     done
 }
-cz_case "usage: the line names verify, verify-deps, verify-part, receipt, merge, update, approve-runs and show" case_usage_names_every_subcommand
+cz_case "usage: the line names verify, verify-deps, verify-part, receipt, merge, update, approve-runs, verify-workflows and show" case_usage_names_every_subcommand
 
 # --- a missing argument, subcommand by subcommand --------------------------------
 
@@ -86,6 +86,8 @@ missing "merge"                         "1: pr"
 missing "update"                        "1: pr"
 missing "approve-runs"                  "1: pr"
 missing "approve-runs 7"                "2: head sha"
+missing "verify-workflows"              "1: pr"
+missing "verify-workflows 7"            "2: head sha"
 
 # --- a pull request number that is not an integer --------------------------------
 
@@ -110,6 +112,7 @@ not_integer "7 8" merge "7 8"
 not_integer "../x" merge "../x"
 not_integer abc update abc
 not_integer abc approve-runs abc 0123456789abcdef0123456789abcdef01234567
+not_integer abc verify-workflows abc 0123456789abcdef0123456789abcdef01234567
 not_integer abc receipt abc 1234567 proof
 not_integer abc verify-deps abc 1234567
 not_integer abc verify abc 1234567 t 's/a/b/'
