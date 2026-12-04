@@ -406,9 +406,14 @@ def refresh() -> tuple[str, str, list[str], list[str]]:
 
 def snapshot(main_sha: str) -> dict:
     prs = gh_list("pr", "list", "--state", "open",
-                  "--json", "number,headRefOid,updatedAt,title,author") or []
+                  "--json", "number,headRefOid,updatedAt,title,author")
     issues = gh_list("issue", "list", "--state", "open",
-                     "--json", "number,updatedAt,title,labels") or []
+                     "--json", "number,updatedAt,title,labels")
+    if prs is None or issues is None:
+        # An empty list here would read as "every item closed" in delta() and
+        # become the baseline in finish(). Stop before pending-*.json is written.
+        raise SystemExit("maintainer: could not list open PRs or issues from gh; "
+                         "nothing was recorded. Fix gh and run it again.")
     baseline = None
     art = REPO / "tests/evidence/workspace-tests.json"
     if art.exists():
