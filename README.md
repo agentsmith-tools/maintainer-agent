@@ -701,3 +701,7 @@ defect in a copy.
 the target repository holds its published test count to an evidence artifact. If
 a figure here disagrees with reality the commit fails, and if the check can no
 longer find a figure it fails too rather than passing over nothing.
+
+---
+
+To cite this project: Rotariu, V. (2026). *maintainer-agent* [Computer software]. <https://github.com/agentsmith-tools/maintainer-agent>
