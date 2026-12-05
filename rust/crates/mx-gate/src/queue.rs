@@ -64,11 +64,12 @@ pub struct QueueSettingError {
     pub name: &'static str,
     /// What it holds; the empty text when it is unset.
     pub value: String,
+    /// Present when the value is numeric but below a setting's required floor.
+    pub minimum: Option<u64>,
 }
 
 /// `MERGE_QUEUE_POLL_SECONDS` and `MERGE_QUEUE_WAIT_SECONDS`, checked before anything is enqueued: a
-/// value that is not a whole number of seconds would otherwise break the wait after the pull request
-/// is already in the queue.
+/// non-whole value would break the wait after enqueue, and a zero poll interval would busy-loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueSettings {
     poll: u64,
@@ -77,18 +78,25 @@ pub struct QueueSettings {
 }
 
 impl QueueSettings {
-    /// Digits only, the poll judged before the wait, an unset value refused as the empty text.
+    /// Digits only, a positive poll interval, the poll judged before the wait, unset values refused.
     pub fn parse(poll: Option<&str>, wait: Option<&str>) -> Result<Self, QueueSettingError> {
-        let whole = |name: &'static str, value: Option<&str>| {
-            let text = value.unwrap_or_default();
-            let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-            digits
-                .then(|| text.parse::<u64>().ok())
-                .flatten()
-                .ok_or_else(|| QueueSettingError { name, value: text.to_string() })
-        };
+        let whole =
+            |name: &'static str, value: Option<&str>| {
+                let text = value.unwrap_or_default();
+                let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+                digits.then(|| text.parse::<u64>().ok()).flatten().ok_or_else(|| {
+                    QueueSettingError { name, value: text.to_string(), minimum: None }
+                })
+            };
         let poll = whole("MERGE_QUEUE_POLL_SECONDS", poll)?;
         let wait_seconds = whole("MERGE_QUEUE_WAIT_SECONDS", wait)?;
+        if poll == 0 {
+            return Err(QueueSettingError {
+                name: "MERGE_QUEUE_POLL_SECONDS",
+                value: poll.to_string(),
+                minimum: Some(1),
+            });
+        }
         Ok(Self { poll, wait: wait_seconds, wait_text: wait.unwrap_or_default().to_string() })
     }
 
@@ -172,12 +180,20 @@ mod tests {
         for bad in ["", "soon", "1.5", "-1", " 5", "5 ", "+5", "1e3", "0x10"] {
             assert_eq!(
                 QueueSettings::parse(Some(bad), Some("1500")),
-                Err(QueueSettingError { name: "MERGE_QUEUE_POLL_SECONDS", value: bad.to_string() }),
+                Err(QueueSettingError {
+                    name: "MERGE_QUEUE_POLL_SECONDS",
+                    value: bad.to_string(),
+                    minimum: None
+                }),
                 "{bad:?}"
             );
             assert_eq!(
                 QueueSettings::parse(Some("20"), Some(bad)),
-                Err(QueueSettingError { name: "MERGE_QUEUE_WAIT_SECONDS", value: bad.to_string() }),
+                Err(QueueSettingError {
+                    name: "MERGE_QUEUE_WAIT_SECONDS",
+                    value: bad.to_string(),
+                    minimum: None
+                }),
                 "{bad:?}"
             );
         }
@@ -187,15 +203,47 @@ mod tests {
     fn an_unset_setting_is_refused_as_the_empty_text_and_the_poll_is_judged_first() {
         assert_eq!(
             QueueSettings::parse(None, Some("1500")),
-            Err(QueueSettingError { name: "MERGE_QUEUE_POLL_SECONDS", value: String::new() })
+            Err(QueueSettingError {
+                name: "MERGE_QUEUE_POLL_SECONDS",
+                value: String::new(),
+                minimum: None
+            })
         );
         assert_eq!(
             QueueSettings::parse(Some("20"), None),
-            Err(QueueSettingError { name: "MERGE_QUEUE_WAIT_SECONDS", value: String::new() })
+            Err(QueueSettingError {
+                name: "MERGE_QUEUE_WAIT_SECONDS",
+                value: String::new(),
+                minimum: None
+            })
         );
         assert_eq!(
             QueueSettings::parse(Some("x"), Some("y")).unwrap_err().name,
             "MERGE_QUEUE_POLL_SECONDS"
+        );
+    }
+
+    #[test]
+    fn a_zero_poll_interval_is_refused_before_the_queue_wait() {
+        assert_eq!(
+            QueueSettings::parse(Some("0"), Some("1500")),
+            Err(QueueSettingError {
+                name: "MERGE_QUEUE_POLL_SECONDS",
+                value: "0".into(),
+                minimum: Some(1),
+            })
+        );
+    }
+
+    #[test]
+    fn the_wait_is_parsed_before_the_minimum_poll_interval_is_checked() {
+        assert_eq!(
+            QueueSettings::parse(Some("0"), Some("soon")),
+            Err(QueueSettingError {
+                name: "MERGE_QUEUE_WAIT_SECONDS",
+                value: "soon".into(),
+                minimum: None,
+            })
         );
     }
 
