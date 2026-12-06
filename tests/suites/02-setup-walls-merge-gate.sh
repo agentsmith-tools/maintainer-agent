@@ -219,7 +219,7 @@ python3 - "$shapes" <<'PYEOF' && ok "every shape names an id, a class, a pattern
 import json, sys, re
 d = json.load(open(sys.argv[1]))
 classes = set(d["classes"])
-assert classes == {"transient", "needs_human"}, classes
+assert classes == {"transient", "needs_human", "budget"}, classes
 seen = set()
 for sh in d["shapes"]:
     for k in ("id", "class", "pattern", "means"):
@@ -228,7 +228,7 @@ for sh in d["shapes"]:
     assert sh["id"] not in seen, f"duplicate id {sh['id']}"
     seen.add(sh["id"])
     re.compile(sh["pattern"])            # it has to be a usable pattern
-    if sh["class"] == "needs_human":
+    if sh["class"] in ("needs_human", "budget"):
         assert sh.get("fix"), f"{sh['id']} tells nobody what to do"
 PYEOF
 # No number in the classifier that the table could carry instead.

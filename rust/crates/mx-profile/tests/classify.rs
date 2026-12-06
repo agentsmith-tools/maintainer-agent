@@ -48,7 +48,7 @@ fn with_table(table: &str, log_text: &[u8]) -> (String, i32) {
 
 /// One case per shipped shape: id, class, a log line that triggers it, the text
 /// grep reports.
-const SHAPES: [(&str, &str, &str, &str); 21] = [
+const SHAPES: [(&str, &str, &str, &str); 23] = [
     (
         "session-limit",
         "transient",
@@ -145,6 +145,18 @@ const SHAPES: [(&str, &str, &str, &str); 21] = [
         "preamble-core.md is missing; refusing",
         "preamble-core.md is missing",
     ),
+    (
+        "spend-limit-reached",
+        "budget",
+        "spend limit reached: the last 24 hours cost 42.00 USD across all profiles, at or over COST_DAY_MAX_USD 40.00",
+        "spend limit reached: the last 24 hours cost 42.00 USD across all profiles, at or over COST_DAY_MAX_USD 40.00",
+    ),
+    (
+        "run-budget-exceeded",
+        "budget",
+        "[usage] in=5 cache_write=0 cache_read=900 out=10 turns=3 cost~$2.50 (error_max_budget_usd)",
+        "error_max_budget_usd",
+    ),
 ];
 
 // Plan decision F8: the characterization pins the output of the bash classifier
@@ -157,7 +169,7 @@ fn each_shipped_shape_classifies_its_sample_log_as_the_bash_does() {
         assert_eq!((printed.as_str(), code), (format!("{class}\t{id}\t{hit}").as_str(), 0), "{id}");
         ran += 1;
     }
-    assert_eq!(ran, 21);
+    assert_eq!(ran, 23);
     println!("{ran} shipped shapes classified");
 }
 
@@ -173,7 +185,21 @@ fn the_sample_list_covers_every_id_of_the_shipped_table_but_the_never_matching_o
     sample_ids.push("died-without-saying");
     sample_ids.sort_unstable();
     assert_eq!(sample_ids, table_ids);
-    assert_eq!(table_ids.len(), 22);
+    assert_eq!(table_ids.len(), 24);
+}
+
+// A task that hits its per-run cap is retried at the next slot and can spend up to the cap again
+// each time, until the day limit stops it. The shape's text says so, because the class text
+// alone ("the next day or month resumes") reads as though one stop ends the spending.
+#[test]
+fn the_per_run_cap_shape_says_the_next_slot_retries_until_the_day_limit_stops_it() {
+    let text =
+        String::from_utf8(std::fs::read(repo_lib().join("failure-shapes.json")).unwrap()).unwrap();
+    let from = text.find("\"id\": \"run-budget-exceeded\"").unwrap();
+    let shape = &text[from..from + text[from..].find("\"fix\"").unwrap()];
+    assert!(shape.contains("retried at the next slot"), "{shape}");
+    assert!(shape.contains("spends up to its cap again"), "{shape}");
+    assert!(shape.contains("until the day limit stops it"), "{shape}");
 }
 
 // The table's own note says died-without-saying "is never matched by pattern".

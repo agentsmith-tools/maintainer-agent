@@ -398,6 +398,8 @@ impl Pass<'_, '_> {
         // And read the cadence gate again, now that we hold the lock. A run ahead of
         // this one promotes the stamp while this one waits.
         self.gate(Some("after waiting for the lock"))?;
+        // Before the lease and before GitHub: a stop needs no network (magent#358).
+        self.spend_guard()?;
         self.write_lease();
         self.confirm_account()?;
         self.pin_token()?;

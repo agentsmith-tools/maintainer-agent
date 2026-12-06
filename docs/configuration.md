@@ -56,6 +56,13 @@ same file, so a number is changed in one place.
 | `MERGE_QUEUE_POLL_SECONDS` | 20 | seconds between the reads `maintainer-merge merge` makes of a pull request it put in a merge queue. `gh pr merge` only enqueues there, so `merge` reads the pull request until GitHub says it is `MERGED` |
 | `MERGE_QUEUE_WAIT_SECONDS` | 1500 | seconds `merge` keeps reading before it stops and says the pull request is not merged. 1500 is `MERGE_WINDOW_TTL_SECONDS` less five minutes, because the merge window is held through the wait |
 | `CLASSIFY_TIMEOUT` | 60 | seconds `verify-deps` gives the dependency classifier before refusing |
+| `COST_RUN_FLOOR_USD` | 3 | floor, in US dollars, of the per-run spend cap passed to the backend as `--max-budget-usd` |
+| `COST_RUN_MIN_RUNS` | 5 | fewest runs of a task, in the last `COST_HISTORY_DAYS` days, that make its own cost evidence for its per-run cap. With fewer the cap is the profile's `COST_RUN_MAX_USD`. A run that cost nothing is not one of the runs |
+| `COST_RUN_P95_FACTOR` | 2 | multiple of the 95th percentile of a task's cost that its per-run cap allows |
+| `COST_HISTORY_DAYS` | 30 | days of usage history the per-run cap, the doctor's suggested limits and its check for runs with no usage record read |
+| `COST_SUGGEST_FACTOR` | 1.5 | multiple of observed spend that `maintainer-doctor` suggests for `COST_DAY_MAX_USD` and `COST_MONTH_MAX_USD` |
+| `COST_ALERT_PERCENT` | 80 | percent of a day or month limit at which a run alerts. The alert at 100 percent is the stop |
+| `COST_SETTLE_HOURS` | 4 | hours a run may still be writing its usage record. A run that started the model and has no record, and is younger than this, is not yet counted as one whose spend is unknown. The unit's `TimeoutStartSec` is 3 hours |
 
 Adding a key: put it in `lib/defaults.env` with a comment, add a row here, and read
 it through `$KEY` in bash (after `maintainer_load_defaults`) or `_tunable("KEY")`
@@ -112,9 +119,31 @@ tool is pointed at the wrong project:
 | `MAINTAINER_TASK`, `MAINTAINER_TASKS`, `MAINTAINER_SKILL` | the task being run, the profile's task list, the skill that task loads |
 | `MAINTAINER_IN_RUN` | `<profile>/<task>`. A tool that sees it refuses to start another run, and `maintainer-merge` refuses an `asserted` receipt |
 | `MAINTAINER_SCRIPTS` | the directory holding `scripts/` |
+| `MAINTAINER_RUN_BUDGET_USD` | the per-run spend cap `scripts/cost-guard.py` computed for this task, in US dollars. The claude backend passes it as `--max-budget-usd` and refuses to start without it |
 | `MAINTAINER_VERSION`, `MAINTAINER_COMMIT` | the deployed build, stamped into the run report |
 | `MAINTAINER_ALERT_TASK`, `MAINTAINER_ALERT_LOG` | which run an alert is about, and its log |
 | `MAINTAINER_SCRUB_NEEDLE` | the secret the exit-time scrub removes from the run's files. It travels in the environment, never in argv |
 
 **A profile key spelled like one:** `MAINTAINER_NAME` in `profile.env` is the
 maintainer's name, written into the doctrine as `__MAINTAINER__`.
+
+## Spend limits, which have no default
+
+Three more profile keys have no default and are not in `lib/defaults.env`, because a spend limit
+nobody chose guards nothing. A profile that leaves one out cannot start a model task: `run.sh`
+refuses, and `maintainer-doctor` fails and prints a figure to start from.
+
+| key | what it bounds |
+|---|---|
+| `COST_RUN_MAX_USD` | ceiling of the per-run cap. The cap is `COST_RUN_P95_FACTOR` times the 95th percentile of the task's cost over its last `COST_HISTORY_DAYS` days, never below `COST_RUN_FLOOR_USD` and never above this. A task with fewer than `COST_RUN_MIN_RUNS` such runs gets this value. `run.sh` hands the result to the backend as `--max-budget-usd` |
+| `COST_DAY_MAX_USD` | what every profile on the machine may spend in the trailing 24 hours. At or over it, model tasks stop with the `budget` failure class and resume by themselves as the spend leaves the window |
+| `COST_MONTH_MAX_USD` | the same for the calendar month, resuming on the first of the next |
+
+The sums read the `*.usage.json` files that `scripts/transcript.py` writes beside each run
+log, in the state directory of every profile in the tree, so one profile's limit is compared with
+the whole machine's spend. Each profile on a machine carries the same two figures. The value is
+Claude Code's own estimate from a bundled price table and no invoice. `scripts/cost-guard.py`
+holds the arithmetic for `run.sh`, the Rust `run` and both doctors. Deterministic verbs (`maintainer`,
+`maintainer-merge`, the merge window) never call it and keep working over a limit. Only the
+claude backend writes usage records and takes a cap: `codex`, `cursor` and `opencode` run
+without either, and the doctor warns when a profile uses one.

@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 mod close;
 mod locked;
 mod setup;
+mod spend;
 
 pub use close::AgentEnd;
 use locked::remove_prompt_file;
@@ -486,7 +487,7 @@ impl<'a, 'b> Pass<'a, 'b> {
                 // `[` reads " 6 " as a number, but `printf %d` takes no trailing blank and
                 // says so on standard error before it prints the line.
                 if facts.min_hours.ends_with([' ', '\t']) {
-                    self.bash_error(142, &format!("printf: {}: invalid number", facts.min_hours));
+                    self.bash_error(149, &format!("printf: {}: invalid number", facts.min_hours));
                 }
                 let line = cadence::skip_line(&self.task, age_hours, min_hours, suffix);
                 self.say_out(&line);
@@ -546,6 +547,7 @@ impl Pass<'_, '_> {
         }
         self.enter_checkout()?;
         let end = self.run_agent();
+        self.judge_spend();
         self.close_run(&end)
     }
 }

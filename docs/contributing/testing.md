@@ -334,7 +334,7 @@ CI runs the same gates on every push and pull request, including from a fork. Th
 | offline test suite | `tests/run-tests.sh` at nice 15 |
 | eval rules still present, once per profile | `evals/run-evals.sh` asserts that the rule behind each adversarial scenario still exists in that profile's prompts; it does not measure behaviour |
 | shellcheck sweep | `scripts/shellcheck-sweep.sh`, at `--severity=warning`, one linter process per script |
-| docs match the code | `python3 scripts/check_drift.py`: doc paths, environment variables, CLI verbs, config docs, repository names |
+| docs match the code | `python3 scripts/check_drift.py`: doc paths, environment variables, CLI verbs, config docs, the three spend limits that have no default, repository names |
 | figures are rendered | `python3 scripts/render_figures.py --check --no-tests` |
 | README numbers are derived | `bash scripts/check_claims.sh`, which runs the suite once more |
 

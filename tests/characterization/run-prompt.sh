@@ -315,7 +315,7 @@ case_post_off_backend_gets_wall() {
     cz_expect_stderr_empty
     rz_expect_b_env claude MAINTAINER_POST off
     rz_expect_b_env claude MAINTAINER_SETTINGS "$RZ_PROFILE_DIR/settings-rehearsal.json"
-    rz_expect_b_argv claude "-p --settings $RZ_PROFILE_DIR/settings-rehearsal.json --permission-mode bypassPermissions --model opus --add-dir $RZ_STATE --output-format stream-json --verbose"
+    rz_expect_b_argv claude "-p --settings $RZ_PROFILE_DIR/settings-rehearsal.json --permission-mode bypassPermissions --model opus --add-dir $RZ_STATE --max-budget-usd 25.00 --output-format stream-json --verbose"
     rz_expect_helper_count "start review" 1
     cz_check "helper sees POST" "$(rz_helper_env start MAINTAINER_POST)" off
     rz_want_prompt "$CZ_CASE/want.prompt" review claude off "$(printf '=== maintainer %s ===\nskill        fixture-skill' "$RZ_RUNID")"
@@ -329,7 +329,7 @@ case_post_on_env() {
     cz_expect_rc 0
     rz_expect_b_env claude MAINTAINER_POST on
     rz_expect_b_env claude MAINTAINER_SETTINGS "<unset>"
-    rz_expect_b_argv claude "-p --settings $RZ_PROFILE_DIR/settings.json --permission-mode bypassPermissions --model opus --add-dir $RZ_STATE --output-format stream-json --verbose"
+    rz_expect_b_argv claude "-p --settings $RZ_PROFILE_DIR/settings.json --permission-mode bypassPermissions --model opus --add-dir $RZ_STATE --max-budget-usd 25.00 --output-format stream-json --verbose"
 }
 cz_case "POST=on: the live wall is used and MAINTAINER_SETTINGS stays unset" case_post_on_env
 

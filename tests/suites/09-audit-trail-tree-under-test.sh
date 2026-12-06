@@ -388,6 +388,7 @@ MAINTAINER_TASK=review
 THINKING_review=31999
 SUBAGENT_MODEL_review=sonnet
 MAINTAINER_SETTINGS=/dev/null
+MAINTAINER_RUN_BUDGET_USD=3
 backend_run() { :; }
 PROBE
 if sc_case 2; then

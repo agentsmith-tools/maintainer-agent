@@ -136,7 +136,7 @@ printf '%s\n' "${line% }" >> "$d/$name.argv"
 if [ "$#" -gt 0 ]; then printf '%s' "${!#}" > "$d/$name.lastarg"; fi
 cat > "$d/$name.stdin"
 for v in MAX_THINKING_TOKENS CLAUDE_CODE_SUBAGENT_MODEL MAINTAINER_SETTINGS MAINTAINER_CURSOR_DIR CURSOR_CONFIG_DIR \
-         OPENCODE_CONFIG GROQ_API_KEY MAINTAINER_POST MAINTAINER_TASK MAINTAINER_SCRIPTS PROFILE_DIR REPO_PATH GITHUB_TOKEN; do
+         OPENCODE_CONFIG GROQ_API_KEY MAINTAINER_POST MAINTAINER_TASK MAINTAINER_SCRIPTS MAINTAINER_RUN_BUDGET_USD PROFILE_DIR REPO_PATH GITHUB_TOKEN; do
     if [ -n "${!v+x}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$d/$name.env"
     else printf '%s=<unset>\n' "$v" >> "$d/$name.env"; fi
 done
@@ -222,6 +222,7 @@ rz_tree_base() {
     mkdir -p "$RZ_TREE_BASE/scripts" "$RZ_TREE_BASE/profiles"
     cp -a "$MX_TREE/lib" "$RZ_TREE_BASE/lib"
     cp -a "$MX_TREE/scripts/transcript.py" "$RZ_TREE_BASE/scripts/transcript.py"
+    cp -a "$MX_TREE/scripts/cost-guard.py" "$RZ_TREE_BASE/scripts/cost-guard.py"
     printf 'CORE doctrine for __MAINTAINER__ working on __SLUG__ (again __MAINTAINER__)\n' > "$RZ_TREE_BASE/lib/preamble-core.md"
     printf 'PROSE-STYLE rules\n' > "$RZ_TREE_BASE/lib/prose-style.md"
     printf 'version=9.9.9\ncommit=abc1234\n' > "$RZ_TREE_BASE/VERSION"
@@ -311,6 +312,9 @@ PROSE_STYLE="${MAINTAINER_PROSE_STYLE:-stop-slop}"
 BACKEND="${MAINTAINER_BACKEND:-claude}"
 CLAIM_LABEL=""
 PROD_GLOBS="bin/* lib/*"
+COST_RUN_MAX_USD=25
+COST_DAY_MAX_USD=200
+COST_MONTH_MAX_USD=2000
 PROFILE
     printf 'COMMON-PREAMBLE for fx\nsecond preamble line\n' > "$RZ_PROFILE_DIR/prompts/common-preamble.md"
     printf 'TASK review body\n' > "$RZ_PROFILE_DIR/prompts/review.md"
@@ -478,6 +482,24 @@ rz_last_ran() {
     printf '{}\n' > "$RZ_STATE/state/last-$1.json"
     touch -d "@$((RZ_EPOCH - $2))" "$RZ_STATE/state/last-$1.json"
 }
+
+# rz_usage STAMP TASK COST [STATE_DIR]: the usage record scripts/transcript.py leaves beside a run
+# log, in the shape a real one has (a 2026-12-04 review record with its token counts), with COST as
+# its cost_usd_estimate. STAMP is the local time the run started, as the file name carries it.
+rz_usage() {
+    local dir="${4:-$RZ_STATE}/logs"
+    mkdir -p "$dir"
+    printf '{"subtype": "success", "is_error": false, "duration_ms": 869230, "duration_api_ms": 89028, "num_turns": 23, "cost_usd_estimate": %s, "session_id": "e65e37cf-c4af-4c30-a2c1-1c47dad0a983", "main_loop": {"input_tokens": 42, "output_tokens": 7995, "cache_creation_input_tokens": 62580, "cache_read_input_tokens": 1243847}, "by_model": {"claude-opus-5-5": {"input_tokens": 42, "output_tokens": 7995, "cache_creation_input_tokens": 62580, "cache_read_input_tokens": 1243847, "cost_usd_estimate": %s}}, "totals": {"input_tokens": 42, "output_tokens": 7995, "cache_creation_input_tokens": 62580, "cache_read_input_tokens": 1243847, "billable_input_tokens": 1306469}}\n' "$3" "$3" > "$dir/$1-$2.usage.json"
+}
+# rz_other_profile NAME: a second profile in the tree. It owns its state directory, so the spend
+# of its runs is counted only by a guard that reads every profile of the machine.
+rz_other_profile() {
+    mkdir -p "$RZ_TREE/profiles/$1"
+    printf 'STATE_DIR="$HOME/.local/state/%s-maint"\n' "$1" > "$RZ_TREE/profiles/$1/profile.env"
+    printf '%s' "$RZ_HOME/.local/state/$1-maint"
+}
+# rz_clock EPOCH: the fixture clock, for a case that needs a day or a month other than the first.
+rz_clock() { printf '%s\n' "$1" > "$CZ_CASE/now"; }
 
 # A start line for the helper: the run id the case wants.
 rz_start_id() { printf '=== maintainer %s ===\nskill        fixture-skill\n' "$1" > "$CZ_CASE/h/start.out"; }

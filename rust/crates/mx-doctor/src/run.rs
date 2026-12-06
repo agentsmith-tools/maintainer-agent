@@ -8,6 +8,7 @@ use crate::github::{identity, posting, repository};
 use crate::host::HostFs;
 use crate::hostchecks::{container_verification, sandbox, scheduler};
 use crate::install::{backend, commands, deployment, profile_and_containment};
+use crate::spend::spend;
 use crate::text;
 use mx_ports::{Clock, Proc};
 use mx_profile::{LoadEnv, LoadError, load_for_doctor};
@@ -211,10 +212,14 @@ type Step<'a> = &'a dyn Fn(&Ctx<'_>, &mut Out<'_>) -> Result<(), Stop>;
 /// Every section in order. `Some(code)` when the shell ended early.
 fn sections(ctx: &Ctx<'_>, out: &mut Out<'_>) -> Option<i32> {
     deployment(ctx, out);
-    let steps: [Step; 11] = [
+    let steps: [Step; 12] = [
         &profile_and_containment,
         &|c, o| {
             backend(c, o);
+            Ok(())
+        },
+        &|c, o| {
+            spend(c, o);
             Ok(())
         },
         &|c, o| {
