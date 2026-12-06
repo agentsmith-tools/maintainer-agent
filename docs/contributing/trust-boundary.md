@@ -186,7 +186,28 @@ having observed its evidence.
 `gh pr merge` to that head. It refuses unless the review decision is
 `APPROVED`, `mergeStateStatus` is `CLEAN` or `HAS_HOOKS`, every check is `pass`
 or `skipping`, at least one passed, none is failing, pending or cancelled, and
-the list is not empty.
+the list is not empty. The approval is read against the base branch, its
+classic protection and every rule on it, read when the gate runs. Somebody
+else's pull request needs the gate account's latest review to approve the head;
+`reviewDecision` must be `APPROVED` too where the base requires a review, and
+may be empty where it requires none, because GitHub leaves it empty there
+whoever approved; then no review at the head may ask for changes. A pull request whose author is the login `gh api user` prints,
+which GitHub does not let that account approve, takes path A (the base requires
+no approving review) or path B (the merge carries `--admin`). Both paths need:
+not a draft, the `ready-to-merge` label read again after the checks, no review
+at the head asking for changes, a branch in this repository whose every push
+GitHub records as the gate account's, and a receipt earned at the head, with no
+docs-only carry-over. `--admin` skips every rule an admin may
+bypass, so path B needs a base with no rule besides the review count and the
+required checks that `--admin` would skip, an admin account that every source of
+the requirement exempts, and every required check passed at the head, read from
+the check runs and commit statuses of that commit. On path B, `BLOCKED` is the
+missing review the bypass stands in for, and it is the only state the exception
+adds. Nobody reviews a path B merge, so it also refuses a pull request that
+changes or renames a path of `RESERVED_PATHS`, the profile's list of the paths
+the maintainer keeps; a profile with no list gets no path B merge. `merge` takes
+the merge window before the label read and the check read, so the required checks
+are the last thing read before `gh pr merge`.
 
 **Why it exists.** A merge without `--match-head-commit` lands whatever is
 current when `gh` runs, so a push between the last check and the merge goes in
@@ -200,6 +221,13 @@ lowercase hex id or a refusal), the `reviewDecision` test, the `case` on
 `mergeStateStatus`, the board counts read with `python3`, and the final
 `gh pr merge ... --match-head-commit "$head"`. `cmd_update` uses the same
 receipt functions and exits 3 when only the author can press Update branch.
+The approval lives in one function, `approval_route`, with `base_requirement`
+for the two reads of the base, `own_ready` for the draft flag and the label, and
+`required_at_head` for the checks of path B, and `reserved_clear` for the changed
+files; `cmd_merge` and `cmd_update` both call it. The Rust twin is `Gate::approval_route` in
+`rust/crates/mx-gate/src/engine.rs`, with the parsers and the check verdict in
+`own.rs`, and `Merger` reads `--admin` off the approval witness, so no caller can
+choose it.
 
 **Pinned by.** Two suites, and they differ in whether anything runs them.
 
@@ -221,10 +249,54 @@ The pre-commit hook does not run that script (155 s), and CI runs it as its own
 job. After any change to `cmd_merge`, run `bash tests/run-characterization.sh`
 yourself and paste the summary line in the pull request.
 
+The approval rule of issue 331 is pinned by the table
+`tests/characterization/own-pr.json` (144 rows, the count checked), which
+`tests/characterization/gate-own-pr.sh` runs against the bash gate and
+`own_tests::every_row_of_the_issue_331_table_holds_for_the_rust_gate` runs against
+the Rust gate. Every condition has a row that fails when the condition is
+removed, in both gates: the mutants are `B01` to `B105` in
+`tests/characterization/mutants-own-pr.py` and `O01` to `O113` in
+`rust/crates/mx-gate/tests/mutants.py`. Replace
+the author comparison with `false` and "refused: another author still needs
+APPROVED" fails. Drop the approval at the head where the base requires a review
+and "review refused: approval at an older head, on a base that requires 1"
+fails; drop it where the base requires none and "review refused: approval at an
+older head, on a base that requires no review" fails. Count `merge_queue` as a
+rule `--admin` keeps and "path B refused: a merge queue the first read of the
+rules finds, though the second read does not" fails. Ignore `strict` in the
+classic protection and "path B refused: classic protection requires the branch
+up to date" fails. Skip the comparison of each push's actor with the account and "refused:
+another account pushed to the branch of a pull request of yours" fails. Ignore
+a `pull_request` rule parameter the gate does not know and "path B refused: a
+pull_request rule parameter the gate does not know is one --admin may skip"
+fails. Let a pull request of yours
+keep a receipt of an older head and "refused: a pull request of yours on a
+receipt earned before a later commit, though it touched no production file"
+fails. Skip `required_at_head`
+and "path B refused: a required check failed at the head" fails. Skip
+`reserved_clear` and "path B refused: it changes a path the profile reserves"
+fails; take the checks before the merge window and "path B refused: another
+actor holds the merge window, so the checks of the head are not read before it"
+fails; read the label after the checks and the two path B success rows, which
+assert that the check runs and the commit statuses are the last two reads before
+`gh pr merge`, fail. Each read that cannot be read has its own refusal row.
+
 **A change that breaks it.** Treating an empty board as green "because the
-repository has no CI"; adding `--admin` to the merge call; reading the head
-after the checks instead of before them; accepting `UNSTABLE` as a state that
-may merge.
+repository has no CI"; adding `--admin` to the merge call outside path B;
+reading the head after the checks instead of before them; accepting `UNSTABLE`
+as a state that may merge; comparing the author with the configured account
+name instead of the login `gh api user` printed; letting a pull request of
+another author, or a login that only starts with the account's, reach path A or
+B; accepting `reviewDecision` `APPROVED` without the gate account's approval at
+the head; letting path B merge a pull request that changes a reserved path, or
+one whose changed files were read for another head; reading the checks of path B
+before the merge window, so that the wait for the window ages them; reading one of the protection and the rules and not the other;
+turning the list of rule types path B may pass into a list of known blockers;
+reading `gh pr checks --required` as the list of required checks, which nothing
+documents for rulesets; deciding who owns the commits of a pull request from
+their author or committer, which anyone can write, instead of from who GitHub
+says pushed them; reading an answer the gate could not read as 0, as an
+exemption or as a passing check.
 
 ### Rule 5: every write runs as the configured account
 

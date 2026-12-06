@@ -38,6 +38,8 @@ D = "crates/mx-gate/src/decision.rs"
 P = "crates/mx-gate/src/progress.rs"
 Q = "crates/mx-gate/src/queue.rs"
 U = "crates/mx-gate/src/update.rs"
+O = "crates/mx-gate/src/own.rs"
+F = "crates/mx-gate/src/facts.rs"
 
 RUN_FIRST = "        self.stage_gate(tree)?;\n        match self.p.sandbox.run_container(spec, log) {"
 MUTANTS = [
@@ -65,6 +67,7 @@ MUTANTS = [
  ("A11", A, "    for (name, value) in pick_env(&RUNTIME_ENV_NAMES, |name| vars.get(name).cloned()) {", "    for (name, value) in pick_env(&RUNTIME_ENV_NAMES, |_| None) {", "the container runtime gets none of its own variables"),
  ("A17", A, "    let mut env = child_env(vars);\n    for (name, value) in pick_env(", "    let mut env = Vec::new();\n    for (name, value) in pick_env(", "the container runtime gets none of what a child gets"),
  ("A18", A, "        if env.iter().all(|(have, _)| *have != name) {\n            env.push((name, value));", "        {\n            env.push((name, value));", "a variable the runtime and a child both get is handed over twice"),
+ ("A19", A, '        Some("merge") => 2577,', '        Some("merge") => 2578,', "merge names a bash line of a missing argument that is not the bash gate's"),
  ("A12", A, "        Runtime::Podman,\n        runtime_env(vars),", "        Runtime::Docker,\n        runtime_env(vars),", "the sandbox is built for docker"),
  ("A13", A, "        Arc::new(RealPipe::new(search_path, None)),", '        Arc::new(RealPipe::new("", None)),', "the container runtime is not found on the search path"),
  ("A14", A, "    let stage = RealStage::new(&sandbox, exe);", '    let stage = RealStage::new(&sandbox, Path::new("/nonexistent"));', "the gate stages a file that is not itself"),
@@ -108,10 +111,125 @@ MUTANTS = [
  ("Q14", Q, "            out.push('%');\n", "            out.push(char::from(byte));\n            out.push('%');\n", "the branch is not percent-encoded"),
  ("Q15", Q, "            let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());", "            let digits = true;", "a setting is not checked for digits"),
  ("Q16", E, "            Landing::Queue => Some(self.queue_settings(pr)?),", '            Landing::Queue => Some(QueueSettings::parse(Some("20"), Some("1500")).unwrap()),', "the queue settings are not read"),
- ("Q17", E, "            if let Some(queue) = &queue {\n                self.p.say.say(&Progress::RehearsalMergeQueue {", "            if let Some(queue) = None::<&QueueSettings> {\n                self.p.say.say(&Progress::RehearsalMergeQueue {", "a rehearsal under a queue does not say it would enqueue"),
+ ("Q17", E, "            } else if let Some(queue) = &queue {\n                self.p.say.say(&Progress::RehearsalMergeQueue {", "            } else if let Some(queue) = None::<&QueueSettings> {\n                self.p.say.say(&Progress::RehearsalMergeQueue {", "a rehearsal under a queue does not say it would enqueue"),
  ("Q18", R, '        let ran = self.gh(&["api", "--paginate", &path, "--jq", ".[].type"], GH_TIMEOUT);', '        let ran = self.gh(&["api", &path, "--jq", ".[].type"], GH_TIMEOUT);', "the real rules read is not paginated"),
  ("Q19", E, "        let landing = self.landing(pr, Action::Merge)?;\n", "        let landing = Landing::Direct;\n", "merge never asks whether the base branch has a queue"),
  ("Q20", D, "\"{name} is '{value}', not a whole number of seconds, so I will not enqueue #{pr}\"", "\"{name} is '{value}', not a number, so I will not enqueue #{pr}\"", "the setting refusal is not the bash refusal"),
+ # A pull request of the gate account's own (issue 331): approval_route and own_ready of the bash
+ # gate, in the engine, the parsers of own.rs, the state rule of facts.rs and the merge argv.
+ ("O01", E, "        if author.is_empty() || author.to_lowercase() != identity.login().to_lowercase() {", "        if false {", "the author is not compared with the gate account"),
+ ("O02", O, "        } else if names.contains(&OWN_PR_LABEL) {", "        } else if names.contains(&OWN_PR_LABEL) || true {", "the ready-to-merge label is not looked for"),
+ ("O03", E, "        if route.is_own() {\n            self.own_ready(pr, Action::Merge)?;\n        }\n", "", "the label is not read again after the checks"),
+ ("O04", O, "        Some(if draft {\n            Self::Draft", "        Some(if draft && false {\n            Self::Draft", "a draft is read as ready"),
+ ("O05", E, "        if !matches!(decision, \"APPROVED\" | \"\" | \"REVIEW_REQUIRED\") {", "        if !matches!(decision, \"APPROVED\" | \"\" | \"REVIEW_REQUIRED\" | \"CHANGES_REQUESTED\") {", "a CHANGES_REQUESTED decision reaches a route"),
+ ("O06", E, "            Ok(_) => {\n                return Err(refuse(OwnRefusal::ChangesRequested { action, pr: pr_(), head_8 }));\n            }", "            Ok(_) => {}", "a review at the head that asks for changes is ignored"),
+ ("O07", E, "            return Err(Exit::from(&GateDecision::NoReceipt { pr: pr.clone() }));", "            return Err(Exit::from(&GateDecision::ReceiptNotJson { pr: pr.clone() }));", "a missing receipt is refused in other words (a merge without one has no type)"),
+ ("O08", E, "        if required == 0 {\n            return Ok(Some(Approved::routed(pr, Route::NoneRequired", "        if required <= 1 {\n            return Ok(Some(Approved::routed(pr, Route::NoneRequired", "a base that requires 1 review takes path A"),
+ ("O09", E, "        let rules = match self.p.gh.all_rules(&base) {", "        let rules = match Ok::<String, GhFailure>(String::new()) {", "only the classic protection is read"),
+ ("O10", E, "        let classic = Classic::read(self.p.gh.branch_protection(&base)).map_err(|output| {", "        let classic = Classic::read(Ok(\"{}\".to_string())).map_err(|output| {", "only the rules are read"),
+ ("O11", O, "            Err(failure) if failure.output.ends_with(NOT_PROTECTED) => Ok(Self::unprotected()),", "            Err(failure) if failure.output.ends_with(NOT_PROTECTED) || true => Ok(Self::unprotected()),", "a protection that cannot be read is read as none"),
+ ("O12", E, "            Ok(\"true\") => {}\n            Ok(\"false\") => {\n                return Err(refuse(OwnRefusal::NotAdmin {", "            Ok(\"true\") | Err(_) => {}\n            Ok(\"false\") => {\n                return Err(refuse(OwnRefusal::NotAdmin {", "an admin flag that cannot be read is read as admin"),
+ ("O13", E, "            Ok(text) => Rules::parse(&text).ok_or(text),\n            Err(failure) => Err(failure.output),\n        }\n        .map_err(|output| {", "            Ok(text) => Ok(Rules::parse(&text).unwrap_or(Rules { pairs: Vec::new(), skip: None, checks: Vec::new() })),\n            Err(_failure) => Ok(Rules { pairs: Vec::new(), skip: None, checks: Vec::new() }),\n        }\n        .map_err(|output: String| {", "rules that cannot be read are read as none"),
+ ("O14", E, "                Ok(text) => Bypassers::parse(&text).ok_or(text),\n                Err(failure) => Err(failure.output),\n            }\n            .map_err(|output| {", "                Ok(text) => Ok(Bypassers::parse(&text).unwrap_or(Bypassers::AdminRole)),\n                Err(_failure) => Ok(Bypassers::AdminRole),\n            }\n            .map_err(|output: String| {", "a ruleset that cannot be read is read as exempting admins"),
+ ("O15", E, "                        user_id = Some(read.ok_or_else(|| {", "                        user_id = Some(read.or_else(|| users.first().cloned()).ok_or_else(|| {", "an account id that cannot be read matches the first listed user"),
+ ("O16", E, "            match rules.classic.enforce {", "            match rules.classic.enforce.or(Some(false)) {", "an enforce_admins that cannot be read is read as false"),
+ ("O17", E, "            None => OwnRefusal::ReadinessUnreadable { action, pr: pr.clone() },", "            None => return Ok(()),", "a draft flag and labels that cannot be read are read as ready"),
+ ("O18", E, "            Err(_) => {\n                return Err(refuse(OwnRefusal::ReviewsUnreadable { action, pr: pr_(), head_8 }));\n            }", "            Err(_) => {}", "reviews that cannot be read are read as none asking for changes"),
+ ("O19", O, "        self.classic.count.max(self.rules_count())", "        self.classic.count.min(self.rules_count())", "protection and rules that disagree take the smaller count"),
+ ("O20", E, "            Ok(\"true\") => {}\n            Ok(\"false\") => {\n                return Err(refuse(OwnRefusal::NotAdmin {", "            Ok(\"true\" | \"false\") => {}\n            Ok(\"never\") => {\n                return Err(refuse(OwnRefusal::NotAdmin {", "an account that is not an admin takes path B"),
+ ("O21", E, "        self.required_at_head(pr, &head, &route)?;\n", "        let _ = self.required_at_head(pr, &head, &route);\n", "path B does not compare the required checks with the head"),
+ ("O22", F, "        if self.pending != 0 {", "        if false {", "a pending check is green"),
+ ("O23", R, "        args.extend([\"--match-head-commit\", head.as_str()]);", "        let _ = head;", "the merge drops --match-head-commit"),
+ ("O24", E, "        if author.is_empty() || author.to_lowercase() != identity.login().to_lowercase() {", "        if author.is_empty() || !author.to_lowercase().starts_with(&identity.login().to_lowercase()) {", "a login that starts with the gate account's is the gate account"),
+ ("O25", F, "            (Self::Blocked, Route::AdminBypass { .. }) => {", "            (Self::Blocked, Route::AdminBypass { .. } | Route::NoneRequired { .. }) => {", "path A takes a BLOCKED pull request"),
+ ("O26", E, "            match rules.classic.enforce {", "            match rules.classic.enforce.map(|_| false) {", "a protection that enforces reviews on admins takes path B"),
+ ("O27", E, "            } else {\n                continue;\n            }\n            return Err(refuse(OwnRefusal::RulesetNoBypass {", "            } else {\n                continue;\n            }\n            if n > 0 {\n                continue;\n            }\n            return Err(refuse(OwnRefusal::RulesetNoBypass {", "a ruleset that exempts nobody is passed"),
+ ("O28", E, "                    if users.iter().any(|user| Some(user) == user_id.as_ref()) {", "                    if users.iter().any(|user| Some(user) == user_id.as_ref()) || !users.is_empty() {", "a ruleset that lists another account exempts this one"),
+ ("O29", E, "            MergeState::Behind => {}", "            MergeState::Behind | MergeState::Blocked => {}", "update goes on past a state that is not BEHIND"),
+ ("O30", E, "                Some(&facts.author),", "                Some(identity.login()),", "update reads every author as the gate account"),
+ ("O31", E, "        if let (Route::AdminBypass { base, .. }, Landing::Queue) = (&route, landing) {", "        if let (Route::AdminBypass { base, .. }, Landing::Queue) = (&route, Landing::Direct) {", "path B goes on past a merge queue the second read finds"),
+ ("O32", E, "            match self.approved_by_me(pr, head.as_str()) {", "            match (if decision == \"APPROVED\" { Ok(true) } else { self.approved_by_me(pr, head.as_str()) }) {", "the review route skips the approval at the head where reviewDecision is APPROVED"),
+ ("O33", O, "        if matches!(self, Self::AdminBypass { .. }) { Bypass::Admin } else { Bypass::NotUsed }", "        if matches!(self, Self::AdminBypass { .. } | Self::NoneRequired { .. }) { Bypass::Admin } else { Bypass::NotUsed }", "path A merges with --admin"),
+ ("O34", R, "        if bypass == Bypass::Admin {\n            args.push(\"--admin\");", "        if bypass == Bypass::Admin && false {\n            args.push(\"--admin\");", "the real merge never passes --admin"),
+ ("O35", O, "                (\"RepositoryRole\", Some(ADMIN_ROLE)) => role = true,", "                (\"RepositoryRole\", Some(_)) => role = true,", "any repository role is read as the admin role"),
+ ("O36", E, "            match self.approved_by_me(pr, head.as_str()) {", "            match (if decision.is_empty() { Ok(true) } else { self.approved_by_me(pr, head.as_str()) }) {", "the review route skips the approval at the head where reviewDecision is empty"),
+ ("O37", E, "            if decision != \"APPROVED\" && self.base_requirement(pr, action)?.required() > 0 {", "            if false && decision != \"APPROVED\" && self.base_requirement(pr, action)?.required() > 0 {", "the review route takes an empty reviewDecision where the base requires a review"),
+ ("O38", E, "            if decision == \"REVIEW_REQUIRED\" {\n                return Ok(None);\n            }\n            // A base", "            if false {\n                return Ok(None);\n            }\n            // A base", "somebody else's REVIEW_REQUIRED reaches the review route"),
+ ("O39", E, "            if !review.user.eq_ignore_ascii_case(me) {\n                continue;\n            }\n", "", "another account's approval counts as the gate account's"),
+ ("O40", O, "            if !SAFE_RULE_TYPES.contains(&kind) {", "            if [\"merge_queue\", \"code_scanning\"].contains(&kind) {", "the allowlist of rule types becomes a list of the two known blockers"),
+ ("O41", E, "        if let Some(skip) = rules.skip() {", "        if let Some(skip) = rules.skip().filter(|_| false) {", "path B goes on past a rule --admin would skip"),
+ ("O42", O, "            (\"required_conversation_resolution\", conv),", "            (\"required_conversation_resolution\", conv && false),", "classic conversation resolution is not a blocker"),
+ ("O43", O, "            (\"require_code_owner_reviews\", owners),", "            (\"require_code_owner_reviews\", owners && false),", "a classic code owner review is not a blocker"),
+ ("O44", O, "        \"required_review_thread_resolution\",\n        \"require_code_owner_review\",\n        \"require_last_push_approval\",", "        \"require_code_owner_review\",\n        \"require_last_push_approval\",", "a rule that requires resolved threads is not a blocker"),
+ ("O45", O, "        \"required_review_thread_resolution\",\n        \"require_code_owner_review\",\n        \"require_last_push_approval\",", "        \"required_review_thread_resolution\",\n        \"require_last_push_approval\",", "a rule that requires a code owner is not a blocker"),
+ ("O46", O, "pub const SAFE_RULE_TYPES: [&str; 6] = [\n    \"creation\",", "pub const SAFE_RULE_TYPES: [&str; 7] = [\n    \"merge_queue\",\n    \"creation\",", "a merge queue is a rule --admin keeps"),
+ ("O47", O, "pub const SAFE_RULE_TYPES: [&str; 6] = [\n    \"creation\",", "pub const SAFE_RULE_TYPES: [&str; 7] = [\n    \"code_scanning\",\n    \"creation\",", "code scanning is a rule --admin keeps"),
+ ("O48", O, "        let theirs: Vec<&Mark> = if check.app.is_none() {", "        let theirs: Vec<&Mark> = if true {", "a commit status stands in for a check an app must report"),
+ ("O49", O, "            .filter(|r| r.name == check.name && (check.app.is_none() || r.app == check.app))", "            .filter(|r| r.name == check.name)", "a check run from another app counts"),
+ ("O50", O, "        if mine.is_empty() && theirs.is_empty() {", "        if mine.is_empty() && theirs.is_empty() && false {", "a required check that never reported passes"),
+ ("O51", O, "            if run.status != \"completed\" {", "            if false && run.status != \"completed\" {", "a running check is not said to be running"),
+ ("O52", O, "            if !PASSING.contains(&ended) {", "            if !PASSING.contains(&ended) && false {", "a failed check passes"),
+ ("O53", O, "            if mark.state == \"pending\" {", "            if false && mark.state == \"pending\" {", "a pending status is not said to be running"),
+ ("O54", O, "            if mark.state != \"success\" {", "            if false && mark.state != \"success\" {", "a status in error passes"),
+ ("O55", O, "const PASSING: [&str; 3] = [\"success\", \"neutral\", \"skipped\"];", "const PASSING: [&str; 1] = [\"success\"];", "neutral and skipped are not passes"),
+ ("O56", E, "        if checks.is_empty() {\n            return Err(refuse(OwnRefusal::NoRequiredCheck {", "        if checks.is_empty() && false {\n            return Err(refuse(OwnRefusal::NoRequiredCheck {", "a base that names no required check passes path B"),
+ ("O57", E, "        let runs = self.p.gh.check_runs(head).map_err(|failure| {", "        let runs = self.p.gh.check_runs(head).or_else(|_| Ok::<String, GhFailure>(String::new())).map_err(|failure: GhFailure| {", "check runs that cannot be read are read as none"),
+ ("O58", E, "        let statuses = self.p.gh.commit_statuses(head).map_err(|failure| {", "        let statuses = self.p.gh.commit_statuses(head).or_else(|_| Ok::<String, GhFailure>(String::new())).map_err(|failure: GhFailure| {", "commit statuses that cannot be read are read as none"),
+ ("O59", O, "        for c in self.classic.checks.iter().chain(&self.rules.checks) {", "        for c in self.classic.checks.iter() {", "the checks a rule requires are not compared"),
+ ("O60", O, "        for c in self.classic.checks.iter().chain(&self.rules.checks) {", "        for c in self.rules.checks.iter() {", "the checks the classic protection requires are not compared"),
+ ("O61", O, "            if n < 32 || n == 127 || (128..160).contains(&n) {", "            if n < 32 {", "DEL and the C1 controls of a name reach the terminal"),
+ ("O62", O, "            for name in list(rsc.get(\"contexts\"))? {", "            for name in list(None)? {", "a context the protection lists only by name is not required"),
+ ("O63", O, "                    let app = app_id(c.get(\"integration_id\"))?;", "                    let app = app_id(None)?;", "a check a rule binds to an app counts from any app"),
+ ("O64", O, "                let app = app_id(c.get(\"app_id\"))?;", "                let app = app_id(None)?;", "a check the protection binds to an app counts from any app"),
+ ("O65", O, "            (\"lock_branch\", lock),", "            (\"lock_branch\", lock && false),", "a locked branch is not a rule --admin would skip"),
+ ("O66", O, "            (\"required_status_checks.strict\", strict),", "            (\"required_status_checks.strict\", strict && false),", "a classic protection that requires the branch up to date is not a rule --admin would skip"),
+ ("O67", O, "            (\"required_signatures\", signatures),", "            (\"required_signatures\", signatures && false),", "classic signed commits are not a rule --admin would skip"),
+ ("O68", O, "            (\"restrictions\", got(p, \"restrictions\").is_some()),", "            (\"restrictions\", false),", "classic push restrictions are not a rule --admin would skip"),
+ ("O69", O, "        .or_else(|| unknown.into_iter().next());", "        .or_else(|| unknown.into_iter().next().filter(|_| false));", "a classic setting the gate does not know is not a rule --admin would skip"),
+ ("O70", O, "                        skips.push(\"strict_required_status_checks_policy\".to_string());", "                        let _ = &skips;", "a rule that requires the branch up to date is not a rule --admin would skip"),
+ ("O71", O, "            if actor.as_deref().unwrap_or(\"\").to_lowercase() != me {", "            if false {", "another account's push to a pull request of the gate account's own counts as its own"),
+ ("O72", O, "            if actor.as_deref().unwrap_or(\"\").to_lowercase() != me {", "            if actor.as_deref().unwrap_or(&me).to_lowercase() != me {", "a push GitHub links to no account counts as the gate account's"),
+ ("O73", O, "        for (kind, actor, after) in rows {", "        for (kind, actor, after) in rows.into_iter().take(1) {", "only the newest push is compared with the account"),
+ ("O74", O, "        if after != head {\n            return None;\n        }\n        let me", "        if after.is_empty() {\n            return None;\n        }\n        let me", "pushes that end before the head are read as all of them"),
+ ("O75", O, "        let (_, _, after) = rows.first()?;", "        let Some((_, _, after)) = rows.first() else { return Some(Self::Own) };", "a branch with no push listed is read as all pushes the account's"),
+ ("O76", E, "            .and_then(|text| Pushers::parse(&text, identity.login(), head.as_str()));", "            .and_then(|text| Pushers::parse(&text, identity.login(), head.as_str()))\n            .or(Some(Pushers::Own));", "pushes that cannot be read are read as the gate account's own"),
+ ("O77", E, "                return Err(refuse(OwnRefusal::BranchElsewhere { action, pr: pr_() }));", "                String::new()", "a branch in another repository goes on"),
+ ("O78", E, "        own_receipt_at_head(&route, pr, Action::Merge, &head, &verified_head)?;\n", "", "merge takes a receipt of an older head for a pull request of the gate account's own"),
+ ("O79", E, "        own_receipt_at_head(&route, pr, Action::Update, &head, &receipt_head)?;\n", "", "update takes a receipt of an older head for a pull request of the gate account's own"),
+ ("O80", E, "    if !route.is_own() || head.as_str() == verified_head {", "    if head.as_str() == verified_head {", "somebody else's pull request needs a receipt at its head too"),
+ ("O81", E, "            None => return Err(refuse(OwnRefusal::HeadBranchUnreadable { action, pr: pr_() })),", "            None => String::new(),", "a branch that cannot be read goes on"),
+ ("O82", O, "        \"require_last_push_approval\",\n        \"require_extra_approval_for_unattributed_changes\",\n    ] {", "        \"require_extra_approval_for_unattributed_changes\",\n    ] {", "a rule asking for the last push approved by somebody else is not a blocker"),
+ ("O83", O, "        \"require_last_push_approval\",\n        \"require_extra_approval_for_unattributed_changes\",\n    ] {", "        \"require_last_push_approval\",\n    ] {", "a rule asking another approval of unattributed changes is not a blocker"),
+ ("O84", O, "            if !reviewers.is_empty() {", "            if false {", "required reviewers are not a blocker"),
+ ("O85", O, "            if !methods.contains(&\"squash\") {", "            if false {", "a rule that does not allow a squash merge is not a blocker"),
+ ("O86", O, "        .filter(|k| !KNOWN_REVIEW_PARAMS.contains(&k.as_str()))", "        .filter(|_| false)", "a pull_request rule parameter the gate does not know is not a blocker"),
+ ("O87", O, "            Some(Value::Bool(true)) => skips.push(key.to_string()),\n            Some(_) => return None,\n        }\n    }\n    match params.get(\"required_reviewers\")", "            Some(Value::Bool(true)) => skips.push(key.to_string()),\n            Some(_) => {}\n        }\n    }\n    match params.get(\"required_reviewers\")", "a pull_request rule flag of the wrong shape is read as off"),
+ ("O88", O, "pub const KNOWN_REVIEW_PARAMS: [&str; 10] = [\n    \"required_approving_review_count\",\n    \"dismiss_stale_reviews_on_push\",\n    \"dismissal_restriction\",", "pub const KNOWN_REVIEW_PARAMS: [&str; 9] = [\n    \"required_approving_review_count\",\n    \"dismiss_stale_reviews_on_push\",", "a squash merge's own parameters are counted as rules --admin would skip"),
+ ("O89", O, "            (\"required_pull_request_reviews.require_last_push_approval\", last_push),", "            (\"required_pull_request_reviews.require_last_push_approval\", false),", "classic protection that asks for the last push approved is not a blocker"),
+ ("O90", O, "                unknown.extend(", "                let _ = (", "a classic review setting the gate does not know is not a blocker"),
+ ("O91", O, "                    Some(v) => v.as_bool(),", "                    Some(v) => Some(v.as_bool() == Some(true)),", "a classic review flag of the wrong shape is read as off"),
+ ("O92", O, "pub const KNOWN_CLASSIC_REVIEWS: [&str; 6] = [\n    \"url\",\n    \"required_approving_review_count\",\n    \"dismiss_stale_reviews\",\n    \"dismissal_restrictions\",", "pub const KNOWN_CLASSIC_REVIEWS: [&str; 5] = [\n    \"url\",\n    \"required_approving_review_count\",\n    \"dismiss_stale_reviews\",", "a classic review setting a squash merge keeps is counted as a rule --admin would skip"),
+ ("O93", E, "            if decision.is_empty() {\n                match self", "            if false {\n                match self", "review route: a change request at the head is ignored where reviewDecision is empty"),
+ ("O94", E, "                    .reviews(pr)\n                    .map(|reviews| changes_requested_at(&reviews, head.as_str()))", "                    .reviews(pr)\n                    .or_else(|e| if true { Ok(Vec::new()) } else { Err(e) })\n                    .map(|reviews| changes_requested_at(&reviews, head.as_str()))", "review route: reviews that cannot be read the second time are read as no change request"),
+ ("O95", O, "        .filter(|r| r.state == \"CHANGES_REQUESTED\" && r.commit_id.as_deref() == Some(head))", "        .filter(|r| r.state == \"CHANGES_REQUESTED\")", "a change request at any head counts as one at the head"),
+ ("O96", E, "        self.reserved_clear(pr, action, head, &rules.base, required)?;", "        if false {\n            self.reserved_clear(pr, action, head, &rules.base, required)?;\n        }", "the reserved paths are never read on path B"),
+ ("O97", E, "        if globs.is_empty() {", "        if false {", "a profile that reserves no path is accepted"),
+ ("O98", E, "        if seen != head.as_str() {", "        if false {", "the head the facts name is not compared with the head being merged"),
+ ("O99", E, "        if changed == 0 {", "        if false {", "a count of no changed file is accepted"),
+ ("O100", E, "            FilesRead::Clean { .. } => {}\n            FilesRead::Denied { renames, path, glob, all } => {", "            FilesRead::Clean { .. } | FilesRead::Denied { .. } => {}\n            FilesRead::Denied { renames, path, glob, all } => {", "a reserved path found in the files is accepted"),
+ ("O101", E, "            FilesRead::Duplicate { name } => {\n                return Err(refuse(OwnRefusal::ReservedFilesRepeated {\n                    action,\n                    pr: pr.clone(),\n                    name,\n                }));\n            }", "            FilesRead::Duplicate { .. } => {}", "a file listed twice is accepted"),
+ ("O102", E, "            FilesRead::Incomplete { got, want } => {\n                return Err(refuse(OwnRefusal::ReservedFilesIncomplete {\n                    action,\n                    pr: pr.clone(),\n                    got,\n                    want,\n                }));\n            }", "            FilesRead::Incomplete { .. } => {}", "a list shorter than the count GitHub gives is accepted"),
+ ("O103", E, "            FilesRead::Unreadable => return Err(files_unreadable()),", "            FilesRead::Unreadable => {}", "changed files that cannot be read are accepted"),
+ ("O104", E, "        if again != head.as_str() {", "        if false {", "the head is not compared again after the changed files"),
+ ("O105", E, "            .and_then(|text| pull_head(&text))\n            .ok_or_else(unreadable)?;", "            .and_then(|text| pull_head(&text))\n            .unwrap_or_else(|| head.as_str().to_string());", "a head that cannot be read again after the changed files is accepted"),
+ ("O106", E, "            .and_then(|text| pull_head_and_changed(&text))\n            .ok_or_else(unreadable)?;", "            .and_then(|text| pull_head_and_changed(&text))\n            .unwrap_or_else(|| (head.as_str().to_string(), 1));", "facts that cannot be read are accepted"),
+ ("O107", E, "        if required == 0 {\n            return Ok(Some(Approved::routed(pr, Route::NoneRequired { base: rules.base })));", "        if required == 0 {\n            self.reserved_clear(pr, action, head, &rules.base, required)?;\n            return Ok(Some(Approved::routed(pr, Route::NoneRequired { base: rules.base })));", "the reserved paths stop path A too"),
+ ("O108", E, "        let window = self.window_gate(pr, Action::Merge)?;\n        // The opt-in, read again: a label taken off since the first read stops the merge.\n        if route.is_own() {\n            self.own_ready(pr, Action::Merge)?;\n        }\n", "        if route.is_own() {\n            self.own_ready(pr, Action::Merge)?;\n        }\n        let window = self.window_gate(pr, Action::Merge)?;\n", "the label is read again before the merge window, not after it"),
+ ("O109", E, "        let window = self.window_gate(pr, Action::Merge)?;\n        // The opt-in, read again: a label taken off since the first read stops the merge.\n        if route.is_own() {\n            self.own_ready(pr, Action::Merge)?;\n        }\n        // Path B merges with --admin, which GitHub honours past every rule an admin may bypass,\n        // the required checks among them. So the checks the base requires are the last thing read\n        // before the merge (see `required_at_head`).\n        self.required_at_head(pr, &head, &route)?;\n", "        self.required_at_head(pr, &head, &route)?;\n        let window = self.window_gate(pr, Action::Merge)?;\n        if route.is_own() {\n            self.own_ready(pr, Action::Merge)?;\n        }\n", "the required checks are read before the merge window, not after it"),
+ ("O110", E, "        if route.is_own() {\n            self.own_ready(pr, Action::Merge)?;\n        }\n        // Path B merges with --admin, which GitHub honours past every rule an admin may bypass,\n        // the required checks among them. So the checks the base requires are the last thing read\n        // before the merge (see `required_at_head`).\n        self.required_at_head(pr, &head, &route)?;\n", "        self.required_at_head(pr, &head, &route)?;\n        if route.is_own() {\n            self.own_ready(pr, Action::Merge)?;\n        }\n", "the label is read after the required checks, so the checks are not the last read"),
+ ("O111", A, "        reserved_paths: pick(\"RESERVED_PATHS\"),", "        reserved_paths: None,", "the profile's RESERVED_PATHS never reaches the gate"),
+ ("O112", A, "            \"PROD_GLOBS\" | \"RESERVED_PATHS\" | \"CLAIM_LABEL\"", "            \"PROD_GLOBS\" | \"CLAIM_LABEL\"", "RESERVED_PATHS is not among the variables the gate reads"),
+ ("O113", O, "            | Self::ReservedPath { .. } => 3,", "            | Self::ReservedPath { .. } => 1,", "a reserved path refuses with the exit of a fact that could not be read"),
 ]
 
 
@@ -130,8 +248,9 @@ def tree_hash(root):
 
 def copy_workspace(dest):
     """dest/rust is the workspace. lib/ (the profile loader the end-to-end tests run), profiles/ (the
-    shipped suites a test loads), scripts/ (the helpers the dependency tests run) and bin/maintainer-merge (read for the texts of its refusals) are
-    copied beside it, where the tests look for them."""
+    shipped suites a test loads), scripts/ (the helpers the dependency tests run), bin/maintainer-merge (read for the texts of its refusals)
+    and tests/characterization/own-pr.json (the table of issue 331 the gate's tests run) are copied
+    beside it, where the tests look for them."""
     if dest.exists():
         shutil.rmtree(dest)
     shutil.copytree(RUST, dest / "rust", ignore=shutil.ignore_patterns("target", "__pycache__"), symlinks=True)
@@ -140,6 +259,9 @@ def copy_workspace(dest):
     shutil.copytree(RUST.parent / "scripts", dest / "scripts", symlinks=True)
     (dest / "bin").mkdir()
     shutil.copy2(RUST.parent / "bin" / "maintainer-merge", dest / "bin" / "maintainer-merge")
+    (dest / "tests" / "characterization").mkdir(parents=True)
+    shutil.copy2(RUST.parent / "tests" / "characterization" / "own-pr.json",
+                 dest / "tests" / "characterization" / "own-pr.json")
 
 
 def touch_all(root):
@@ -249,6 +371,10 @@ def main():
         first = names[0] if names else "-"
         rows.append((mid, rel.split("/")[-1], note, outcome, failed, first))
         print("%-4s %-14s %-8s %3d red  %s  [%s]" % (mid, rel.split("/")[-1], outcome, failed, first, note), flush=True)
+        # The table of issue 331 is one test; name the first of its rows that went red.
+        row = re.search(r"\d+ of \d+ rows failed:\n(.+)", out)
+        if row:
+            print("     first red row of own-pr.json: %s" % row.group(1), flush=True)
     after = control("after")
     live_after = tree_hash(RUST)
     pristine_after = tree_hash(pristine)
