@@ -134,6 +134,7 @@ version = "0.1.0"
 dependencies = [
  "mx-core",
  "mx-ports",
+ "sha2",
  "thiserror",
 ]
 
