@@ -7,8 +7,9 @@ GitHub, and each one gets a line in the report.
 ## Labels and holds
 
 - Every issue carries one difficulty label (`easy`, `medium` or `hard`) and one area label
-  (`gpu`, `cpu`, `sampler`, `cli`, `tests`, `ci`, `docs`, `models`). Add the missing one,
-  and say in the report why you chose it.
+  (`gpu`, `cpu`, `sampler`, `cli`, `tests`, `ci`, `docs`, `models`). Your wall denies
+  `gh issue edit` and `gh label`, so you cannot add the missing one: list it in the report
+  as a proposed label with the issue number and why you chose it, and Vladimir applies it.
 - A `for:<handle>` label holds an issue for one contributor, because GitHub does not assign
   a non-collaborator. Look at each hold. If the person has not commented, pushed or opened
   a pull request on it for 14 days, post a short check-in that offers an exit ("happy to

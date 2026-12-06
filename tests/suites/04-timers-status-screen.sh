@@ -296,9 +296,12 @@ sys.exit(0 if live < reh else 1)
 PYEOF
 # One assertion per verb. An alternation would let a lost rule hide behind one
 # that still matched, which is how a guard goes vacuous.
-for verb in "gh pr review" "gh pr comment" "gh issue comment" "gh issue create" "gh label" "gh api -X POST"; do
+for verb in "gh pr review" "gh pr comment" "gh issue comment" "gh issue create" "gh pr edit" "gh label create" \
+            "maintainer-merge merge" "maintainer-merge verify" "maintainer-merge update" "maintainer-merge approve-runs"; do
     grep -qF "Bash($verb:*)" "$reh" && ok "rehearsal blocks '$verb'" || bad "rehearsal does NOT block '$verb'"
 done
+# A wildcard verb is written without the :* suffix, so it has its own assertion.
+grep -qF "Bash(gh api -X*)" "$reh" && ok "rehearsal blocks 'gh api -X*'" || bad "rehearsal does NOT block 'gh api -X*'"
 grep -qF "Bash(/usr/bin/gh issue comment:*)" "$reh" && ok "rehearsal blocks the absolute spelling too" \
     || bad "rehearsal misses /usr/bin spellings"
 # The prompt must say so as well. A wall alone produces a confused run that

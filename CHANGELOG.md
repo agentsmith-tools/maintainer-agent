@@ -10,6 +10,35 @@ middle digit.
 
 ## [Unreleased]
 
+### Security
+
+- **The deny wall closes every GitHub write route that a `maintainer` verb does not own, and a probe proves it.** ([#352](https://github.com/agentsmith-tools/maintainer-agent/issues/352))
+  The wall denied named verbs such as `gh pr merge` and `gh issue create`, while `gh api` with a method flag, a
+  field flag, `--input` or a `graphql` path reached the same writes, and several `gh issue`, `gh pr`, `gh label`,
+  `gh run` and `gh workflow` subcommands stayed open. Every profile now denies those classes, in every spelling
+  `spelled_everywhere` expands (directory prefixes, interpreter forms) and behind the wrappers a model can put in
+  front of a command (`env`, `command`, `bash -c`, a leading `GH_TOKEN=` assignment, shell loops). opencode and
+  Cursor get the same classes in their own rule syntax.
+  `gh` takes a repository flag between the command group and the subcommand (`gh pr -R o/r merge`) and before the
+  group, so each denied `gh` verb also has flag-slot forms, derived by the renderer, in the Claude walls and in
+  opencode.json.
+  Measured against the matcher of Claude Code 2.1.337, a rule that ends in `:*` is a literal prefix and a `*`
+  inside it is literal text. The five wildcard verbs of each profile (`gh api *update-branch` and the run approval
+  endpoints, among them) were rendered that way and never matched a command. The renderer now writes a wildcard
+  verb without the `:*` tail, refuses to write a rule that mixes the two, and keeps a word boundary on two-word
+  verbs behind wrappers so that `git merge` does not deny `git merge-base`.
+  The new `scripts/wall_probe.py` renders each profile's wall and evaluates 3,333 commands the way Claude Code
+  evaluates Bash rules: every write route must be denied in the live and the rehearsal wall, and every read and
+  every verb the prompts call must stay allowed. `maintainer-doctor` (bash and the Rust twin) runs the probe on
+  the profile it checks and fails when a probe command is allowed, when the probe is missing, or when it cannot
+  run. When the profile holds a deployed `settings.json`, the probe judges that file and its rehearsal twin as well,
+  so an install from an older tree fails. Test suite part 14 holds the matcher replay, the table checks and the mutants that prove the probe goes
+  red when a rule family is removed.
+  Prompts changed where they prescribed a denied route. Claiming and releasing an issue go through
+  `maintainer assign` and `maintainer release`. `maintainer assign` now applies the claim label itself after it
+  reads the assignee back, and exits non-zero when the label is not on the issue. The audit and mojo-dllm tasks
+  that edited labels, bodies or closed issues now propose the edit in the run report.
+
 ### Added
 
 - **Review prompts for outside pull requests in the magent and mojo-dllm profiles.** ([#337](https://github.com/agentsmith-tools/maintainer-agent/issues/337))

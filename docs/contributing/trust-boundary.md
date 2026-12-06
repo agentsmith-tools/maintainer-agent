@@ -280,8 +280,9 @@ notes two holes found in this class.
   writes the posting state into the prompt in both directions, quoting the live
   value.
 - `POSTING` in `scripts/render-settings.py` lists every verb the rehearsal wall
-  adds on top of the live wall, including `maintainer-merge merge`, `verify` and
-  `update`.
+  adds on top of the live wall: `gh pr review`, `gh pr comment`, `gh issue comment`
+  and the `maintainer-merge` verbs `merge`, `verify`, `update` and `approve-runs`.
+  Every other write route to GitHub is in the live wall already (Rule 10).
 - The scripts that post honour the variable themselves: `cmd_merge` and
   `cmd_update` in `bin/maintainer-merge`, `cmd_prune` and `cmd_fixup` in
   `bin/maintainer-repo`, and `file-issue`, `assign`, `release`, `offer`,
@@ -305,7 +306,7 @@ POST=off" and the characterization case in
 
 **A change that breaks it.** A new subcommand that calls `gh ... -X POST`,
 `git push` or `gh pr merge` from inside a script without a `MAINTAINER_POST`
-check; a new write verb that `POSTING` does not list; a prompt sentence that
+check; a new write verb that neither the live wall nor `POSTING` names; a prompt sentence that
 says "this profile is at POST=off".
 
 ### Rule 7: contributor code runs only in the verify container
@@ -460,6 +461,23 @@ the rendered files are not committed.
 run as ./curl is not denied" and "sh ./install.sh --uninstall walks past" fail.
 Remove the `git push` verb from a profile's `deny.json` and "magent: LOST 'git
 push'" and "magent: no absolute spelling of 'git push'" fail.
+
+**Write routes.** `deny.json` also lists the routes to GitHub that no `maintainer`
+verb owns, because the same effect has several spellings: `gh api` with a method
+flag, a field flag (which makes an implicit POST), `--input` or a `graphql` path,
+the resources that dispatch a workflow, merge a pull request or approve a run, and the
+write subcommands of `gh pr`, `gh issue`, `gh label`, `gh workflow` and `gh run`. An entry
+that holds a `*` is a wildcard verb. The renderer writes it without the `:*` suffix and
+refuses to write any rule that mixes `*` with a trailing `:*`, because Claude Code reads
+such a rule as a literal prefix and the rule denies nothing. The renderer also writes each
+verb behind the wrappers an agent uses to reach a command (`env`, `command`, `sudo`,
+`xargs`, an inline assignment, `bash -c`, `eval` and the shell keywords of a loop).
+`scripts/wall_probe.py` ports the Claude Code Bash matcher, and
+`tests/fixtures/claude-bash-matcher.json` holds the pairs measured on Claude Code 2.1.337 that
+the port is replayed against. A model that runs `gh pr edit` or a raw `POST` reads text written by
+strangers, so the wall closes the routes and leaves the work to the verbs. What the wall cannot
+see stays open: a verb of one word has no `bash -c` form, and the doctor probes the rules rendered
+from the installed `deny.json`, not the bytes of the deployed `settings.json`.
 
 Four parts of this rule have no failing case: the generator's refusal to write a
 wall with no `Read(~/` rule, its refusal when the receipt command lacks its
@@ -708,7 +726,8 @@ repository keeps two, and how each is compared today.
 | Which verbs the agent may not run | `profiles/magent/deny.json`, `profiles/sysknife/deny.json`, `profiles/_template/deny.json` | None compares the three against each other. The suite loops over `profiles/*/deny.json` and checks each one. At the commit this page was written against, the three `spelled_everywhere` lists were identical. A change to one profile's list is a change to the other two unless the pull request says why not. |
 | The same verbs for the opencode backend | `deny.json` and `profiles/*/opencode.json` (default deny, an allowlist, then deny patterns; the three files are byte-identical today) | Partial: a probe of commands against the sysknife config, and the `update-branch` probes in every profile. Nothing checks that every verb in `deny.json` has a counterpart. The reviewer reads both files. |
 | The same verbs for the cursor backend | `deny.json` and the `cursor/cli-config.json` that `render-settings.py` writes | Generated from the same `deny.json`, so they cannot drift unless the generator is edited. |
-| Verbs the rehearsal adds | `POSTING` in `scripts/render-settings.py` and the `POST` checks in `bin/maintainer`, `bin/maintainer-merge` and `bin/maintainer-repo` | The rehearsal cases in `tests/run-tests.sh`. A new write verb needs both: a line in `POSTING` and a check in the script that performs it. |
+| Verbs the rehearsal adds | `POSTING` in `scripts/render-settings.py` and the `POST` checks in `bin/maintainer`, `bin/maintainer-merge` and `bin/maintainer-repo` | The rehearsal cases in `tests/run-tests.sh`, and the rehearsal-only rows of `scripts/wall_probe.py`. A new write verb needs both: a line in `POSTING` (or in `deny.json`, if the model must never run it) and a check in the script that performs it. |
+| The write routes the wall must deny | `profiles/*/deny.json`, `profiles/*/opencode.json` and the probe table in `scripts/wall_probe.py` | `tests/suites/14-wall-write-routes.sh` renders every profile and evaluates the table against the rendered rules, and `maintainer-doctor` runs the same probe against the installed profile. A route added to `deny.json` needs a row in the table, and a row needs a rule that denies it. |
 | The posting default | `${MAINTAINER_POST:-on}` and `[ "$POST" = off ]` in the two bash programs; `_setting(..., "off")` and `post != "on"` in `bin/maintainer` | Nothing compares them. `maintainer-merge` accepts only `on` and `off` and exits 64 on any other value; `maintainer-repo` and `lib/run.sh` rehearse only on the exact value `off`; `bin/maintainer` posts only on the exact value `on`. Keep the two directions in mind when you add a value. |
 | Receipt checks in merge and update | `receipt_check`, `receipt_covers`, `receipt_fresh` | One implementation, called by both on purpose. Do not copy them. |
 | Receipt format | `bin/maintainer-merge` (bash and an inline Python writer) and the Rust crate `mx-receipt` | `rust/crates/mx-receipt/tests/interop.sh` runs both directions against the real gate, with controls the gate must refuse (edited, reordered, unsigned, copied to another pull request, asserted under a run). The golden key and vector are under `tests/characterization/golden/`. |

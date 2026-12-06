@@ -152,6 +152,7 @@ pub fn profile_and_containment(ctx: &Ctx<'_>, out: &mut Out) -> Result<(), Stop>
             "./install.sh generates it",
         ));
     }
+    wall_probe(ctx, out, &pdir);
     if ctx.host.stat(&format!("{share}/profiles/_template")).is_dir() {
         out.add(Item::warn(
             "the scaffolding template was deployed",
@@ -159,6 +160,49 @@ pub fn profile_and_containment(ctx: &Ctx<'_>, out: &mut Out) -> Result<(), Stop>
         ));
     }
     Ok(())
+}
+
+/// A rule that names a route denies nothing when the matcher reads it another way (a rule that
+/// ends in `:*` takes its `*` literally), so the doctor does not count rules. `wall_probe.py`
+/// renders the profile's `deny.json` again and asks a port of the Claude Code matcher about every
+/// GitHub write route and every command a prompt calls. An allowed write route, or a refused
+/// command, is a failure. It reads `deny.json`, not the bytes of the deployed `settings.json`.
+fn wall_probe(ctx: &Ctx<'_>, out: &mut Out, pdir: &str) {
+    if !ctx.host.stat(&format!("{pdir}/deny.json")).is_file() {
+        return;
+    }
+    let script = format!("{}/scripts/wall_probe.py", ctx.share);
+    if !ctx.host.stat(&script).is_file() {
+        out.add(Item::fail(
+            "scripts/wall_probe.py is not installed; the wall cannot be probed",
+            "./install.sh",
+        ));
+        return;
+    }
+    if !ctx.python_available() {
+        out.add(Item::fail("python3 is not on PATH; the wall cannot be probed", "install python3"));
+        return;
+    }
+    // `2>&1`: the probe's two streams are one text, and only its first line is shown.
+    let (code, bytes) =
+        match ctx.run(&["python3", "-B", &script, pdir, &ctx.env.home], limit::QUICK) {
+            Some(call) => (call.code, [call.stdout, call.stderr].concat()),
+            None => (127, Vec::new()),
+        };
+    let text = text::captured(&bytes);
+    let first = text.split('\n').next().unwrap_or("");
+    match code {
+        0 => out.add(Item::ok(first)),
+        1 => out.add(Item::fail(first, "fix deny.json in the repository, then re-run ./install.sh")),
+        2 => out.add(Item::fail(
+            first,
+            "re-run ./install.sh; if it persists, compare deny.json with profiles/_template/deny.json",
+        )),
+        _ => out.add(Item::fail(
+            format!("wall probes could not run (exit {code}): {first}"),
+            format!("python3 -B {script} {pdir} $HOME"),
+        )),
+    }
 }
 
 /// Backend.

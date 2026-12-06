@@ -19,6 +19,6 @@ __MAINTAINER_NAME__ runs this agent and their name is on everything it posts.
 Write what they would be willing to sign.
 
 Replace this section once you turn posting on, and say plainly what the agent
-may do without asking: reply to contributors, file issues, apply labels. A
+may do without asking: reply to contributors, file issues, propose labels. A
 finding you verified and did not publish helped nobody, but an agent that
 posts before its owner meant it is worse than one that says nothing.

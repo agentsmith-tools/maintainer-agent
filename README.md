@@ -154,13 +154,17 @@ there stops Dependabot rebasing it; `gh pr update-branch` is in the deny wall, a
 Stated precisely, because a vague claim here is worse than none.
 
 **1. The backend deny list, and precisely what it is worth.** Under the Claude
-backend, `--settings` carries **<!-- fig:denied_verbs -->43<!-- /fig --> denied verbs**: `git push`, `git tag`,
+backend, `--settings` carries **<!-- fig:denied_verbs -->91<!-- /fig --> denied verbs**: `git push`, `git tag`,
 `gh pr merge`, `gh release`, `cargo publish`, `npm publish`, `gh workflow run`,
-`gh repo delete`, `gh issue create` (issue creation goes through the deduplicating `maintainer file-issue`), `gh pr update-branch` (a Dependabot branch is rebased by asking Dependabot), `gh api` to a workflow run's approve and deployment endpoints (approving a fork's run executes its workflow code, and `pending_deployments` approves a deployment held for a reviewer), `curl`, `wget`, and reads of `~/.ssh`, `~/.config/gh`,
+`gh repo delete`, `gh issue create` (issue creation goes through the deduplicating `maintainer file-issue`), `gh pr update-branch` (a Dependabot branch is rebased by asking Dependabot), `gh api` to a workflow run's approve and deployment endpoints (approving a fork's run executes its workflow code, and `pending_deployments` approves a deployment held for a reviewer), `gh api` with a method flag, a field flag, `--input` or a `graphql` path (the raw routes to every write the maintainer verbs do not own), `gh pr edit`, `gh issue edit`, `gh issue close`, `gh label create`, `gh run rerun`, `curl`, `wget`, and reads of `~/.ssh`, `~/.config/gh`,
 `~/.aws`, `~/.gnupg`, `~/.netrc` and credentials files, among the rest.
-Rehearsal adds every GitHub write verb on top. `tests/run-tests.sh` pins them
+Rehearsal adds the verbs that write to a person: `gh pr review`, `gh pr comment`,
+`gh issue comment` and four `maintainer-merge` verbs. `tests/run-tests.sh` pins them
 for **every** profile and is mutation-proved: delete a verb from any profile's
-spec and the suite goes red naming the profile and the verb.
+spec and the suite goes red naming the profile and the verb. A probe table of
+write routes in every spelling the renderer expands is evaluated against each
+rendered wall by `scripts/wall_probe.py`, and `maintainer-doctor` renders the
+installed profile's `deny.json` again and runs the same probes.
 
 The **rule** count is deliberately not published. Each verb is spelled from
 every directory it could be run from, including wherever `which` finds it on the
