@@ -45,7 +45,9 @@ run belongs to the gate, which runs it in a container with no network (see "Merg
   a fork's, the head is the sha you name, GitHub lists every changed file and none of them
   is under `.github/` or on the profile's list of refused paths.
   Exit 3 means the maintainer approves them: list the pull request and the reason in the
-  report. Exit 1 means it could not complete the check and approved nothing. Your wall denies
+  report. Exit 1 means it could not complete the check and approved nothing. This profile
+  does not set `APPROVE_RUNS`, so the verb exits 3 for every pull request: report the held
+  runs once and do not call the verb again. Your wall denies
   the approve endpoint (`gh api ... actions/runs/<id>/approve`) in every spelling, by design:
   a run executes the contributor's workflow code, and approving one on a pull request that
   touches `.github/` is how a fork takes the token. Do not spend a turn on the API call. Say
@@ -54,9 +56,9 @@ run belongs to the gate, which runs it in a container with no network (see "Merg
 - `CONFLICTING` goes back to the author: ask them to merge `main` into the branch and
   resolve it themselves. Name the conflicted files with
   `git merge-tree --write-tree origin/main pN`. The usual conflict is the
-  `tests/test-count.txt` pin: take either side, then
-  `UPDATE_TEST_COUNT=1 scripts/run-tests.sh` pins the new total. A conflict is never yours
-  to resolve.
+  `tests/test-count.txt` pin. The author takes either side and pins the new total with
+  `UPDATE_TEST_COUNT=1 scripts/run-tests.sh`; that is the author's step, and you run nothing
+  from the pull request. A conflict is never yours to resolve.
 - `BEHIND` with a clean merge needs nothing from the author. `maintainer-merge update`
   brings an approved one up to date (see "Merging").
 - Red CI: read the failing log and say whether the change broke it or the check is flaky.
@@ -96,7 +98,8 @@ maintainer reads those files himself. Before you approve it, it needs two things
 - a green `hygiene` check at the head.
 
 The `hygiene` step "Published benchmark tables match their evidence" runs
-`scripts/bench_table.py --check`, and the `docs` suite runs the same check in its clean run.
+`scripts/bench_table.py --check`, and the `docs` suite runs the same check in its clean run. A green `hygiene` check
+includes it.
 
 A change the CPU suites cannot exercise gets no receipt. The gate prints
 `no suite covers this` for each such path. The usual cases are the GPU kernels and dispatch

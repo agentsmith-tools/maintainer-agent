@@ -291,6 +291,12 @@ new|approve|--approve --body "Reviewed at <head-sha>."
 all|merge|maintainer-merge merge <pr>`, once the checks are green
 all|workflow-human|without a human reading
 all|no-release|You never cut
+new|run-nothing|run nothing from
+new|approve-runs-unset|does not set `APPROVE_RUNS`
+magent|refusal|approve nothing and merge nothing
+magent|name-not-run|name the mutation, do not run it
+mojo|green-board|Never approve a pull request on a CODEOWNERS path on a green board alone
+mojo|author-step|that is the author's step
 EOF
 cp_ran=0
 while IFS='|' read -r cp_scope cp_id cp_needle; do
@@ -298,7 +304,9 @@ while IFS='|' read -r cp_scope cp_id cp_needle; do
     case "$cp_scope" in
         all) cp_profiles="sysknife magent mojo-dllm" ;;
         new) cp_profiles="magent mojo-dllm" ;;
-        *) bad "the review-steps table gives '$cp_id' the scope '$cp_scope', which is neither all nor new"; continue ;;
+        magent) cp_profiles="magent" ;;
+        mojo) cp_profiles="mojo-dllm" ;;
+        *) bad "the review-steps table gives '$cp_id' the scope '$cp_scope', which is not all, new, magent or mojo"; continue ;;
     esac
     for cp_p in $cp_profiles; do
         cp_n="$(grep -cF -- "$cp_needle" "$root/profiles/$cp_p/prompts/review.md")"
@@ -313,8 +321,8 @@ while IFS='|' read -r cp_scope cp_id cp_needle; do
             || bad "$cp_p: the review prompt has the step '$cp_id' $cp_n time(s), not the expected number: \"$cp_needle\""
     done
 done < "$cp_table"
-check "the review-steps table holds 14 steps" "$(grep -c . "$cp_table")" "14"
-check "every row of the review-steps table ran for each profile it names" "$cp_ran" "$(awk -F'|' '$1=="all"{n+=3} $1=="new"{n+=2} END{print n+0}' "$cp_table")"
+check "the review-steps table holds 20 steps" "$(grep -c . "$cp_table")" "20"
+check "every row of the review-steps table ran for each profile it names" "$cp_ran" "$(awk -F'|' '$1=="all"{n+=3} $1=="new"{n+=2} $1=="magent"||$1=="mojo"{n+=1} END{print n+0}' "$cp_table")"
 
 echo "== the magent prompt names every refusal path CODEOWNERS names =="
 # CODEOWNERS says a change to one of these paths "is never a one-reviewer change in practice", and the
@@ -324,11 +332,14 @@ echo "== the magent prompt names every refusal path CODEOWNERS names =="
 # without the leading slash.
 cp_paths="$(awk '/^\// {sub(/^\//, "", $1); print $1}' "$root/CODEOWNERS")"
 cp_want="$(grep -c '^/' "$root/CODEOWNERS")"
+# Only the refusal list counts: the span from the item's first words to "A change to one changes".
+cp_span="$(awk '/^4\. CODEOWNERS names the refusals/ {f=1} f {print} /A change to one changes/ {exit}' "$root/profiles/magent/prompts/review.md" | sed 's/A change to one changes.*//')"
+check "the magent refusal list was read (a span of at least 3 lines)" "$([ "$(printf '%s\n' "$cp_span" | grep -c .)" -ge 3 ] && echo yes || echo no)" "yes"
 cp_ran=0
 while IFS= read -r cp_path; do
     [ -n "$cp_path" ] || continue
     cp_ran=$((cp_ran+1))
-    grep -qF -- "\`$cp_path\`" "$root/profiles/magent/prompts/review.md" \
+    grep -qF -- "\`$cp_path\`" <<<"$cp_span" \
         && ok "the magent review prompt names the CODEOWNERS path $cp_path" \
         || bad "the magent review prompt does not name the CODEOWNERS path $cp_path, so a run could approve a change to it"
 done <<<"$cp_paths"
@@ -340,8 +351,10 @@ echo "== the mojo-dllm prompt holds the CODEOWNERS paths of its repository to a 
 # `scripts/bench_table.py --check` in the step named below. That file is another repository's, so this
 # case holds the prompt to what was read, and the doctor's drift checks cover nothing here.
 cp_f="$root/profiles/mojo-dllm/prompts/review.md"
+cp_span="$(awk '/^`\.github\/CODEOWNERS` reserves/ {f=1} f {print} /The quantized GEMM/ {exit}' "$cp_f" | sed 's/The quantized GEMM.*//')"
+check "the mojo-dllm reserved-path list was read (a span of at least 2 lines)" "$([ "$(printf '%s\n' "$cp_span" | grep -c .)" -ge 2 ] && echo yes || echo no)" "yes"
 for cp_path in src/mojo_dllm/kernels/ src/mojo_dllm/diffusion/ bench/ scripts/ec2/; do
-    grep -qF -- "\`$cp_path\`" "$cp_f" \
+    grep -qF -- "\`$cp_path\`" <<<"$cp_span" \
         && ok "the mojo-dllm review prompt names the reserved path $cp_path" \
         || bad "the mojo-dllm review prompt lost the reserved path $cp_path"
 done
