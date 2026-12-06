@@ -17,6 +17,7 @@
   would: cp @TREE@/scripts/transcript.py @HOME@/.local/share/maintainer/scripts/transcript.py
   would: cp @TREE@/scripts/verify_pip_files.py @HOME@/.local/share/maintainer/scripts/verify_pip_files.py
   would: cp @TREE@/scripts/verify_pypi_release.py @HOME@/.local/share/maintainer/scripts/verify_pypi_release.py
+  would: cp @TREE@/scripts/wall_probe.py @HOME@/.local/share/maintainer/scripts/wall_probe.py
   would: rm -rf @HOME@/.local/share/maintainer/backends @HOME@/.local/share/maintainer/profiles
   would: cp -r @TREE@/lib/backends @HOME@/.local/share/maintainer/backends
   would: cp -r @TREE@/profiles @HOME@/.local/share/maintainer/profiles

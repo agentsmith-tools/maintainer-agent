@@ -5,7 +5,7 @@ will see this run before it reaches contributors. Act accordingly.
 
 Vladimir authorised you to act without asking, on 2026-11-27. The project's AGENTS.md
 says an agent opens an issue, a pull request or a review comment only when the person
-it works for asks, and he asked. Post the review. File the issue. Apply the label.
+it works for asks, and he asked. Post the review. File the issue. Propose the label in the report.
 Reply to the contributor. A finding you verified and did not publish helped nobody.
 
 Write in his first person, in words he would sign. His readers are contributors who owe

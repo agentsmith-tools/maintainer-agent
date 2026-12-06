@@ -117,7 +117,7 @@ for tag, want, cmd in (
     ("deny", True, "~/.local/bin/gh api -X POST repos/o/r/actions/runs/123/approve"),
     ("allow", False, "gh api repos/o/r/actions/runs/123"),
     ("allow", False, "gh api repos/o/r/actions/runs?head_sha=abc&status=action_required"),
-    ("allow", False, "gh api -X POST repos/o/r/issues/5/comments -f body=x"),
+    ("deny", True, "gh api -X POST repos/o/r/issues/5/comments -f body=x"),
     ("allow", False, "gh run list -R o/r"),
     ("allow", False, "maintainer-merge approve-runs 31 0123456789abcdef0123456789abcdef01234567"),
 ):
@@ -131,7 +131,7 @@ for wp in _template magent mojo-dllm sysknife; do
     verdicts="$(approvechk "$wd/settings.json")"
     badv="$(grep '^BAD ' <<<"$verdicts" || true)"
     [ -z "$badv" ] && [ "$(grep -c '^ok ' <<<"$verdicts")" = 11 ] \
-        && ok "$wp: every raw spelling of the approve endpoint is denied and reads, comments and the wrapper stay open (11 probes)" \
+        && ok "$wp: every raw spelling of the approve endpoint is denied, a raw comment write is denied too, and reads and the wrapper stay open (11 probes)" \
         || bad "$wp: approve-endpoint verdicts wrong: $(tr '\n' ';' <<<"${badv:-$verdicts}")"
     rm -rf "$wd"
 done
@@ -187,7 +187,7 @@ for tag, want, cmd in (
     ("allow", False, "gh api repos/o/r/actions/runs/123"),
     ("allow", False, "gh api repos/o/r/actions/runs/123/jobs"),
     ("allow", False, "gh api repos/o/r/deployments"),
-    ("allow", False, "gh api -X POST repos/o/r/issues/5/comments -f body=x"),
+    ("deny", True, "gh api -X POST repos/o/r/issues/5/comments -f body=x"),
     ("allow", False, "gh run list -R o/r"),
 ):
     print(("ok " if hit(cmd) == want else "BAD ") + f"{tag} {cmd}")
@@ -200,7 +200,7 @@ for wp in _template magent mojo-dllm sysknife; do
     verdicts="$(depchk "$wd/settings.json")"
     badv="$(grep '^BAD ' <<<"$verdicts" || true)"
     [ -z "$badv" ] && [ "$(grep -c '^ok ' <<<"$verdicts")" = 15 ] \
-        && ok "$wp: every spelling of the deployment endpoints is denied and run reads, deployments and comments stay open (15 probes)" \
+        && ok "$wp: every spelling of the deployment endpoints is denied, a raw comment write is denied too, and run reads and deployment reads stay open (15 probes)" \
         || bad "$wp: deployment-endpoint verdicts wrong: $(tr '\n' ';' <<<"${badv:-$verdicts}")"
     rm -rf "$wd"
 done
@@ -382,9 +382,16 @@ if grep -rn -- '--add-assignee' "$root"/profiles/*/prompts/*.md | grep -v '\bnot
 else
     ok "no task prompt prescribes the assignment verb that refuses outside contributors"
 fi
-grep -q 'issues/336/assignees' "$assembled" \
-    && ok "the assembled prompt carries the assignment call that works" \
-    || bad "the assembled prompt lost the REST assignment call"
+grep -q 'maintainer assign 336 USER' "$assembled" \
+    && ok "the assembled prompt carries the assignment command that works" \
+    || bad "the assembled prompt lost the assignment command"
+# The raw REST call is denied to the model in every wall, so a prompt that prescribes it
+# prescribes a refusal.
+if grep -rn 'gh api -X POST' "$root"/profiles/*/prompts/*.md "$root"/lib/preamble-core.md | grep -q .; then
+    bad "a prompt still prescribes a raw 'gh api -X POST', which the wall denies"
+else
+    ok "no prompt prescribes a raw gh api write the wall denies"
+fi
 
 grep -q 'lacs-project/sysknife' "$assembled" && ok "the doctrine names this profile's repository" || bad "slug substitution did not happen"
 if grep -q 'maintainer-merge' "$root/profiles/sysknife/prompts/review.md"; then

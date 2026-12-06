@@ -1029,3 +1029,53 @@ for pdj in "$root"/profiles/*/deny.json; do
         || bad "$pn lets the agent turn off its own scheduler"
 done
 
+
+echo "== assign puts the claim label on after the assignment reads back =="
+# `gh issue edit --add-label` is denied to the model in every wall, so the claim label of a
+# self-claim has to come from the verb that assigns. The label goes second: an assignment
+# GitHub dropped leaves the issue untouched, as the claim flow has always required.
+asg="$stub_dir/assign-label"; mkdir -p "$asg"
+asg_gh() {  # $1 = whether the assignment lands (yes|no), $2 = whether the label edit succeeds (yes|no)
+    rm -f "$asg"/assigned "$asg"/labelled "$asg"/calls
+    cat > "$stub_dir/gh" <<GHEOF
+#!/usr/bin/env bash
+echo "\$*" >> "$asg/calls"
+case "\$*" in
+  *'-X POST'*issues/60/assignees*) [ "$1" = yes ] && touch "$asg/assigned"; echo '{}';;
+  *'issue edit 60'*'--add-label claimed'*) [ "$2" = yes ] && touch "$asg/labelled"; [ "$2" = yes ] || { echo 'label refused' >&2; exit 1; };;
+  *issues/60*'.assignees'*) [ -f "$asg/assigned" ] && echo '["eve"]' || echo '[]';;
+  *issues/60*'.labels'*) [ -f "$asg/labelled" ] && echo '["claimed"]' || echo '[]';;
+esac
+GHEOF
+    chmod +x "$stub_dir/gh"
+}
+asg_run() {  # $1 = POST, $2 = CLAIM_LABEL
+    PATH="$stub_dir:$PATH" MAINTAINER_STATE="$asg" MAINTAINER_SLUG=o/r MAINTAINER_REPO=/tmp \
+        MAINTAINER_ACCOUNT=owner MAINTAINER_PROFILE=as MAINTAINER_POST="$1" CLAIM_LABEL="$2" \
+        python3 "$root/bin/maintainer" assign 60 eve 2>&1
+}
+asg_gh yes yes
+out="$(asg_run on claimed)"; rc=$?
+[ "$rc" = 0 ] && [ -f "$asg/assigned" ] && [ -f "$asg/labelled" ] && grep -q '#60 assigned to eve, labelled claimed' <<<"$out" \
+    && ok "an assignment that reads back is followed by the claim label, and the output says both" \
+    || bad "assign did not assign and label (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
+asg_gh yes yes
+out="$(asg_run on "")"; rc=$?
+[ "$rc" = 0 ] && [ -f "$asg/assigned" ] && [ ! -f "$asg/labelled" ] && ! grep -q 'issue edit' "$asg/calls" \
+    && ok "a profile with no claim label assigns and edits nothing else" \
+    || bad "assign touched labels in a profile that declares none (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
+asg_gh no yes
+out="$(asg_run on claimed)"; rc=$?
+[ "$rc" != 0 ] && [ ! -f "$asg/labelled" ] && ! grep -q 'issue edit' "$asg/calls" \
+    && ok "an assignment GitHub dropped leaves no label standing alone" \
+    || bad "assign labelled an issue whose assignment did not land (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
+asg_gh yes no
+out="$(asg_run on claimed)"; rc=$?
+[ "$rc" != 0 ] && grep -q "is assigned to eve, but the 'claimed' label did not apply" <<<"$out" \
+    && ok "a label that did not apply is reported with the assignment that stands, and exits non-zero" \
+    || bad "assign reported success without the label (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
+asg_gh yes yes
+out="$(asg_run off claimed)"; rc=$?
+[ "$rc" = 0 ] && grep -q 'would assign (POST=off): #60 to eve' <<<"$out" && [ ! -s "$asg/calls" ] \
+    && ok "with POST off assign names what it would do and calls gh for nothing" \
+    || bad "assign wrote or called gh at POST=off (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-160)"

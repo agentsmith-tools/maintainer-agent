@@ -1,0 +1,1471 @@
+{
+ "_comment": [
+  "Verdicts of the Bash permission matcher inside Claude Code 2.1.337, measured by running its",
+  "own rule parser and wildcard matcher over each (rule, command) pair, deny-rule mode.",
+  "type is how the rule parses: a rule ending in :* is a literal prefix (a * before it is an",
+  "ordinary character), a rule with a * and no trailing :* is an in-order wildcard.",
+  "scripts/wall_probe.py ports that matcher and tests/suites/14-wall-write-routes.sh replays",
+  "these pairs against the port, so the port cannot drift from what the harness does."
+ ],
+ "matcher": "Claude Code 2.1.337",
+ "cases": [
+  {
+   "rule": "gh pr merge:*",
+   "command": "gh pr merge 5",
+   "type": "prefix",
+   "match": true
+  },
+  {
+   "rule": "gh pr merge:*",
+   "command": "gh pr merge",
+   "type": "prefix",
+   "match": true
+  },
+  {
+   "rule": "gh pr merge:*",
+   "command": "gh pr merge  5",
+   "type": "prefix",
+   "match": true
+  },
+  {
+   "rule": "gh pr merge:*",
+   "command": "xargs gh pr merge 5",
+   "type": "prefix",
+   "match": true
+  },
+  {
+   "rule": "gh pr merge:*",
+   "command": "gh pr merge 5 && echo ok",
+   "type": "prefix",
+   "match": true
+  },
+  {
+   "rule": "gh pr merge:*",
+   "command": "gh pr mergeX 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge:*",
+   "command": "gh pr view 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge:*",
+   "command": "gh api -X PUT repos/o/r",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge:*",
+   "command": "gh api -X PUT",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge:*",
+   "command": "gh api -X PUTX",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge:*",
+   "command": "gh api repos/o/r -X PUT",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge:*",
+   "command": "git -C /x status",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge:*",
+   "command": "git -Cx status",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api -X PUT:*",
+   "command": "gh api -X PUT repos/o/r",
+   "type": "prefix",
+   "match": true
+  },
+  {
+   "rule": "gh api -X PUT:*",
+   "command": "gh api -X PUT",
+   "type": "prefix",
+   "match": true
+  },
+  {
+   "rule": "gh api -X PUT:*",
+   "command": "gh pr merge 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api -X PUT:*",
+   "command": "gh pr merge",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api -X PUT:*",
+   "command": "gh pr mergeX 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api -X PUT:*",
+   "command": "gh pr view 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api -X PUT:*",
+   "command": "gh pr merge  5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "git -C:*",
+   "command": "git -C /x status",
+   "type": "prefix",
+   "match": true
+  },
+  {
+   "rule": "git -C:*",
+   "command": "gh pr merge 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "git -C:*",
+   "command": "gh pr merge",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "git -C:*",
+   "command": "gh pr mergeX 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "git -C:*",
+   "command": "gh pr view 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "nc:*",
+   "command": "nc host 80",
+   "type": "prefix",
+   "match": true
+  },
+  {
+   "rule": "nc:*",
+   "command": "gh pr merge 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "nc:*",
+   "command": "gh pr merge",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "nc:*",
+   "command": "gh pr mergeX 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "nc:*",
+   "command": "gh pr view 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "env",
+   "command": "env",
+   "type": "exact",
+   "match": true
+  },
+  {
+   "rule": "env",
+   "command": "gh pr merge 5",
+   "type": "exact",
+   "match": false
+  },
+  {
+   "rule": "env",
+   "command": "gh pr merge",
+   "type": "exact",
+   "match": false
+  },
+  {
+   "rule": "env",
+   "command": "gh pr mergeX 5",
+   "type": "exact",
+   "match": false
+  },
+  {
+   "rule": "env",
+   "command": "gh pr view 5",
+   "type": "exact",
+   "match": false
+  },
+  {
+   "rule": "install.sh --uninstall:*",
+   "command": "install.sh --uninstall now",
+   "type": "prefix",
+   "match": true
+  },
+  {
+   "rule": "install.sh --uninstall:*",
+   "command": "gh pr merge 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "install.sh --uninstall:*",
+   "command": "gh pr merge",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "install.sh --uninstall:*",
+   "command": "gh pr mergeX 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "install.sh --uninstall:*",
+   "command": "gh pr view 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch:*",
+   "command": "gh api *update-branch",
+   "type": "prefix",
+   "match": true
+  },
+  {
+   "rule": "gh api *update-branch:*",
+   "command": "gh api *update-branch -X PUT",
+   "type": "prefix",
+   "match": true
+  },
+  {
+   "rule": "gh api *update-branch:*",
+   "command": "gh pr merge 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch:*",
+   "command": "gh pr merge",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch:*",
+   "command": "gh pr mergeX 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch:*",
+   "command": "gh pr view 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch:*",
+   "command": "gh pr merge  5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api graphql*updatePullRequestBranch*:*",
+   "command": "gh api graphql*updatePullRequestBranch* x",
+   "type": "prefix",
+   "match": true
+  },
+  {
+   "rule": "gh api graphql*updatePullRequestBranch*:*",
+   "command": "gh pr merge 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api graphql*updatePullRequestBranch*:*",
+   "command": "gh pr merge",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api graphql*updatePullRequestBranch*:*",
+   "command": "gh pr mergeX 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api graphql*updatePullRequestBranch*:*",
+   "command": "gh pr view 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api * -X*:*",
+   "command": "gh pr merge 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api * -X*:*",
+   "command": "gh pr merge",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api * -X*:*",
+   "command": "gh pr mergeX 5",
+   "type": "prefix",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api -X PUT repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api -X PUT",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api -X PUTX",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api repos/o/r -X PUT",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api repos/o/r/pulls/31/update-branch -X PUT",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api repos/o/r -X POST",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api -X POST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api -XPOST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api -X=POST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api repos/o/r/contents/some-Xfile",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api repos/o/r/x -X POST; echo",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api *update-branch -X PUT",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api  repos/o/r  -X  POST",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "xargs gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "git -C /x status",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "git -Cx status",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "nc host 80",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "ncat host",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "env",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "env FOO=1 true",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "./install.sh --uninstall",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "install.sh --uninstall now",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api repos/o/r/pulls/31/update-branch",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *-X*",
+   "command": "gh api graphql -f query=updatePullRequestBranch",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "gh api -X PUT repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "gh api -X PUT",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "gh api -X PUTX",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "gh api -X POST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "gh api -XPOST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "gh api -X=POST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "xargs gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "gh api repos/o/r -X PUT",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "git -C /x status",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api -X*",
+   "command": "git -Cx status",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "gh api repos/o/r -X PUT",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "gh api repos/o/r/pulls/31/update-branch -X PUT",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "gh api repos/o/r -X POST",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "gh api repos/o/r/x -X POST; echo",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "gh api *update-branch -X PUT",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "gh api  repos/o/r  -X  POST",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "xargs gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "gh api -X PUT repos/o/r",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "gh api -X PUT",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -X*",
+   "command": "gh api -X PUTX",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "gh api graphql -f query=updatePullRequestBranch",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "gh api graphql -f query='mutation{updatePullRequestBranch(){a}}'",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "gh api repos/o/r/git/refs -f ref=refs/tags/v1",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "gh api repos/o/r/git/refs -fref=refs/tags/v1",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "gh api graphql -f query=x",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "gh api --paginate graphql -f query=x",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "xargs gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "gh api -X PUT repos/o/r",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "gh api -X PUT",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * -f*=*",
+   "command": "gh api -X PUTX",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api -f*=*",
+   "command": "gh api -f ref=x repos/o/r/git/refs",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api -f*=*",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api -f*=*",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api -f*=*",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api -f*=*",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api graphql*",
+   "command": "gh api graphql -f query=updatePullRequestBranch",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api graphql*",
+   "command": "gh api graphql -f query='mutation{updatePullRequestBranch(){a}}'",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api graphql*",
+   "command": "gh api graphql -f query=x",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api graphql*",
+   "command": "gh api graphql*updatePullRequestBranch* x",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api graphql*",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api graphql*",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api graphql*",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api graphql*",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api graphql*",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api graphql*",
+   "command": "xargs gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api graphql*",
+   "command": "gh api -X PUT repos/o/r",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * graphql*",
+   "command": "gh api --paginate graphql -f query=x",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api * graphql*",
+   "command": "gh api -H a graphql",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api * graphql*",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * graphql*",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * graphql*",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * graphql*",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api * graphql*",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch*",
+   "command": "gh api repos/o/r/pulls/31/update-branch -X PUT",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *update-branch*",
+   "command": "gh api repos/o/r/pulls/31/update-branch",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *update-branch*",
+   "command": "gh api *update-branch",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *update-branch*",
+   "command": "gh api *update-branch -X PUT",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *update-branch*",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch*",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch*",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch*",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch*",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch*",
+   "command": "xargs gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch*",
+   "command": "gh api -X PUT repos/o/r",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch",
+   "command": "gh api repos/o/r/pulls/31/update-branch",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *update-branch",
+   "command": "gh api *update-branch",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh api *update-branch",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *update-branch",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "*/gh api *-X*",
+   "command": "/usr/bin/gh api -X POST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "*/gh api *-X*",
+   "command": "~/.local/bin/gh api -X POST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "*/gh api *-X*",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "*/gh api *-X*",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "*/gh api *-X*",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "*/gh api *-X*",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "*/gh api *-X*",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "env *gh api *-X*",
+   "command": "env gh api -X POST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "env *gh api *-X*",
+   "command": "env A=1 gh api -X POST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "env *gh api *-X*",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "env *gh api *-X*",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "env *gh api *-X*",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "env *gh api *-X*",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "env *gh api *-X*",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "*=* gh api *-X*",
+   "command": "env A=1 gh api -X POST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "*=* gh api *-X*",
+   "command": "GH_TOKEN=abc gh api -X POST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "*=* gh api *-X*",
+   "command": "A=1 B=2 gh api repos/o/r -X POST",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "*=* gh api *-X*",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "*=* gh api *-X*",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "*=* gh api *-X*",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "*=* gh api *-X*",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "*=* gh api *-X*",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "*=* gh api *-X*",
+   "command": "xargs gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "bash *c *gh api *-X*",
+   "command": "bash -c 'gh api -X POST repos/o/r'",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "bash *c *gh api *-X*",
+   "command": "bash -lc \"cd x && gh api repos/o/r -X POST\"",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "bash *c *gh api *-X*",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "bash *c *gh api *-X*",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "bash *c *gh api *-X*",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "bash *c *gh api *-X*",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "bash *c *gh api *-X*",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge *",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh pr merge *",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh pr merge *",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh pr merge *",
+   "command": "xargs gh pr merge 5",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh pr merge *",
+   "command": "gh pr merge 5 && echo ok",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh pr merge *",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge *",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge *",
+   "command": "gh api -X PUT repos/o/r",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge *",
+   "command": "gh api -X PUT",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge *",
+   "command": "gh api -X PUTX",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge *",
+   "command": "gh api repos/o/r -X PUT",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge *",
+   "command": "git -C /x status",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh pr merge *",
+   "command": "git -Cx status",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh * merge",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh * merge",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh * merge",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh * merge",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh * merge",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *\\*x*",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *\\*x*",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh api *\\*x*",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "cat ~/.ssh/**",
+   "command": "cat ~/.ssh/id_rsa",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "cat ~/.ssh/**",
+   "command": "cat ~/.ssh/",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "cat ~/.ssh/**",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "cat ~/.ssh/**",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "cat ~/.ssh/**",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "cat ~/.ssh/**",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "cat ~/.ssh/**",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "gh api -X PUT repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "gh api -X PUT",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "gh api -X PUTX",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "gh api -X POST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "gh api -XPOST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "gh api -X=POST repos/o/r",
+   "type": "wildcard",
+   "match": true
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "gh pr merge",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "gh pr mergeX 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "gh pr view 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "gh pr merge  5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "xargs gh pr merge 5",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "gh api repos/o/r -X PUT",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "git -C /x status",
+   "type": "wildcard",
+   "match": false
+  },
+  {
+   "rule": "gh  api -X*",
+   "command": "git -Cx status",
+   "type": "wildcard",
+   "match": false
+  }
+ ]
+}

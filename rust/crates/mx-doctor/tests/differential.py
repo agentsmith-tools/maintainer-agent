@@ -124,6 +124,31 @@ exec "@GREP@" "$@"
 '''
 
 
+# scripts/wall_probe.py as a fixture: it logs its argv into the global call log, then answers from
+# ans/wall-probe.{out,err,rc} like every other stub. stdout is flushed before stderr is written so
+# `2>&1` in the bash and the two streams joined by the Rust read the same text.
+PROBE_STUB = r'''import os, shlex, sys
+d = os.environ["CZ_CASE_DIR"]
+line = "wall_probe.py " + " ".join(shlex.quote(a) for a in sys.argv[1:])
+for log in ("calls.log", "stubs.all"):
+    with open(d + "/" + log, "a") as f:
+        f.write(line + "\n")
+key = d + "/ans/wall-probe"
+if not os.path.exists(key + ".rc"):
+    with open(d + "/unplanned", "a") as f:
+        f.write("unplanned: " + line + "\n")
+    sys.exit(99)
+if os.path.exists(key + ".out"):
+    sys.stdout.write(open(key + ".out").read())
+    sys.stdout.flush()
+if os.path.exists(key + ".err"):
+    sys.stderr.write(open(key + ".err").read())
+    sys.stderr.flush()
+sys.exit(int(open(key + ".rc").read()))
+'''
+PROBE_OK = "wall probes: 100 verdicts as wanted over 25 commands (every write route denied, every control allowed)\n"
+
+
 def rm_rf(path):
     """rmtree that first makes every directory writable (a case can leave a read-only state directory)."""
     for root, dirs, _files in os.walk(path):
@@ -213,6 +238,8 @@ def healthy(fx, rng):
     fx.profile_vars.update({"REPO_SLUG": "o/r", "REPO_PATH": fx.repo, "GH_ACCOUNT": "testuser",
                             "STATE_DIR": fx.state, "POST": "off", "REQUIRED_COMMANDS": "gh git"})
     fx.put(fx.pdir + "/deny.json", "{}\n")
+    fx.put(s + "/scripts/wall_probe.py", PROBE_STUB)
+    fx.answer("wall-probe", PROBE_OK, 0)
     fx.put(fx.pdir + "/settings.json", settings_json(120))
     fx.put(fx.pdir + "/settings-rehearsal.json", settings_json(120))
     fx.put(fx.home + "/.config/systemd/user/podman-userns-warmup.service", "[Service]\n")
@@ -340,6 +367,24 @@ def d_wall(fx, rng):
         fx.remove = getattr(fx, "remove", []) + [p + "/settings-rehearsal.json"]
     elif r == "invalid":
         fx.put(p + "/settings-rehearsal.json", "not json")
+    pr = rng.choice(["ok"] * 5 + ["red", "red-long", "cannot", "other", "stderr", "both-streams", "silent", "script-missing"])
+    fx.notes.append("probe=" + pr)
+    if pr == "red":
+        fx.answer("wall-probe", "wall probes: 4 of 8964 verdicts wrong; first: live wall allowed (wanted deny): gh api graphql\n", 1)
+    elif pr == "red-long":
+        fx.answer("wall-probe", "wall probes: 88 of 8964 verdicts wrong; first: x\ntable rows with a wrong verdict: 2\n  row: a\n  row: b\n", 1)
+    elif pr == "cannot":
+        fx.answer("wall-probe", "wall probes could not run: deny.json renders no wall\n", 2)
+    elif pr == "other":
+        fx.answer("wall-probe", "boom\n", rng.choice([3, 99, 124, 255]))
+    elif pr == "stderr":
+        fx.answer("wall-probe", None, 3, "Traceback (most recent call last):\n  File x\nValueError: y\n")
+    elif pr == "both-streams":
+        fx.answer("wall-probe", "out line\n", 1, "err line\n")
+    elif pr == "silent":
+        fx.answer("wall-probe", "", rng.choice([0, 1, 2, 3]))
+    elif pr == "script-missing":
+        fx.remove = getattr(fx, "remove", []) + [fx.share + "/scripts/wall_probe.py"]
     f = rng.choice(["default"] * 4 + ["150", "100", "abc", "env150", "empty"])
     fx.notes.append("floor=" + f)
     if f in ("150", "100", "abc"):

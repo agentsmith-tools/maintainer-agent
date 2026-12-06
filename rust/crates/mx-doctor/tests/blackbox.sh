@@ -31,7 +31,15 @@ set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
-scratch="${MX_SCRATCH:-$HOME/.cache/magent-wt-scratch/p1i}"
+own_scratch=0
+if [ -n "${MX_SCRATCH:-}" ]; then
+    scratch="$MX_SCRATCH"
+else
+    mkdir -p "$HOME/.cache" && scratch="$(mktemp -d "$HOME/.cache/mx-doctor-blackbox.XXXXXX")" \
+        || { printf 'blackbox: cannot make a private scratch directory\n' >&2; exit 1; }
+    own_scratch=1
+    trap '[ "$own_scratch" = 0 ] || rm -rf "$scratch"' EXIT
+fi
 files=(doctor-core.sh doctor-ci-scheduler-podman.sh doctor-sandbox-audit.sh doctor-overdue.sh)
 
 PINNED=(

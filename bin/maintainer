@@ -1222,13 +1222,28 @@ def cmd_assign(number: str, who: str) -> None:
         raise SystemExit(f"maintainer: assigned #{number}, then could not read it back")
     if _login(who) in {_login(x) for x in got}:
         others = [x for x in got if _login(x) != _login(who)]
-        print(f"#{number} assigned to {who}" + (f" (with {', '.join(others)})" if others else ""))
+        said = f"#{number} assigned to {who}" + (f" (with {', '.join(others)})" if others else "")
+        # The claim label goes on second, after the assignment read back, so a dropped
+        # assignment never leaves a label standing alone. `gh issue edit --add-label` is
+        # denied to the model in every wall, which makes this the only way a self-claim
+        # gets its label.
+        label = _setting("CLAIM_LABEL", "CLAIM_LABEL", "").strip()
+        if label:
+            lp = _spawn(("gh", "issue", "edit", number, "--repo", SLUG, "--add-label", label),
+                        cwd=REPO, check=False)
+            labels = gh_json("api", f"repos/{SLUG}/issues/{number}", "--jq", "[.labels[].name]")
+            if lp.returncode != 0 or labels is None or label not in labels:
+                raise SystemExit(
+                    f"maintainer: #{number} is assigned to {who}, but the '{label}' label did not apply:\n"
+                    f"            {(lp.stderr or lp.stdout or 'could not read the labels back').strip()[:160]}")
+            said += f", labelled {label}"
+        print(said)
         return
     raise SystemExit(
         f"maintainer: #{number} still has {got or 'no assignees'} after asking for {who}.\n"
         f"            GitHub drops an assignee who is not a collaborator and has\n"
-        f"            not posted on that issue. Do not tell them it is assigned:\n"
-        f"            reserve it with the claim label and say so instead.")
+        f"            not posted on that issue. Do not tell them it is assigned,\n"
+        f"            and leave the issue unlabelled: say so in the report instead.")
 
 
 def cmd_release(number: str, who: str, reason: str) -> None:
@@ -3946,7 +3961,7 @@ COMMANDS = {
                   lambda a: cmd_claims()),
     "offers": Cmd("offers", "who can be offered an issue, who is over the one-offer rule",
                   lambda a: cmd_offers()),
-    "assign": Cmd("assign <issue> <user>", "assign an issue and read the assignee list back",
+    "assign": Cmd("assign <issue> <user>", "assign an issue, read the assignee list back, then add the claim label",
                   lambda a: cmd_assign(a[0], a[1]), 2, 2),
     "release": Cmd("release <issue> <user> <reason>", "retract an offer so `offers` stops counting it",
                    lambda a: cmd_release(a[0], a[1], a[2]), 3, 3),
