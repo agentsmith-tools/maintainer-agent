@@ -181,16 +181,18 @@ pub(crate) fn shell_quote(word: &str) -> String {
     out
 }
 
-/// `${N:?name}`: bash names its own file and the line of the read (bash 406, 465, 1242, 1783 and
-/// 2155), so the Rust program does the same with the line of each.
+/// `${N:?name}`: bash names its own file and the line of the read (bash 1200, 1259, 2036, 2577, 3010
+/// and 3378), so the Rust program does the same with the line of each. A change that moves those
+/// lines of `bin/maintainer-merge` moves these numbers, and the test below, which reads them from
+/// the bash gate, fails until they move too.
 fn missing_argument(argv0: &str, args: &[String], position: u8, name: &str) -> Exit {
     let line = match args.first().map(String::as_str) {
-        Some("receipt") => 406,
-        Some("verify-deps") => 465,
-        Some("verify" | "verify-part") => 1242,
-        Some("merge") => 1783,
-        Some("approve-runs") => 2691,
-        _ => 2155,
+        Some("receipt") => 1200,
+        Some("verify-deps") => 1259,
+        Some("verify" | "verify-part") => 2036,
+        Some("merge") => 2577,
+        Some("approve-runs") => 3378,
+        _ => 3010,
     };
     Exit { code: 1, stderr: format!("{argv0}: line {line}: {position}: {name}\n") }
 }
@@ -223,7 +225,10 @@ fn is_read_by_the_gate(name: &str) -> bool {
         || name.starts_with("UPDATE_READBACK_")
         || name.starts_with("VERIFY_")
         || name.starts_with("PREFETCH_")
-        || matches!(name, "PROD_GLOBS" | "CLAIM_LABEL" | "CLASSIFY_TIMEOUT" | "HOME" | "PATH")
+        || matches!(
+            name,
+            "PROD_GLOBS" | "RESERVED_PATHS" | "CLAIM_LABEL" | "CLASSIFY_TIMEOUT" | "HOME" | "PATH"
+        )
         // The suites and the container runtime read these (P3W-4).
         || SUITE_ENV_NAMES.contains(&name)
         || RUNTIME_ENV_NAMES.contains(&name)
@@ -363,6 +368,7 @@ fn build_config(
         queue_wait: pick("MERGE_QUEUE_WAIT_SECONDS"),
         approve_runs: pick("APPROVE_RUNS"),
         approve_deny_globs: pick("APPROVE_RUNS_DENY_GLOBS"),
+        reserved_paths: pick("RESERVED_PATHS"),
     })
 }
 
@@ -650,18 +656,41 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The line of `local pr="${1:?pr}"` in the bash function `function`, read from the bash gate
+    /// itself, so a change that moves it fails here and not only in the differential.
+    fn bash_line(function: &str) -> usize {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../bin/maintainer-merge");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        let start = text
+            .lines()
+            .position(|l| l == format!("{function}() {{"))
+            .unwrap_or_else(|| panic!("{function} is not in the bash gate"));
+        let at = text.lines().skip(start).position(|l| l.contains("local pr=\"${1:?pr}\""));
+        start + at.unwrap_or_else(|| panic!("{function} reads no pr")) + 1
+    }
+
     #[test]
     fn a_missing_argument_names_the_program_the_bash_line_and_the_position() {
         let line = |sub: &str| {
             missing_argument("bin/maintainer-merge", &[sub.to_string()], 1, "pr").stderr
         };
-        assert_eq!(line("receipt"), "bin/maintainer-merge: line 406: 1: pr\n");
-        assert_eq!(line("verify-deps"), "bin/maintainer-merge: line 465: 1: pr\n");
-        assert_eq!(line("verify"), "bin/maintainer-merge: line 1242: 1: pr\n");
-        assert_eq!(line("verify-part"), "bin/maintainer-merge: line 1242: 1: pr\n");
-        assert_eq!(line("merge"), "bin/maintainer-merge: line 1783: 1: pr\n");
-        assert_eq!(line("update"), "bin/maintainer-merge: line 2155: 1: pr\n");
-        assert_eq!(line("approve-runs"), "bin/maintainer-merge: line 2691: 1: pr\n");
+        for (sub, function) in [
+            ("receipt", "cmd_receipt"),
+            ("verify-deps", "cmd_verify_deps"),
+            ("verify", "cmd_verify"),
+            ("verify-part", "cmd_verify"),
+            ("merge", "cmd_merge"),
+            ("update", "cmd_update"),
+            ("approve-runs", "cmd_approve_runs"),
+        ] {
+            assert_eq!(
+                line(sub),
+                format!("bin/maintainer-merge: line {}: 1: pr\n", bash_line(function)),
+                "{sub}"
+            );
+        }
         assert_eq!(missing_argument("m", &["merge".into()], 1, "pr").code, 1);
     }
 
@@ -874,6 +903,16 @@ mod run_tests {
     }
 
     #[test]
+    fn the_reserved_paths_of_a_profile_reach_the_gate_and_a_profile_that_names_none_has_none() {
+        let c = config(&[("RESERVED_PATHS", "bin/maintainer-merge .github/**")]);
+        assert_eq!(c.reserved_paths.as_deref(), Some("bin/maintainer-merge .github/**"));
+        assert!(
+            config(&[]).reserved_paths.is_none(),
+            "no default: a profile that names no path has none"
+        );
+    }
+
+    #[test]
     fn the_claim_label_comes_from_the_environment_and_the_readback_reads_from_the_defaults() {
         let c = config(&[("CLAIM_LABEL", "claimed")]);
         assert_eq!(c.claim_label, "claimed");
@@ -924,6 +963,7 @@ mod run_tests {
             "MAINTAINER_IN_RUN",
             "MAINTAINER_POST",
             "PROD_GLOBS",
+            "RESERVED_PATHS",
             "CLAIM_LABEL",
             "UPDATE_READBACK_READS",
             "VERIFY_MEMORY",

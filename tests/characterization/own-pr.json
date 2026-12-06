@@ -1,0 +1,2872 @@
+{
+  "about": [
+    "Issue 331: who counts as approved. GitHub does not let an account approve its own pull request, so a pull request of the gate account's own meets the approval requirement another way, and somebody else's needs the gate account's approval at the head.",
+    "Path A: the base branch requires 0 approving reviews by its branch protection and by its rules. Path B: it requires more, every source of the requirement exempts the gate account as an admin, the base has no rule --admin would skip, and every required check passed at the head; the merge then uses --admin.",
+    "The review path: somebody else's pull request needs the gate account's latest verdict to approve the head, and reviewDecision APPROVED when the base requires a review.",
+    "Both implementations read this table: tests/characterization/gate-own-pr.sh runs bin/maintainer-merge against a gh stub, and rust/crates/mx-gate/src/own_tests.rs runs the Rust gate against FakeGh.",
+    "Every case is the defaults with the case's keys put over them. A gh answer is {text, rc}: rc 0 prints text on standard output, any other rc fails with text as what gh printed. own is a list, one answer per read, the last one repeated.",
+    "{head}, {head8}, {verified} and {verified8} in a text are the head of the pull request, its first eight characters, the head the receipt was earned at, and its first eight characters. receipt moved-docs moves the head by a commit that touches no production file, so the receipt still holds."
+  ],
+  "count": 147,
+  "defaults": {
+    "verb": "merge",
+    "post": "on",
+    "decision": "",
+    "author": {
+      "text": "testuser",
+      "rc": 0
+    },
+    "state": "CLEAN",
+    "own": [
+      {
+        "text": "{\"isDraft\":false,\"labels\":[{\"name\":\"bug\"},{\"name\":\"ready-to-merge\"}]}",
+        "rc": 0
+      }
+    ],
+    "reviews": {
+      "text": "",
+      "rc": 0
+    },
+    "base": {
+      "text": "main",
+      "rc": 0
+    },
+    "protection": {
+      "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":0},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+      "rc": 0
+    },
+    "rules": {
+      "text": "",
+      "rc": 0
+    },
+    "admin": {
+      "text": "true",
+      "rc": 0
+    },
+    "rulesets": {},
+    "user_id": {
+      "text": "4242",
+      "rc": 0
+    },
+    "checks": "[{\"name\":\"ci\",\"bucket\":\"pass\"}]",
+    "check_runs": {
+      "text": "{\"app_id\":15368,\"conclusion\":\"success\",\"name\":\"ci\",\"status\":\"completed\"}",
+      "rc": 0
+    },
+    "statuses": {
+      "text": "",
+      "rc": 0
+    },
+    "queue": false,
+    "receipt": "head",
+    "head_ref": {
+      "text": "{\"headRefName\":\"feat/x\",\"isCrossRepository\":false}",
+      "rc": 0
+    },
+    "activity": {
+      "text": "{\"type\":\"push\",\"actor\":\"testuser\",\"after\":\"{head}\"}\n{\"type\":\"branch_creation\",\"actor\":\"testuser\",\"after\":\"1111111111111111111111111111111111111111\"}",
+      "rc": 0
+    },
+    "window": "free",
+    "reserved": "bin/maintainer-merge lib/profile.sh profiles/*/deny.json .github/**",
+    "pull": {
+      "text": "{\"head\":{\"sha\":\"{head}\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"repo\":{\"full_name\":\"o/r\"}},\"state\":\"open\",\"changed_files\":1}",
+      "rc": 0
+    },
+    "files": {
+      "text": "[{\"filename\":\"crates/x/src/lib.rs\",\"status\":\"modified\"}]",
+      "rc": 0
+    }
+  },
+  "cases": [
+    {
+      "name": "path A: the base requires no approving review, so a pull request of yours merges without one",
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: yours, labelled ready-to-merge, and main requires no approving review; 1 checks pass, 0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch"
+        ]
+      }
+    },
+    {
+      "name": "path A refused: a check of the board failed",
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7 has 1 failing check(s)",
+        "stdout_empty": true,
+        "merge": null
+      },
+      "checks": "[{\"name\":\"ci\",\"bucket\":\"fail\"}]"
+    },
+    {
+      "name": "path A: a branch with no classic protection and no pull_request rule requires nothing",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch"
+        ]
+      }
+    },
+    {
+      "name": "path A: classic protection with no review requirement requires none",
+      "protection": {
+        "text": "{\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: yours, labelled ready-to-merge, and main requires no approving review; 1 checks pass, 0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch"
+        ]
+      }
+    },
+    {
+      "name": "path A: the author compares with the account gh api user names, in any case",
+      "author": {
+        "text": "TestUser",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch"
+        ]
+      }
+    },
+    {
+      "name": "path A: a change request on an older commit is not one at the head",
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"alice\"},\"state\":\"CHANGES_REQUESTED\",\"commit_id\":\"1111111111111111111111111111111111111111\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch"
+        ]
+      }
+    },
+    {
+      "name": "path A: the rules that stop path B do not stop path A, which merges without --admin",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":0,\"require_code_owner_reviews\":true},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]},\"required_conversation_resolution\":{\"enabled\":true}}",
+        "rc": 0
+      },
+      "rules": {
+        "text": "{\"type\":\"code_scanning\",\"ruleset_id\":9,\"parameters\":{\"code_scanning_tools\":[]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: yours, labelled ready-to-merge, and main requires no approving review; 1 checks pass, 0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch"
+        ]
+      }
+    },
+    {
+      "name": "path A: POST=off says what it would do and merges nothing",
+      "post": "off",
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: yours, labelled ready-to-merge, and main requires no approving review; 1 checks pass, 0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+          "  POST=off: every condition holds and the merge is NOT being made"
+        ],
+        "stdout_lacks": [
+          "--admin"
+        ],
+        "merge": null
+      }
+    },
+    {
+      "name": "path B: classic protection asks for 1 review and exempts admins, so the merge uses --admin",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: yours, labelled ready-to-merge, and main requires 1 approving review(s), which testuser bypasses as an admin; 1 checks pass, 0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+          "  #7: merging with --admin, the admin bypass",
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch",
+          "--admin"
+        ],
+        "checks_last": true
+      }
+    },
+    {
+      "name": "path B: a ruleset lists the admin role as a bypass actor, and its required check is read at the head",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "rules": {
+        "text": "{\"type\":\"deletion\",\"ruleset_id\":26109445,\"parameters\":null}\n{\"type\":\"pull_request\",\"ruleset_id\":26109445,\"parameters\":{\"required_approving_review_count\":1,\"required_review_thread_resolution\":false,\"require_code_owner_review\":false}}\n{\"type\":\"required_status_checks\",\"ruleset_id\":26109445,\"parameters\":{\"required_status_checks\":[{\"context\":\"rust\",\"integration_id\":15368}],\"strict_required_status_checks_policy\":false}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "26109445": {
+          "text": "[{\"actor_id\":5,\"actor_type\":\"RepositoryRole\",\"bypass_mode\":\"pull_request\"}]",
+          "rc": 0
+        }
+      },
+      "check_runs": {
+        "text": "{\"app_id\":15368,\"conclusion\":\"success\",\"name\":\"rust\",\"status\":\"completed\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: merging with --admin, the admin bypass",
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch",
+          "--admin"
+        ],
+        "checks_last": true
+      }
+    },
+    {
+      "name": "path B: a ruleset that lists the account itself by its id exempts it",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":2}}\n{\"type\":\"required_status_checks\",\"ruleset_id\":9,\"parameters\":{\"required_status_checks\":[{\"context\":\"ci\",\"integration_id\":15368}],\"strict_required_status_checks_policy\":false}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":17,\"actor_type\":\"Team\",\"bypass_mode\":\"always\"},{\"actor_id\":4242,\"actor_type\":\"User\",\"bypass_mode\":\"always\"}]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch",
+          "--admin"
+        ]
+      }
+    },
+    {
+      "name": "path B: a required context reported as a commit status counts",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":null}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "",
+        "rc": 0
+      },
+      "statuses": {
+        "text": "{\"context\":\"ci\",\"state\":\"success\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch",
+          "--admin"
+        ]
+      }
+    },
+    {
+      "name": "path B: a required check that ended skipped or neutral counts as GitHub counts it",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\",\"docs\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368},{\"context\":\"docs\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "{\"app_id\":15368,\"conclusion\":\"neutral\",\"name\":\"ci\",\"status\":\"completed\"}\n{\"app_id\":15368,\"conclusion\":\"skipped\",\"name\":\"docs\",\"status\":\"completed\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch",
+          "--admin"
+        ]
+      }
+    },
+    {
+      "name": "path B: POST=off says it would use --admin, and merges nothing",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "post": "off",
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "           it would merge with --admin, the admin bypass"
+        ],
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: the rules include a merge queue",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "queue": true,
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1}}\n{\"type\":\"required_status_checks\",\"ruleset_id\":9,\"parameters\":{\"required_status_checks\":[{\"context\":\"ci\",\"integration_id\":15368}],\"strict_required_status_checks_policy\":false}}\n{\"type\":\"merge_queue\",\"ruleset_id\":9,\"parameters\":{\"grouping_strategy\":\"ALLGREEN\"}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":5,\"actor_type\":\"RepositoryRole\",\"bypass_mode\":\"pull_request\"}]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and merge_queue in the rules of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a merge queue the first read of the rules finds, though the second read does not",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "queue": false,
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1}}\n{\"type\":\"required_status_checks\",\"ruleset_id\":9,\"parameters\":{\"required_status_checks\":[{\"context\":\"ci\",\"integration_id\":15368}],\"strict_required_status_checks_policy\":false}}\n{\"type\":\"merge_queue\",\"ruleset_id\":9,\"parameters\":{\"grouping_strategy\":\"ALLGREEN\"}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":5,\"actor_type\":\"RepositoryRole\",\"bypass_mode\":\"pull_request\"}]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and merge_queue in the rules of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: the rules include code scanning",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "rules": {
+        "text": "{\"type\":\"code_scanning\",\"ruleset_id\":9,\"parameters\":{\"code_scanning_tools\":[{\"tool\":\"CodeQL\"}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and code_scanning in the rules of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: the pull_request rule requires review threads resolved",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1,\"required_review_thread_resolution\":true}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":5,\"actor_type\":\"RepositoryRole\",\"bypass_mode\":\"pull_request\"}]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and required_review_thread_resolution in the rules of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: the pull_request rule requires a code owner review",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1,\"require_code_owner_review\":true}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":5,\"actor_type\":\"RepositoryRole\",\"bypass_mode\":\"pull_request\"}]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and require_code_owner_review in the rules of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: classic protection requires conversations resolved",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]},\"required_conversation_resolution\":{\"enabled\":true}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and required_conversation_resolution in the branch protection of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a pull_request rule requires the last push approved by somebody else",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1,\"require_last_push_approval\":true}}\n{\"type\":\"required_status_checks\",\"ruleset_id\":9,\"parameters\":{\"required_status_checks\":[{\"context\":\"ci\",\"integration_id\":15368}],\"strict_required_status_checks_policy\":false}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":5,\"actor_type\":\"RepositoryRole\",\"bypass_mode\":\"pull_request\"}]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and require_last_push_approval in the rules of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a pull_request rule names required reviewers",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1,\"required_reviewers\":[{\"minimum_approvals\":1,\"reviewer\":{\"id\":3,\"type\":\"Team\"}}]}}\n{\"type\":\"required_status_checks\",\"ruleset_id\":9,\"parameters\":{\"required_status_checks\":[{\"context\":\"ci\",\"integration_id\":15368}],\"strict_required_status_checks_policy\":false}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":5,\"actor_type\":\"RepositoryRole\",\"bypass_mode\":\"pull_request\"}]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and required_reviewers in the rules of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a pull_request rule asks for another approval of unattributed changes",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1,\"require_extra_approval_for_unattributed_changes\":true}}\n{\"type\":\"required_status_checks\",\"ruleset_id\":9,\"parameters\":{\"required_status_checks\":[{\"context\":\"ci\",\"integration_id\":15368}],\"strict_required_status_checks_policy\":false}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":5,\"actor_type\":\"RepositoryRole\",\"bypass_mode\":\"pull_request\"}]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and require_extra_approval_for_unattributed_changes in the rules of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a pull_request rule that does not allow a squash merge",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1,\"allowed_merge_methods\":[\"merge\"]}}\n{\"type\":\"required_status_checks\",\"ruleset_id\":9,\"parameters\":{\"required_status_checks\":[{\"context\":\"ci\",\"integration_id\":15368}],\"strict_required_status_checks_policy\":false}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":5,\"actor_type\":\"RepositoryRole\",\"bypass_mode\":\"pull_request\"}]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and allowed_merge_methods in the rules of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a pull_request rule parameter the gate does not know is one --admin may skip",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1,\"require_frobnication\":false}}\n{\"type\":\"required_status_checks\",\"ruleset_id\":9,\"parameters\":{\"required_status_checks\":[{\"context\":\"ci\",\"integration_id\":15368}],\"strict_required_status_checks_policy\":false}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":5,\"actor_type\":\"RepositoryRole\",\"bypass_mode\":\"pull_request\"}]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and require_frobnication in the rules of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B: the pull_request rule parameters a squash merge keeps are not rules --admin would skip",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1,\"allowed_merge_methods\":[\"merge\",\"squash\",\"rebase\"],\"dismiss_stale_reviews_on_push\":true,\"dismissal_restriction\":{\"allowed_actors\":[],\"enabled\":false},\"require_code_owner_review\":false,\"require_extra_approval_for_unattributed_changes\":false,\"require_last_push_approval\":false,\"required_review_thread_resolution\":false,\"required_reviewers\":[],\"automatic_copilot_code_review_enabled\":false}}\n{\"type\":\"required_status_checks\",\"ruleset_id\":9,\"parameters\":{\"required_status_checks\":[{\"context\":\"ci\",\"integration_id\":15368}],\"strict_required_status_checks_policy\":false}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":5,\"actor_type\":\"RepositoryRole\",\"bypass_mode\":\"pull_request\"}]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: merging with --admin, the admin bypass",
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch",
+          "--admin"
+        ]
+      }
+    },
+    {
+      "name": "refused: a pull_request rule parameter of the wrong shape is unreadable",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1,\"require_last_push_approval\":\"yes\"}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the rules of main, so I cannot tell how many approving reviews they require and will not merge #7:",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: classic protection requires the branch up to date",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":true,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and required_status_checks.strict in the branch protection of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a required_status_checks rule requires the branch up to date",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"message\":\"Branch not protected\",\"status\":\"404\"}gh: Branch not protected (HTTP 404)",
+        "rc": 1
+      },
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1}}\n{\"type\":\"required_status_checks\",\"ruleset_id\":9,\"parameters\":{\"required_status_checks\":[{\"context\":\"ci\",\"integration_id\":15368}],\"strict_required_status_checks_policy\":true}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":5,\"actor_type\":\"RepositoryRole\",\"bypass_mode\":\"pull_request\"}]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and strict_required_status_checks_policy in the rules of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: classic protection requires signed commits",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]},\"required_signatures\":{\"enabled\":true}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and required_signatures in the branch protection of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: classic protection restricts who may push",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]},\"restrictions\":{\"users\":[],\"teams\":[],\"apps\":[]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and restrictions in the branch protection of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a classic setting the gate does not know is one --admin may skip",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]},\"require_frobnication\":{\"enabled\":false}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and require_frobnication in the branch protection of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B: classic settings a squash merge keeps are not rules --admin would skip",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]},\"required_signatures\":{\"enabled\":false},\"restrictions\":null,\"required_linear_history\":{\"enabled\":true},\"allow_force_pushes\":{\"enabled\":false},\"allow_deletions\":{\"enabled\":false},\"block_creations\":{\"enabled\":false},\"allow_fork_syncing\":{\"enabled\":false},\"url\":\"https://example\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: yours, labelled ready-to-merge, and main requires 1 approving review(s), which testuser bypasses as an admin; 1 checks pass, 0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+          "  #7: merging with --admin, the admin bypass",
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch",
+          "--admin"
+        ]
+      }
+    },
+    {
+      "name": "path B refused: classic protection requires the last push approved by somebody else",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1,\"require_last_push_approval\":true},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and required_pull_request_reviews.require_last_push_approval in the branch protection of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a setting of the classic review requirement the gate does not know is one --admin may skip",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1,\"bypass_pull_request_allowances\":{\"users\":[],\"teams\":[],\"apps\":[]}},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and required_pull_request_reviews.bypass_pull_request_allowances in the branch protection of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B: the classic review settings a squash merge keeps are not rules --admin would skip",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1,\"url\":\"https://example\",\"dismiss_stale_reviews\":true,\"dismissal_restrictions\":{\"users\":[],\"teams\":[]},\"require_code_owner_reviews\":false,\"require_last_push_approval\":false},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: yours, labelled ready-to-merge, and main requires 1 approving review(s), which testuser bypasses as an admin; 1 checks pass, 0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+          "  #7: merging with --admin, the admin bypass",
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch",
+          "--admin"
+        ]
+      }
+    },
+    {
+      "name": "refused: a classic review setting of the wrong shape is unreadable",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":0,\"require_last_push_approval\":\"yes\"},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the branch protection of main, so I cannot tell how many approving reviews it requires and will not merge #7:",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path A: a base that must be up to date does not stop path A, which merges without --admin",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":0},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":true,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "rules": {
+        "text": "{\"type\":\"required_status_checks\",\"ruleset_id\":9,\"parameters\":{\"required_status_checks\":[{\"context\":\"ci\",\"integration_id\":15368}],\"strict_required_status_checks_policy\":true}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: yours, labelled ready-to-merge, and main requires no approving review; 1 checks pass, 0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch"
+        ]
+      }
+    },
+    {
+      "name": "path B refused: classic protection locks the branch",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]},\"lock_branch\":{\"enabled\":true}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and lock_branch in the branch protection of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B: classic protection with an unlocked branch is not a rule --admin would skip",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]},\"lock_branch\":{\"enabled\":false}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: yours, labelled ready-to-merge, and main requires 1 approving review(s), which testuser bypasses as an admin; 1 checks pass, 0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+          "  #7: merging with --admin, the admin bypass",
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch",
+          "--admin"
+        ]
+      }
+    },
+    {
+      "name": "path B refused: classic protection requires a code owner review",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1,\"require_code_owner_reviews\":true},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and require_code_owner_reviews in the branch protection of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a merge queue that the second read of the rules finds",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "queue": true,
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and merge_queue in the rules of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a rule type the gate does not know is one --admin may skip",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "rules": {
+        "text": "{\"type\":\"workflows\",\"ruleset_id\":9,\"parameters\":{\"workflows\":[]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and workflows in the rules of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a required check is still running at the head",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "{\"app_id\":15368,\"conclusion\":null,\"name\":\"ci\",\"status\":\"in_progress\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'ci' is still running at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a required check failed at the head",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "{\"app_id\":15368,\"conclusion\":\"failure\",\"name\":\"ci\",\"status\":\"completed\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'ci' ended 'failure' at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a required check has not reported at the head",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "{\"app_id\":15368,\"conclusion\":\"success\",\"name\":\"lint\",\"status\":\"completed\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'ci' has not reported at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a check of the required name from another app does not count",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "{\"app_id\":99,\"conclusion\":\"success\",\"name\":\"ci\",\"status\":\"completed\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'ci' has not reported at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a check a rule binds to an app does not count from another app",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false}}",
+        "rc": 0
+      },
+      "rules": {
+        "text": "{\"type\":\"required_status_checks\",\"ruleset_id\":9,\"parameters\":{\"required_status_checks\":[{\"context\":\"ci\",\"integration_id\":15368}],\"strict_required_status_checks_policy\":false}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "{\"app_id\":99,\"conclusion\":\"success\",\"name\":\"ci\",\"status\":\"completed\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'ci' has not reported at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a context the protection lists only by name is required too",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\",\"docs\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'docs' has not reported at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a control character in the name of a required check is written out",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\\u007f\\u009b\"],\"checks\":[{\"context\":\"ci\\u007f\\u009b\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'ci\\x7f\\x9b' has not reported at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a commit status does not stand in for a check an app must report",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "",
+        "rc": 0
+      },
+      "statuses": {
+        "text": "{\"context\":\"ci\",\"state\":\"success\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'ci' has not reported at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: one failing run of a required name is enough to refuse",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "{\"app_id\":15368,\"conclusion\":\"success\",\"name\":\"ci\",\"status\":\"completed\"}\n{\"app_id\":15368,\"conclusion\":\"failure\",\"name\":\"ci\",\"status\":\"completed\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'ci' ended 'failure' at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a commit status in error",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":null}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "",
+        "rc": 0
+      },
+      "statuses": {
+        "text": "{\"context\":\"ci\",\"state\":\"error\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'ci' ended 'error' at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a pending commit status is not a pass",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":null}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "",
+        "rc": 0
+      },
+      "statuses": {
+        "text": "{\"context\":\"ci\",\"state\":\"pending\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'ci' is still running at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a commit status in failure",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":null}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "",
+        "rc": 0
+      },
+      "statuses": {
+        "text": "{\"context\":\"ci\",\"state\":\"failure\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'ci' ended 'failure' at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a completed check run with no conclusion",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "{\"app_id\":15368,\"conclusion\":null,\"name\":\"ci\",\"status\":\"completed\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'ci' ended 'null' at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a check the ruleset requires is read too, besides the classic ones",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "rules": {
+        "text": "{\"type\":\"required_status_checks\",\"ruleset_id\":9,\"parameters\":{\"required_status_checks\":[{\"context\":\"lint\",\"integration_id\":15368}],\"strict_required_status_checks_policy\":false}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'lint' has not reported at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a base that names no required check proves nothing",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: main names no required check, so --admin would merge #7 with nothing proven at {head8}",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: it changes a path the profile reserves",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "files": {
+        "text": "[{\"filename\":\"bin/maintainer-merge\",\"status\":\"modified\"}]",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and it changes bin/maintainer-merge, which RESERVED_PATHS keeps for the maintainer (pattern bin/maintainer-merge). The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a reserved path among several changed files names the first and counts all",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "pull": {
+        "text": "{\"head\":{\"sha\":\"{head}\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"repo\":{\"full_name\":\"o/r\"}},\"state\":\"open\",\"changed_files\":3}",
+        "rc": 0
+      },
+      "files": {
+        "text": "[{\"filename\":\"docs/a.md\"},{\"filename\":\".github/workflows/ci.yml\"},{\"filename\":\"lib/profile.sh\"}]",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and it changes .github/workflows/ci.yml, which RESERVED_PATHS keeps for the maintainer (pattern .github/**) (reserved paths in all: 2). The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a rename away from a reserved path is a change to it",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "files": {
+        "text": "[{\"filename\":\"docs/ci.yml\",\"previous_filename\":\".github/workflows/ci.yml\",\"status\":\"renamed\"}]",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and it renames .github/workflows/ci.yml away, which RESERVED_PATHS keeps for the maintainer (pattern .github/**). The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a reserved path in other letters, or behind ./ and .., is the same path",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "files": {
+        "text": "[{\"filename\":\"docs/../BIN/Maintainer-Merge\"}]",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and it changes docs/../BIN/Maintainer-Merge, which RESERVED_PATHS keeps for the maintainer (pattern bin/maintainer-merge). The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B: a path that only looks like a reserved one is not one",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "files": {
+        "text": "[{\"filename\":\"bin/maintainer-merge-notes.md\"}]",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch",
+          "--admin"
+        ]
+      }
+    },
+    {
+      "name": "path B: a star stays inside one directory, so a file one level deeper is not a reserved one",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "files": {
+        "text": "[{\"filename\":\"profiles/a/b/deny.json\",\"status\":\"modified\"}]",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch",
+          "--admin"
+        ]
+      }
+    },
+    {
+      "name": "path B refused: a star matches a whole directory name, not one letter of it",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "files": {
+        "text": "[{\"filename\":\"profiles/magent/deny.json\",\"status\":\"modified\"}]",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and it changes profiles/magent/deny.json, which RESERVED_PATHS keeps for the maintainer (pattern profiles/*/deny.json). The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: the profile reserves no path",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "reserved": "",
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: RESERVED_PATHS names no path, so I cannot tell which paths the maintainer keeps and will not merge #7 past the 1 approving review(s) main requires. List them in profile.env.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: the facts of the pull request could not be read",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read #7 from GitHub, so I cannot tell which paths it changes and will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      },
+      "pull_seq": [
+        {
+          "text": "gh: boom",
+          "rc": 1
+        },
+        {
+          "text": "{\"head\":{\"sha\":\"{head}\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"repo\":{\"full_name\":\"o/r\"}},\"state\":\"open\",\"changed_files\":1}",
+          "rc": 0
+        }
+      ]
+    },
+    {
+      "name": "path B refused: the head GitHub reports is not the head the gate read",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: the head of #7 is not {head8} any more (GitHub says 22222222), so the files I read may describe another commit, and I will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      },
+      "pull_seq": [
+        {
+          "text": "{\"head\":{\"sha\":\"2222222222222222222222222222222222222222\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"repo\":{\"full_name\":\"o/r\"}},\"state\":\"open\",\"changed_files\":1}",
+          "rc": 0
+        },
+        {
+          "text": "{\"head\":{\"sha\":\"{head}\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"repo\":{\"full_name\":\"o/r\"}},\"state\":\"open\",\"changed_files\":1}",
+          "rc": 0
+        }
+      ]
+    },
+    {
+      "name": "path B refused: the head moved while the changed files were read",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "pull_seq": [
+        {
+          "text": "{\"head\":{\"sha\":\"{head}\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"repo\":{\"full_name\":\"o/r\"}},\"state\":\"open\",\"changed_files\":1}",
+          "rc": 0
+        },
+        {
+          "text": "{\"head\":{\"sha\":\"3333333333333333333333333333333333333333\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"repo\":{\"full_name\":\"o/r\"}},\"state\":\"open\",\"changed_files\":1}",
+          "rc": 0
+        }
+      ],
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: the head of #7 is not {head8} any more (GitHub says 33333333), so the files I read may describe another commit, and I will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: the head could not be read again after the changed files",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "pull_seq": [
+        {
+          "text": "{\"head\":{\"sha\":\"{head}\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"repo\":{\"full_name\":\"o/r\"}},\"state\":\"open\",\"changed_files\":1}",
+          "rc": 0
+        },
+        {
+          "text": "gh: boom",
+          "rc": 1
+        }
+      ],
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read #7 from GitHub, so I cannot tell which paths it changes and will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: the changed files could not be read",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "files": {
+        "text": "gh: boom",
+        "rc": 1
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the changed files of #7, so I cannot tell which paths it changes and will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: the changed files are not a list of files",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "files": {
+        "text": "[1]",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the changed files of #7, so I cannot tell which paths it changes and will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: GitHub counts no changed file, which is not a diff to read",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "pull": {
+        "text": "{\"head\":{\"sha\":\"{head}\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"repo\":{\"full_name\":\"o/r\"}},\"state\":\"open\",\"changed_files\":0}",
+        "rc": 0
+      },
+      "files": {
+        "text": "[]",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the changed files of #7, so I cannot tell which paths it changes and will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: the list of changed files is shorter than the count GitHub gives",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "pull": {
+        "text": "{\"head\":{\"sha\":\"{head}\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"repo\":{\"full_name\":\"o/r\"}},\"state\":\"open\",\"changed_files\":2}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: the changed files of #7 came back incomplete (read 1, GitHub counts 2; it lists at most 3000), so I cannot tell which paths it changes and will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a changed file listed twice means the pages overlapped",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "pull": {
+        "text": "{\"head\":{\"sha\":\"{head}\",\"repo\":{\"full_name\":\"o/r\"}},\"base\":{\"repo\":{\"full_name\":\"o/r\"}},\"state\":\"open\",\"changed_files\":2}",
+        "rc": 0
+      },
+      "files": {
+        "text": "[{\"filename\":\"docs/a.md\"},{\"filename\":\"docs/a.md\"}]",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: the changed files of #7 name docs/a.md twice, so the pages overlapped and a file may be missing, and I will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path A: a reserved path does not stop path A, which merges without --admin and reads no changed file",
+      "files": {
+        "text": "[{\"filename\":\"bin/maintainer-merge\"}]",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "gh_lacks": [
+          "files"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch"
+        ]
+      }
+    },
+    {
+      "name": "update refused: path B on a pull request that changes a reserved path",
+      "state": "BEHIND",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "verb": "update",
+      "files": {
+        "text": "[{\"filename\":\"profiles/magent/deny.json\"}]",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not update #7: it is yours, and it changes profiles/magent/deny.json, which RESERVED_PATHS keeps for the maintainer (pattern profiles/*/deny.json). The maintainer has to merge it.",
+        "stdout_empty": true,
+        "put": false
+      }
+    },
+    {
+      "name": "path B refused: the check runs of the head could not be read",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "gh: Server Error (HTTP 502)",
+        "rc": 1
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the check runs of {head8}, and --admin would merge #7 past any required check nobody read:",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: the commit statuses of the head could not be read",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "statuses": {
+        "text": "gh: Server Error (HTTP 502)",
+        "rc": 1
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the commit statuses of {head8}, and --admin would merge #7 past any required check nobody read:",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "review path: an approval by the gate account at the head on a base that requires 1",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "decision": "APPROVED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: approved, 1 checks pass, 0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+          "  merged #7"
+        ],
+        "gh_lacks": [
+          "isDraft",
+          "--admin",
+          "protection"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch"
+        ]
+      }
+    },
+    {
+      "name": "review path: on a base that requires no review, reviewDecision is empty and the gate account's approval at the head is enough",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: approved, 1 checks pass, 0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch"
+        ]
+      }
+    },
+    {
+      "name": "review path: a later push of no production file, approved again at the head, merges on the old receipt",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "decision": "APPROVED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "receipt": "moved-docs",
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{verified}\"}\n{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch"
+        ]
+      }
+    },
+    {
+      "name": "review refused: approval at an older head, on a base that requires 1",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "decision": "APPROVED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "receipt": "moved-docs",
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{verified}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: testuser has no standing approval of #7 at {head8}. An approval of an older head, somebody else's approval, or a later change request does not count.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "review refused: approval at an older head, on a base that requires no review",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "receipt": "moved-docs",
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{verified}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: testuser has no standing approval of #7 at {head8}. An approval of an older head, somebody else's approval, or a later change request does not count.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "review refused: a change request by somebody else at the head, on a base that requires no review",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{head}\"}\n{\"user\":{\"login\":\"bob\"},\"state\":\"CHANGES_REQUESTED\",\"commit_id\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: a review at {head8} asks for changes. Answer that review first.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "review refused: the reviews could not be read a second time, to look for a change request at the head",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "reviews_seq": [
+        {
+          "text": "{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{head}\"}",
+          "rc": 0
+        },
+        {
+          "text": "gh: Server Error (HTTP 502)",
+          "rc": 1
+        }
+      ],
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the reviews of #7, so I cannot tell whether a review at {head8} asks for changes, and will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "review path: a change request at an older head does not stop the approval at the head",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"bob\"},\"state\":\"CHANGES_REQUESTED\",\"commit_id\":\"1111111111111111111111111111111111111111\"}\n{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: approved, 1 checks pass, 0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch"
+        ]
+      }
+    },
+    {
+      "name": "review refused: somebody else's approval at the head does not count",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"bob\"},\"state\":\"APPROVED\",\"commit_id\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: testuser has no standing approval of #7 at {head8}. An approval of an older head, somebody else's approval, or a later change request does not count.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "review refused: a change request by the gate account after its approval",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "decision": "APPROVED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{head}\"}\n{\"user\":{\"login\":\"testuser\"},\"state\":\"CHANGES_REQUESTED\",\"commit_id\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: testuser has no standing approval of #7 at {head8}. An approval of an older head, somebody else's approval, or a later change request does not count.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "review refused: the reviews could not be read",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "decision": "APPROVED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "reviews": {
+        "text": "gh: Server Error (HTTP 502)",
+        "rc": 1
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the reviews of #7, so I cannot say testuser approved {head8}. Refusing.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "review refused: a base that requires 1 still needs reviewDecision APPROVED, and an empty one is not",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "decision": "",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7 reviewDecision is '', not APPROVED",
+        "gh_lacks": [
+          "isDraft"
+        ],
+        "merge": null
+      }
+    },
+    {
+      "name": "review refused: the branch protection could not be read, where an empty decision needs it",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "decision": "",
+      "protection": {
+        "text": "gh: Server Error (HTTP 502)",
+        "rc": 1
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the branch protection of main, so I cannot tell how many approving reviews it requires and will not merge #7:",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: another author still needs APPROVED",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7 reviewDecision is '', not APPROVED",
+        "gh_lacks": [
+          "isDraft"
+        ],
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: another author's REVIEW_REQUIRED, even on a base that requires no review",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "decision": "REVIEW_REQUIRED",
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7 reviewDecision is 'REVIEW_REQUIRED', not APPROVED",
+        "gh_lacks": [
+          "isDraft",
+          "protection"
+        ],
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: a login that only starts with the account's is another author",
+      "author": {
+        "text": "testuser2",
+        "rc": 0
+      },
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7 reviewDecision is '', not APPROVED",
+        "gh_lacks": [
+          "isDraft"
+        ],
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: an author that could not be read is nobody's own",
+      "author": {
+        "text": "",
+        "rc": 0
+      },
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7 reviewDecision is '', not APPROVED",
+        "gh_lacks": [
+          "isDraft"
+        ],
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: a pull request of yours with a change request in reviewDecision keeps the old refusal",
+      "decision": "CHANGES_REQUESTED",
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7 reviewDecision is 'CHANGES_REQUESTED', not APPROVED",
+        "gh_lacks": [
+          "isDraft"
+        ],
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: a pull request of yours that somebody else approved still takes path A or B and needs the label",
+      "decision": "APPROVED",
+      "own": [
+        {
+          "text": "{\"isDraft\":false,\"labels\":[]}",
+          "rc": 0
+        }
+      ],
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours and does not carry the ready-to-merge label, which is how you say it is finished. Add the label when it is.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: no ready-to-merge label",
+      "own": [
+        {
+          "text": "{\"isDraft\":false,\"labels\":[{\"name\":\"bug\"}]}",
+          "rc": 0
+        }
+      ],
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours and does not carry the ready-to-merge label, which is how you say it is finished. Add the label when it is.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: a draft",
+      "own": [
+        {
+          "text": "{\"isDraft\":true,\"labels\":[{\"name\":\"ready-to-merge\"}]}",
+          "rc": 0
+        }
+      ],
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours and still a draft. Mark it ready for review when it is.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: the draft flag and the labels could not be read",
+      "own": [
+        {
+          "text": "{\"isDraft\":false,\"labels\":{}}",
+          "rc": 0
+        }
+      ],
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read whether #7 is a draft or carries the ready-to-merge label, so I will not merge a pull request of yours on it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: a review at the head asks for changes",
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"alice\"},\"state\":\"CHANGES_REQUESTED\",\"commit_id\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours and a review at {head8} asks for changes. Answer that review first.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: the reviews could not be read",
+      "reviews": {
+        "text": "gh: Server Error (HTTP 502)",
+        "rc": 1
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the reviews of #7, so I cannot tell whether a review at {head8} asks for changes, and will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: no receipt",
+      "receipt": "none",
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: no verification receipt for #7. Prove the guard bites, then: maintainer-merge receipt 7 <sha> '<proof>'",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: production code moved after the receipt",
+      "receipt": "moved-prod",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "decision": "APPROVED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: production code changed since the verified head {verified}:",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: a pull request of yours on a receipt earned before a later commit, though it touched no production file",
+      "receipt": "moved-docs",
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and its receipt was earned at {verified8}, not at its head {head8}. A pull request of yours takes only a receipt earned at its head, so verify it again.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "update refused: a pull request of yours on a receipt earned before a later commit",
+      "verb": "update",
+      "state": "BEHIND",
+      "receipt": "moved-docs",
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not update #7: it is yours, and its receipt was earned at {verified8}, not at its head {head8}. A pull request of yours takes only a receipt earned at its head, so verify it again.",
+        "stdout_empty": true,
+        "put": false
+      }
+    },
+    {
+      "name": "refused: another account pushed to the branch of a pull request of yours",
+      "activity": {
+        "text": "{\"type\":\"push\",\"actor\":\"testuser\",\"after\":\"{head}\"}\n{\"type\":\"push\",\"actor\":\"mallory\",\"after\":\"1111111111111111111111111111111111111111\"}\n{\"type\":\"branch_creation\",\"actor\":\"testuser\",\"after\":\"2222222222222222222222222222222222222222\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and mallory pushed to its branch (push to 11111111), not testuser. Somebody else may have pushed to it, so the maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: a commit that names you as author and committer, pushed by another account",
+      "activity": {
+        "text": "{\"type\":\"push\",\"actor\":\"mallory\",\"after\":\"{head}\"}\n{\"type\":\"branch_creation\",\"actor\":\"testuser\",\"after\":\"1111111111111111111111111111111111111111\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and mallory pushed to its branch (push to {head8}), not testuser. Somebody else may have pushed to it, so the maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: a force push by another account",
+      "activity": {
+        "text": "{\"type\":\"force_push\",\"actor\":\"mallory\",\"after\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and mallory pushed to its branch (force_push to {head8}), not testuser. Somebody else may have pushed to it, so the maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: a push GitHub links to no account",
+      "activity": {
+        "text": "{\"type\":\"push\",\"actor\":null,\"after\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and nobody GitHub knows pushed to its branch (push to {head8}), not testuser. Somebody else may have pushed to it, so the maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path A: every push to the branch was yours, an Update branch among them",
+      "activity": {
+        "text": "{\"type\":\"push\",\"actor\":\"TestUser\",\"after\":\"{head}\"}\n{\"type\":\"push\",\"actor\":\"testuser\",\"after\":\"1111111111111111111111111111111111111111\"}\n{\"type\":\"branch_creation\",\"actor\":\"testuser\",\"after\":\"2222222222222222222222222222222222222222\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: yours, labelled ready-to-merge, and main requires no approving review; 1 checks pass, 0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+          "  merged #7"
+        ],
+        "merge": [
+          "--squash",
+          "--delete-branch"
+        ]
+      }
+    },
+    {
+      "name": "refused: the pushes to the branch of a pull request of yours end before its head",
+      "activity": {
+        "text": "{\"type\":\"push\",\"actor\":\"testuser\",\"after\":\"1111111111111111111111111111111111111111\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read who pushed to the branch of #7 up to {head8}, so I will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: the branch of a pull request of yours was deleted after its last push",
+      "activity": {
+        "text": "{\"type\":\"branch_deletion\",\"actor\":\"testuser\",\"after\":\"0000000000000000000000000000000000000000\"}\n{\"type\":\"push\",\"actor\":\"testuser\",\"after\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read who pushed to the branch of #7 up to {head8}, so I will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: no push to the branch of a pull request of yours is listed",
+      "activity": {
+        "text": "",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read who pushed to the branch of #7 up to {head8}, so I will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: who pushed to the branch of a pull request of yours could not be read",
+      "activity": {
+        "text": "gh: Server Error (HTTP 502)",
+        "rc": 1
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read who pushed to the branch of #7 up to {head8}, so I will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: the branch of a pull request of yours could not be read",
+      "head_ref": {
+        "text": "gh: Server Error (HTTP 502)",
+        "rc": 1
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the branch of #7, so I cannot tell who pushed to it and will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: a pull request of yours from a branch in another repository",
+      "head_ref": {
+        "text": "{\"headRefName\":\"feat/x\",\"isCrossRepository\":true}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, but its branch lives in another repository, where I cannot read who pushed to it. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "update refused: a change request by somebody else at the head, on a base that requires no review",
+      "verb": "update",
+      "state": "BEHIND",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{head}\"}\n{\"user\":{\"login\":\"bob\"},\"state\":\"CHANGES_REQUESTED\",\"commit_id\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not update #7: a review at {head8} asks for changes. Answer that review first.",
+        "stdout_empty": true,
+        "put": false
+      }
+    },
+    {
+      "name": "update refused: another account pushed to the branch of a pull request of yours",
+      "verb": "update",
+      "state": "BEHIND",
+      "activity": {
+        "text": "{\"type\":\"push\",\"actor\":\"mallory\",\"after\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not update #7: it is yours, and mallory pushed to its branch (push to {head8}), not testuser. Somebody else may have pushed to it, so the maintainer has to merge it.",
+        "stdout_empty": true,
+        "put": false
+      }
+    },
+    {
+      "name": "refused: the base branch could not be read",
+      "base": {
+        "text": "",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the base branch of #7, so I cannot tell how many approving reviews it requires and will not merge it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: the branch protection could not be read",
+      "protection": {
+        "text": "gh: Server Error (HTTP 502)",
+        "rc": 1
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the branch protection of main, so I cannot tell how many approving reviews it requires and will not merge #7:",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: a review requirement with no count is not an answer",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"dismiss_stale_reviews\":false},\"enforce_admins\":{\"enabled\":false}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the branch protection of main, so I cannot tell how many approving reviews it requires and will not merge #7:",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: the rules of the branch could not be read",
+      "rules": {
+        "text": "gh: Server Error (HTTP 502)",
+        "rc": 1
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the rules of main, so I cannot tell how many approving reviews they require and will not merge #7:",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: protection says 0, a ruleset says 1 and exempts nobody",
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and ruleset 9 requires 1 approving review(s) on main and lists neither the admin role nor testuser as a bypass actor. Somebody else has to approve it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: protection says 1 and enforces it on admins, the rules say 0",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":true},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and the branch protection of main requires 1 approving review(s) and enforces them on admins too. Somebody else has to approve it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: the gate account is not an admin",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "admin": {
+        "text": "false",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, main requires 1 approving review(s) (branch protection 1, rules 0), and testuser is not an admin of o/r, so nothing exempts it. Somebody else has to approve it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: whether the account is an admin could not be read",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "admin": {
+        "text": "",
+        "rc": 1
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read whether testuser is an admin of o/r, so I will not merge #7 past the 1 approving review(s) main requires",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: whether the protection exempts admins could not be read",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read whether the branch protection of main exempts admins, so I will not merge #7 past its 1 approving review(s)",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: the ruleset could not be read",
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "gh: Not Found (HTTP 404)",
+          "rc": 1
+        }
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read ruleset 9 of o/r, so I cannot tell whether it exempts testuser and will not merge #7:",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: a ruleset lists another account, not this one",
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":17,\"actor_type\":\"User\",\"bypass_mode\":\"always\"}]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and ruleset 9 requires 1 approving review(s) on main and lists neither the admin role nor testuser as a bypass actor. Somebody else has to approve it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: a ruleset that lets another repository role bypass it exempts nobody",
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":4,\"actor_type\":\"RepositoryRole\",\"bypass_mode\":\"always\"}]",
+          "rc": 0
+        }
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours, and ruleset 9 requires 1 approving review(s) on main and lists neither the admin role nor testuser as a bypass actor. Somebody else has to approve it.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: the account's id could not be read",
+      "rules": {
+        "text": "{\"type\":\"pull_request\",\"ruleset_id\":9,\"parameters\":{\"required_approving_review_count\":1}}",
+        "rc": 0
+      },
+      "rulesets": {
+        "9": {
+          "text": "[{\"actor_id\":4242,\"actor_type\":\"User\",\"bypass_mode\":\"always\"}]",
+          "rc": 0
+        }
+      },
+      "user_id": {
+        "text": "",
+        "rc": 1
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: could not read the id of testuser, so I cannot tell whether ruleset 9 lists it as a bypass actor and will not merge #7",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: path A does not take a BLOCKED pull request",
+      "state": "BLOCKED",
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7 is BLOCKED: a required review or check is missing",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "refused: the label came off after the checks, so the merge stops",
+      "own": [
+        {
+          "text": "{\"isDraft\":false,\"labels\":[{\"name\":\"ready-to-merge\"}]}",
+          "rc": 0
+        },
+        {
+          "text": "{\"isDraft\":false,\"labels\":[]}",
+          "rc": 0
+        }
+      ],
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: it is yours and does not carry the ready-to-merge label, which is how you say it is finished. Add the label when it is.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: another actor holds the merge window, so the checks of the head are not read before it",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "{\"app_id\":15368,\"conclusion\":null,\"name\":\"ci\",\"status\":\"in_progress\"}",
+        "rc": 0
+      },
+      "window": "held",
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: another actor holds the merge window.",
+        "stdout_empty": true,
+        "gh_lacks": [
+          "check-runs"
+        ],
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: another actor holds the merge window, so the label is not read again before it",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "own": [
+        {
+          "text": "{\"isDraft\":false,\"labels\":[{\"name\":\"ready-to-merge\"}]}",
+          "rc": 0
+        },
+        {
+          "text": "{\"isDraft\":false,\"labels\":[]}",
+          "rc": 0
+        }
+      ],
+      "window": "held",
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: another actor holds the merge window.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path A refused: another actor holds the merge window, so the label is not read again before it",
+      "own": [
+        {
+          "text": "{\"isDraft\":false,\"labels\":[{\"name\":\"ready-to-merge\"}]}",
+          "rc": 0
+        },
+        {
+          "text": "{\"isDraft\":false,\"labels\":[]}",
+          "rc": 0
+        }
+      ],
+      "window": "held",
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not merge #7: another actor holds the merge window.",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "update path A: a BEHIND pull request of yours is updated, and nothing is said about a dismissed approval",
+      "verb": "update",
+      "state": "BEHIND",
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: BEHIND, yours, labelled ready-to-merge, and main requires no approving review; receipt valid, no other lease",
+          "  #7 is yours: no approval stood, so the update dismissed none"
+        ],
+        "stdout_lacks": [
+          "reviewDecision",
+          "re-posted"
+        ],
+        "put": true
+      }
+    },
+    {
+      "name": "update path B: POST=off says what it would do and updates nothing",
+      "verb": "update",
+      "post": "off",
+      "state": "BEHIND",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: BEHIND, yours, labelled ready-to-merge, and main requires 1 approving review(s), which testuser bypasses as an admin; receipt valid, no other lease",
+          "  POST=off: every condition holds and the branch is NOT being updated"
+        ],
+        "put": false
+      }
+    },
+    {
+      "name": "update review path: on a base that requires no review, the gate account's approval at the head is enough",
+      "verb": "update",
+      "state": "BEHIND",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"{head}\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 0,
+        "stdout_has": [
+          "  #7: BEHIND, approved by testuser at {head8}, receipt valid, no other lease"
+        ],
+        "put": true
+      }
+    },
+    {
+      "name": "update refused: an approval at an older head",
+      "verb": "update",
+      "state": "BEHIND",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "decision": "APPROVED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "reviews": {
+        "text": "{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"1111111111111111111111111111111111111111\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: testuser has no standing approval of #7 at {head8}. An approval of an older head, somebody else's approval, or a later change request does not count.",
+        "stdout_empty": true,
+        "put": false
+      }
+    },
+    {
+      "name": "update refused: another author still needs APPROVED",
+      "verb": "update",
+      "state": "BEHIND",
+      "author": {
+        "text": "alice",
+        "rc": 0
+      },
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7 reviewDecision is '', not APPROVED. An unapproved pull request is not waiting only for Update branch.",
+        "stdout_empty": true,
+        "put": false
+      }
+    },
+    {
+      "name": "update refused: no ready-to-merge label",
+      "verb": "update",
+      "state": "BEHIND",
+      "own": [
+        {
+          "text": "{\"isDraft\":false,\"labels\":[]}",
+          "rc": 0
+        }
+      ],
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not update #7: it is yours and does not carry the ready-to-merge label, which is how you say it is finished. Add the label when it is.",
+        "stdout_empty": true,
+        "put": false
+      }
+    },
+    {
+      "name": "update refused: a pull request of yours that is not BEHIND is not this verb's",
+      "verb": "update",
+      "state": "BLOCKED",
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7 mergeStateStatus is 'BLOCKED', not BEHIND, so Update branch is not what is missing. Refusing.",
+        "stdout_empty": true,
+        "put": false
+      }
+    },
+    {
+      "name": "update refused: the gate account is not an admin",
+      "verb": "update",
+      "state": "BEHIND",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "admin": {
+        "text": "false",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not update #7: it is yours, main requires 1 approving review(s) (branch protection 1, rules 0), and testuser is not an admin of o/r, so nothing exempts it. Somebody else has to approve it.",
+        "stdout_empty": true,
+        "put": false
+      }
+    },
+    {
+      "name": "update refused: path B on a base with a rule --admin would skip",
+      "verb": "update",
+      "state": "BEHIND",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "rules": {
+        "text": "{\"type\":\"code_scanning\",\"ruleset_id\":9,\"parameters\":{\"code_scanning_tools\":[]}}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 3,
+        "stderr_first": "maintainer-merge: will not update #7: it is yours, and code_scanning in the rules of main is a rule --admin would skip. The maintainer has to merge it.",
+        "stdout_empty": true,
+        "put": false
+      }
+    }
+  ]
+}

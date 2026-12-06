@@ -112,6 +112,67 @@ middle digit.
   `bin/maintainer-doctor`, `mx-doctor`, `lib/run.sh` and `mx-run` call them. Two runs that start in the same
   second can both pass the rate limit and raise one popup each.
 
+- **`merge` and `update` take a pull request of the gate account's own, and check whose approval stands.** ([#331](https://github.com/agentsmith-tools/maintainer-agent/issues/331), [#356](https://github.com/agentsmith-tools/maintainer-agent/issues/356))
+  GitHub does not let an account approve its own pull request, and the gate required `reviewDecision` to be
+  `APPROVED`, so every pull request I opened went around it with `gh pr merge --admin` and no receipt (#329
+  did). One function, `approval_route`, now decides the requirement for both verbs, in `bin/maintainer-merge`
+  and in `rust/crates/mx-gate`, from the base branch read live: its classic protection and every rule GitHub
+  applies to it (`gh api repos/<slug>/rules/branches/<base>`). A 404 "Branch not protected" is no protection;
+  any other failure, or an answer that does not parse, refuses.
+  - Somebody else's pull request: the gate account's latest review must approve the head, in `merge` as it
+    already did in `update`. On a base that requires a review, `reviewDecision` must also be `APPROVED`. On a
+    base that requires none, GitHub leaves `reviewDecision` empty whoever approved (all 35 merged
+    dllm-labs/mojo-dllm pull requests with an approving review read empty on 2026-12-01), so an empty decision
+    passes there and the approval at the head is what the gate asks for, provided no review at the head asks
+    for changes: GitHub weighs no review where the decision is empty, so the gate reads them itself.
+    This also ties the approval to the head, the third part of [#355](https://github.com/agentsmith-tools/maintainer-agent/issues/355):
+    `merge` no longer reads `reviewDecision` alone. Parts 1 and 2 of #355 are not in this change.
+  - A pull request whose author is the login `gh api user` prints: not a draft, labelled `ready-to-merge`
+    (read again after the checks), no review at the head asking for changes, a branch in this repository,
+    and every push to that branch made by the gate account, read from the actor of each push, creation and
+    force push in `gh api repos/<slug>/activity?ref=refs/heads/<branch>`. The author and committer of a
+    commit are text anyone can write, so the gate does not read them. The newest activity must have left
+    the head; anything else, or an answer that cannot be read, refuses. Its receipt must be earned at its head: the docs-only carry-over that somebody else's pull
+    request keeps covers a commit through the approval at the head, and nobody approves one of mine. Path A: the base requires
+    no approving review. Path B: the base requires reviews and `--admin` stands in for them, which GitHub
+    honours past every rule an admin may bypass. So path B refuses with exit 3 when the base has any other
+    such rule: a rule type outside `creation`, `deletion`, `non_fast_forward`, `required_linear_history`,
+    `pull_request` and `required_status_checks` (`merge_queue` and `code_scanning` among them), a
+    `pull_request` rule that asks for resolved threads, a code owner, an approval of the last push by somebody
+    else, another approval of unattributed changes or named reviewers, that does not allow a squash merge, or
+    that has a parameter the gate does not know, a `required_status_checks` rule that
+    asks for a branch up to date, classic protection that asks for resolved conversations, a code owner, an
+    approval of the last push by somebody else, a review setting outside the six the gate knows, a
+    locked branch, a branch up to date (`strict`), signed commits or push restrictions, and any classic
+    setting the gate does not know. Otherwise the account must be an admin that every source of the
+    requirement exempts, and every check the protection and the rules require must have reported at the head
+    and ended success, neutral or skipped; a check bound to an app counts only from that app, and a commit
+    status stands in only for a check bound to none. `merge` reads the rules again before the merge window
+    and refuses path B when that read finds a merge queue. `BLOCKED` is the only state path B adds.
+  - Path B never merges a pull request that touches a path the profile reserves. `--admin` stands in for a
+    reviewer, so nobody reads what it merges. `RESERVED_PATHS` in `profile.env` lists the paths the maintainer
+    keeps (no default: a profile that lists none gets no path B merge). CODEOWNERS of each shipped profile
+    names `*` as well as special cases, so every code path needs review: the three profiles reserve all
+    code, build, deploy, hook, CI and test paths and leave docs, changelog and assets open to path B, and
+    each list carries a `# reason:` comment.
+    `merge` and `update` read every changed file of the pull request from GitHub in full, as
+    `approve-runs` does: a rename counts through its `previous_filename`, paths compare in lower case in their
+    raw and their normalised spelling, and the head is read again after the files, so a push in between
+    cannot swap the diff. A reserved path exits 3 and names the path and the pattern. An unset list, a head
+    that moved, a count of no changed file, overlapping pages and a list shorter than the count GitHub gives
+    exit 1. Path A reads no file: no rule is bypassed there.
+  - The reads that decide path B sit next to the merge. `merge` takes the merge window first, then reads the
+    `ready-to-merge` label again and, on path B, the check runs and commit statuses of the head, so the wait
+    for the window cannot age them and the required checks are the last thing read before `gh pr merge`.
+    Another actor's window refuses before either read.
+  - Every refusal exits 3 when a fact says no and 1 when a fact could not be read. The 35 new ones are typed
+    `OwnRefusal` variants whose text `anchor.rs` matches against their bash lines. The table of the issue
+    (`tests/characterization/own-pr.json`, 147 rows, with its count checked) runs against both gates: `gate-own-pr.sh` for the bash
+    and `own_tests.rs` for the Rust, with `gh` faked.
+  - The `ready-to-merge` label has to exist in a repository before a pull request can carry it; the gate does
+    not create it. While the runner works as the owner's account it can add the label itself, so the label
+    records that a pull request is finished and proves nothing about who said so.
+
 - **`approve-runs` in the Rust gate.** ([#316](https://github.com/agentsmith-tools/maintainer-agent/issues/316))
   `rust/crates/mx-gate` now has `approve-runs <pr> <sha>` with the same checks in the same order, exit codes
   (3 needs the maintainer, 1 could not finish the check, 64 usage) and message bytes as the bash verb. Each of

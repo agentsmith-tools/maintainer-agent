@@ -132,6 +132,19 @@ if [[ "$*" =~ ^api\ -X\ POST\ repos/[^/]+/[^/]+/actions/runs/[0-9]+/approve$ ]];
 elif [[ "$*" =~ ^api\ --paginate\ repos/[^/]+/[^/]+/actions/runs\? ]]; then key="api-runs"
 elif [[ "$*" =~ ^api\ --paginate\ repos/[^/]+/[^/]+/pulls/[0-9]+/files\? ]]; then key="api-files"
 elif [[ "$*" =~ ^api\ repos/[^/]+/[^/]+/pulls/[0-9]+$ ]]; then key="api-pull"
+# The reads of issue 331, which decide how the approval requirement of a pull request is met: the
+# classic protection of the base branch and every rule on it, whether the account is an admin that
+# both exempt, and the check runs and commit statuses at the head that path B compares with the
+# required checks. Each is its own key, because most of them share a two-word prefix with a call
+# above or below.
+elif [[ "$*" =~ ^api\ repos/[^/]+/[^/]+/branches/[^/]+/protection$ ]]; then key="api-protection"
+elif [[ "$*" =~ ^api\ repos/[^/]+/[^/]+/rulesets/([0-9]+)\ --jq\ \.bypass_actors$ ]]; then key="api-ruleset.${BASH_REMATCH[1]}"
+elif [[ "$*" =~ ^api\ --paginate\ repos/[^/]+/[^/]+/rules/branches/[^\ ]+\ --jq\ \.\[\]$ ]]; then key="api-rules-all"
+elif [[ "$*" =~ ^api\ repos/[^/]+/[^/]+\ --jq\ \.permissions\.admin$ ]]; then key="api-repo-admin"
+elif [[ "$*" =~ ^api\ user\ --jq\ \.id$ ]]; then key="api-user-id"
+elif [[ "$*" =~ ^api\ --paginate\ repos/[^/]+/[^/]+/commits/[0-9a-f]{40}/check-runs\?per_page=100\  ]]; then key="api-check-runs"
+elif [[ "$*" =~ ^api\ --paginate\ repos/[^/]+/[^/]+/commits/[0-9a-f]{40}/status\?per_page=100\  ]]; then key="api-statuses"
+elif [[ "$*" =~ ^api\ --paginate\ repos/[^/]+/[^/]+/activity\?ref=[^\ ]+\ --jq\  ]]; then key="api-activity"
 else
     case "${1:-} ${2:-}" in
         "auth switch") key="auth-switch" ;;
@@ -179,13 +192,16 @@ case "$key" in
         ;;
 esac
 # A call that is answered differently each time it is made (the read-back of an update) has one
-# file per call, KEY.out.1, KEY.out.2, ...; the last one answers every call after it.
+# file per call, KEY.out.1, KEY.out.2, ...; the last one answers every call after it. The exit code
+# follows the same rule with KEY.rc.1, KEY.rc.2, ..., and KEY.rc when there is none.
 n=$(( $(cat "$d/$key.count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/$key.count"
 f="$d/$key.out"
+m="$n"
 while [ "$n" -gt 0 ]; do [ -e "$d/$key.out.$n" ] && { f="$d/$key.out.$n"; break; }; n=$((n - 1)); done
 [ -e "$f" ] && cat "$f"
 [ -e "$d/$key.err" ] && cat "$d/$key.err" >&2
 rc=0; [ -e "$d/$key.rc" ] && rc="$(cat "$d/$key.rc")"
+while [ "$m" -gt 0 ]; do [ -e "$d/$key.rc.$m" ] && { rc="$(cat "$d/$key.rc.$m")"; break; }; m=$((m - 1)); done
 exit "$rc"
 STUB
     # flock: exits with the code in flock.rc (default 0) and logs its argv.
@@ -289,15 +305,22 @@ cz_gh() {
 cz_gh_seq() {
     if [ -n "$3" ]; then printf '%s\n' "$3" > "$CZ_CASE/gh/$1.out.$2"; else : > "$CZ_CASE/gh/$1.out.$2"; fi
 }
+cz_gh_seq_rc() { printf '%s' "$3" > "$CZ_CASE/gh/$1.rc.$2"; }  # KEY N RC: the exit code of the Nth call
 
-# cz_gh_baseline HEAD: a pull request that merges: approved, clean, one passing
-# check, closing nothing, at head HEAD.
+# cz_gh_baseline HEAD: a pull request that merges: alice opened it, testuser approved it at HEAD
+# and nobody else asked for changes, so reviewDecision is APPROVED; it is clean, has one passing
+# check, closes nothing, and its base branch main has no classic protection and no rules beyond the
+# merge-queue question below.
 cz_gh_baseline() {
     cz_gh auth-switch ""
     cz_gh api-user "testuser"
     cz_gh pr-view.headRefOid "$1"
     cz_gh pr-view.mergeStateStatus CLEAN
     cz_gh pr-view.reviewDecision APPROVED
+    cz_gh pr-view.author alice
+    cz_gh api-reviews "$(printf '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"%s"}' "$1")"
+    cz_gh api-protection '{"message":"Branch not protected","status":"404"}gh: Branch not protected (HTTP 404)' 1
+    cz_gh api-rules-all ""
     cz_gh pr-view.closingIssuesReferences ""
     cz_gh pr-view.baseRefName main
     cz_gh api-rules "$(printf 'deletion\nnon_fast_forward\npull_request\nrequired_status_checks')"

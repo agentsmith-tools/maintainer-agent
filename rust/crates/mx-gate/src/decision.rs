@@ -1201,6 +1201,7 @@ pub(crate) mod tests {
     fn all_texts() -> Vec<String> {
         let mut all: Vec<String> = samples().into_iter().map(|(_, text)| text).collect();
         all.extend(crate::update::samples().into_iter().map(|(_, text)| text));
+        all.extend(crate::own::samples().into_iter().map(|(_, text)| text));
         all.extend(crate::approve::samples().into_iter().map(|(_, text)| text));
         all.extend(crate::verify::samples().into_iter().map(|(_, text)| text));
         all.extend(crate::progress::samples().into_iter().map(|(_, text)| text));

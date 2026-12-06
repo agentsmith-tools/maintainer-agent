@@ -160,6 +160,9 @@ case "$*" in
   *'auth switch'*) exit 0 ;;
   *'api user'*) echo testuser ;;
   *'--json files'*) echo prog.sh ;;
+  *'--json author --jq .author.login') echo alice ;;
+  *'/branches/main/protection') echo '{{"message":"Branch not protected"}}'; echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;
+  *'/reviews --jq .[]') printf '{{"user":{{"login":"testuser"}},"state":"APPROVED","commit_id":"%s"}}\n' "$(cat '{head}')" ;;
   *headRefOid*) cat '{head}' ;;
   *baseRefName*) echo main ;;
   *mergeStateStatus*) echo CLEAN ;;

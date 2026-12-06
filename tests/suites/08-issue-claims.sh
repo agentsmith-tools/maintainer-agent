@@ -563,6 +563,7 @@ case "\$*" in
   *'auth switch'*) exit 0;;
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
+  */reviews*) echo '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"$clsha"}';;
   *closingIssuesReferences*) echo 355;;
   *'pr view'*author*) echo newcomer;;
   # The gate asks \`maintainer holders\` before it looks at the label. These
@@ -697,6 +698,7 @@ case "\$*" in
   *'auth switch'*) exit 0;;
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
+  */reviews*) echo '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"$clsha"}';;
   *closingIssuesReferences*) echo 355;;
   *'pr view'*author*) echo ${2:-newcomer};;
   *issues/355/comments*) echo '$1';;
@@ -819,6 +821,7 @@ case "\$*" in
   *'auth switch'*) exit 0;;
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
+  */reviews*) echo '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"$clsha"}';;
   *closingIssuesReferences*) echo 355;;
   *'pr view'*author*) echo newcomer;;
   *issues/355/comments*) echo '[]';;
@@ -853,6 +856,7 @@ case "\$*" in
   *'auth switch'*) exit 0;;
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
+  */reviews*) echo '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"$clsha"}';;
   *closingIssuesReferences*) echo 355;;
   *'pr view'*author*) echo newcomer;;
   *issues/355/comments*) echo "gh: server error" >&2; exit 1;;
@@ -897,6 +901,7 @@ case "\$*" in
   *'auth switch'*) exit 0;;
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
+  */reviews*) echo '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"$clsha"}';;
   *closingIssuesReferences*) echo 355;;
   *'pr view'*author*) echo newcomer;;
   *issues/355/comments*) echo '[]';;

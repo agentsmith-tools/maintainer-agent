@@ -692,6 +692,7 @@ make_stub gh "case \"\$*\" in
       *'auth switch'*) exit 0;;
       *'api user'*) echo testuser;;
       *reviewDecision*) echo APPROVED;;
+      */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"abcdef1234567890\"}';;
       *headRefOid*) echo abcdef1234567890;;
       *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;
@@ -812,6 +813,7 @@ make_stub gh "case \"\$*\" in
       *'api user'*) echo testuser;;
       *closingIssuesReferences*) echo '';;
       *reviewDecision*) echo APPROVED;;
+      */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"$mnhead\"}';;
       *headRefOid*) echo $mnhead;;
       *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;
@@ -866,6 +868,7 @@ make_stub gh "case \"\$*\" in
       *'api user'*) echo testuser;;
       *closingIssuesReferences*) echo '';;
       *reviewDecision*) echo APPROVED;;
+      */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"$lkhead\"}';;
       *headRefOid*) echo $lkhead;;
       *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;

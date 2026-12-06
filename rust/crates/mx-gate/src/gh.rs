@@ -1,7 +1,8 @@
 //! The `gh` port of the merge gate, and its fake.
 
 use crate::{
-    ApprovableRun, CommitId, IssueNumber, Landing, MergeState, PrFacts, PrNumber, Sha40, SpendToken,
+    ApprovableRun, Bypass, CommitId, IssueNumber, Landing, MergeState, PrFacts, PrNumber, Sha40,
+    SpendToken,
 };
 use mx_core::Fact;
 use mx_ports::Script;
@@ -134,12 +135,14 @@ pub trait GhPort {
     /// with `2>&1`. GitHub answers 422 when the head moved since it was read.
     fn update_branch(&self, pr: &PrNumber, expected_head: &CommitId) -> Result<(), GhFailure>;
 
-    /// `gh pr merge N --repo R --squash [--delete-branch] --match-head-commit <head>`.
+    /// `gh pr merge N --repo R --squash [--delete-branch] [--admin] --match-head-commit <head>`.
     /// Pinned to the head that was checked: without it a push landing between the
     /// production diff and this line is merged unchecked. The head is a
     /// [`CommitId`], so an unreadable head cannot reach here as an empty pin.
     /// `--delete-branch` goes with [`Landing::Direct`] and is left out for [`Landing::Queue`],
-    /// where `gh` refuses it and the call only enqueues.
+    /// where `gh` refuses it and the call only enqueues. `--admin` goes with [`Bypass::Admin`],
+    /// which only path B of a pull request of the gate account's own makes (issue 331); with it
+    /// `gh` merges at once, past the merge queue too.
     /// `gh pr merge`. Spending: it takes a [`SpendToken`], which only `Merger::merge` can make, so
     /// no code holding a port can merge without a `Pr<Mergeable>` (review rv271 F3).
     fn merge(
@@ -147,6 +150,7 @@ pub trait GhPort {
         pr: &PrNumber,
         head: &CommitId,
         landing: Landing,
+        bypass: Bypass,
         spend: SpendToken,
     ) -> Result<(), GhFailure>;
 
@@ -172,6 +176,49 @@ pub trait GhPort {
     /// [`ApprovableRun`], which only [`crate::read_runs`] makes, so no caller can approve a run that
     /// was not classified as this verb's.
     fn approve_run(&self, run: &ApprovableRun) -> Result<(), GhFailure>;
+
+    /// `gh pr view N --repo R --json isDraft,labels` with `2>/dev/null` (`own_ready`): the JSON as
+    /// printed, read by [`crate::own::Readiness::parse`].
+    fn own_facts(&self, pr: &PrNumber) -> Result<String, GhFailure>;
+
+    /// `gh pr view N --repo R --json headRefName,isCrossRepository` with `2>/dev/null`
+    /// (`approval_route`): read by [`crate::own::HeadBranch::parse`].
+    fn head_branch(&self, pr: &PrNumber) -> Result<String, GhFailure>;
+
+    /// `gh api --paginate 'repos/R/activity?ref=refs/heads/B&direction=desc&per_page=100' --jq
+    /// '.[] | {type: .activity_type, actor: .actor.login, after}'` with `2>/dev/null`
+    /// (`approval_route`): every push, creation and deletion of the branch, newest first, read by
+    /// [`crate::own::Pushers::parse`]. `branch` as `gh` printed it; the adapter percent-encodes
+    /// `refs/heads/<branch>`.
+    fn branch_activity(&self, branch: &str) -> Result<String, GhFailure>;
+
+    /// `gh api repos/R/branches/<base>/protection` with `2>&1` (`base_requirement`). Both streams
+    /// either way, because "Branch not protected (HTTP 404)" is the one failure that is an answer.
+    /// `base` as `gh` printed it; the adapter percent-encodes it.
+    fn branch_protection(&self, base: &str) -> Result<String, GhFailure>;
+
+    /// `gh api --paginate repos/R/rules/branches/<base> --jq '.[]'` with `2>&1`
+    /// (`base_requirement`): every rule GitHub applies to the branch, one per line.
+    fn all_rules(&self, base: &str) -> Result<String, GhFailure>;
+
+    /// `gh api repos/R --jq .permissions.admin` with `2>/dev/null`: `true` or `false`.
+    fn repo_admin(&self) -> Result<String, GhFailure>;
+
+    /// `gh api repos/R/rulesets/<id> --jq .bypass_actors` with `2>&1`. The id is a number the rules
+    /// read printed, so nothing but digits reaches the path.
+    fn ruleset_bypass(&self, id: u64) -> Result<String, GhFailure>;
+
+    /// `gh api user --jq .id` with `2>/dev/null`: the id of the account `gh` is signed in as.
+    fn user_id(&self) -> Result<String, GhFailure>;
+
+    /// `gh api --paginate 'repos/R/commits/<head>/check-runs?per_page=100' --jq '.check_runs[] |
+    /// {name, status, conclusion, app_id: .app.id}'` with `2>&1` (`required_at_head`, path B of
+    /// `merge`): one object per line.
+    fn check_runs(&self, head: &CommitId) -> Result<String, GhFailure>;
+
+    /// `gh api --paginate 'repos/R/commits/<head>/status?per_page=100' --jq '.statuses[] |
+    /// {context, state}'` with `2>&1` (`required_at_head`): one object per line.
+    fn commit_statuses(&self, head: &CommitId) -> Result<String, GhFailure>;
 }
 
 /// One call to a [`FakeGh`].
@@ -194,12 +241,22 @@ pub enum GhCall {
     UpdateFacts(PrNumber),
     Reviews(PrNumber),
     UpdateBranch { pr: PrNumber, expected_head: CommitId },
-    Merge { pr: PrNumber, head: CommitId, landing: Landing },
+    Merge { pr: PrNumber, head: CommitId, landing: Landing, bypass: Bypass },
     Diff(PrNumber),
     ApprovePull(PrNumber),
     ApproveFiles(PrNumber),
     ApproveHeldRuns(String),
     ApproveRun(String),
+    OwnFacts(PrNumber),
+    HeadBranch(PrNumber),
+    BranchActivity(String),
+    BranchProtection(String),
+    AllRules(String),
+    RepoAdmin,
+    RulesetBypass(u64),
+    UserId,
+    CheckRuns(CommitId),
+    CommitStatuses(CommitId),
 }
 
 /// The scripted answers to one method.
@@ -255,6 +312,16 @@ pub struct FakeGh {
     approve_files: Slot<Answer<String>>,
     approve_held_runs: Slot<Answer<String>>,
     approve_run: Slot<Answer<()>>,
+    own_facts: Slot<Answer<String>>,
+    head_branch: Slot<Answer<String>>,
+    branch_activity: Slot<Answer<String>>,
+    branch_protection: Slot<Answer<String>>,
+    all_rules: Slot<Answer<String>>,
+    repo_admin: Slot<Answer<String>>,
+    ruleset_bypass: Slot<Answer<String>>,
+    user_id: Slot<Answer<String>>,
+    check_runs: Slot<Answer<String>>,
+    commit_statuses: Slot<Answer<String>>,
 }
 
 /// How a [`Fact`] reads through a port that answers with text: known is the
@@ -428,6 +495,56 @@ impl FakeGh {
     pub fn script_approve_run(&self, s: Script<Answer<()>>) {
         self.approve_run.set(s);
     }
+
+    /// Scripts `own_facts`.
+    pub fn script_own_facts(&self, s: Script<Answer<String>>) {
+        self.own_facts.set(s);
+    }
+
+    /// Scripts `head_branch`.
+    pub fn script_head_branch(&self, s: Script<Answer<String>>) {
+        self.head_branch.set(s);
+    }
+
+    /// Scripts `branch_activity`.
+    pub fn script_branch_activity(&self, s: Script<Answer<String>>) {
+        self.branch_activity.set(s);
+    }
+
+    /// Scripts `branch_protection`.
+    pub fn script_branch_protection(&self, s: Script<Answer<String>>) {
+        self.branch_protection.set(s);
+    }
+
+    /// Scripts `all_rules`.
+    pub fn script_all_rules(&self, s: Script<Answer<String>>) {
+        self.all_rules.set(s);
+    }
+
+    /// Scripts `repo_admin`.
+    pub fn script_repo_admin(&self, s: Script<Answer<String>>) {
+        self.repo_admin.set(s);
+    }
+
+    /// Scripts `ruleset_bypass`.
+    pub fn script_ruleset_bypass(&self, s: Script<Answer<String>>) {
+        self.ruleset_bypass.set(s);
+    }
+
+    /// Scripts `user_id`.
+    pub fn script_user_id(&self, s: Script<Answer<String>>) {
+        self.user_id.set(s);
+    }
+
+    /// Scripts `check_runs`.
+    pub fn script_check_runs(&self, s: Script<Answer<String>>) {
+        self.check_runs.set(s);
+    }
+
+    /// Scripts `commit_statuses`.
+    pub fn script_commit_statuses(&self, s: Script<Answer<String>>) {
+        self.commit_statuses.set(s);
+    }
 }
 
 impl GhPort for FakeGh {
@@ -522,9 +639,10 @@ impl GhPort for FakeGh {
         pr: &PrNumber,
         head: &CommitId,
         landing: Landing,
+        bypass: Bypass,
         _spend: SpendToken,
     ) -> Answer<()> {
-        self.calls.push(GhCall::Merge { pr: pr.clone(), head: head.clone(), landing });
+        self.calls.push(GhCall::Merge { pr: pr.clone(), head: head.clone(), landing, bypass });
         self.merge.next("GhPort::merge")
     }
 
@@ -551,6 +669,56 @@ impl GhPort for FakeGh {
     fn approve_run(&self, run: &ApprovableRun) -> Answer<()> {
         self.calls.push(GhCall::ApproveRun(run.id().as_str().to_string()));
         self.approve_run.next("GhPort::approve_run")
+    }
+
+    fn own_facts(&self, pr: &PrNumber) -> Answer<String> {
+        self.calls.push(GhCall::OwnFacts(pr.clone()));
+        self.own_facts.next("GhPort::own_facts")
+    }
+
+    fn head_branch(&self, pr: &PrNumber) -> Answer<String> {
+        self.calls.push(GhCall::HeadBranch(pr.clone()));
+        self.head_branch.next("GhPort::head_branch")
+    }
+
+    fn branch_activity(&self, branch: &str) -> Answer<String> {
+        self.calls.push(GhCall::BranchActivity(branch.to_string()));
+        self.branch_activity.next("GhPort::branch_activity")
+    }
+
+    fn branch_protection(&self, base: &str) -> Answer<String> {
+        self.calls.push(GhCall::BranchProtection(base.to_string()));
+        self.branch_protection.next("GhPort::branch_protection")
+    }
+
+    fn all_rules(&self, base: &str) -> Answer<String> {
+        self.calls.push(GhCall::AllRules(base.to_string()));
+        self.all_rules.next("GhPort::all_rules")
+    }
+
+    fn repo_admin(&self) -> Answer<String> {
+        self.calls.push(GhCall::RepoAdmin);
+        self.repo_admin.next("GhPort::repo_admin")
+    }
+
+    fn ruleset_bypass(&self, id: u64) -> Answer<String> {
+        self.calls.push(GhCall::RulesetBypass(id));
+        self.ruleset_bypass.next("GhPort::ruleset_bypass")
+    }
+
+    fn user_id(&self) -> Answer<String> {
+        self.calls.push(GhCall::UserId);
+        self.user_id.next("GhPort::user_id")
+    }
+
+    fn check_runs(&self, head: &CommitId) -> Answer<String> {
+        self.calls.push(GhCall::CheckRuns(head.clone()));
+        self.check_runs.next("GhPort::check_runs")
+    }
+
+    fn commit_statuses(&self, head: &CommitId) -> Answer<String> {
+        self.calls.push(GhCall::CommitStatuses(head.clone()));
+        self.commit_statuses.next("GhPort::commit_statuses")
     }
 }
 
@@ -629,13 +797,23 @@ mod tests {
     fn the_merge_call_records_the_head_it_is_pinned_to_and_how_the_branch_takes_a_merge() {
         let gh = FakeGh::new();
         gh.script_merge(Script::always(Ok(())));
-        gh.merge(&pr("7"), &sha(), Landing::Direct, SpendToken::new()).unwrap();
-        gh.merge(&pr("8"), &sha(), Landing::Queue, SpendToken::new()).unwrap();
+        gh.merge(&pr("7"), &sha(), Landing::Direct, Bypass::NotUsed, SpendToken::new()).unwrap();
+        gh.merge(&pr("8"), &sha(), Landing::Queue, Bypass::Admin, SpendToken::new()).unwrap();
         assert_eq!(
             gh.calls(),
             vec![
-                GhCall::Merge { pr: pr("7"), head: sha(), landing: Landing::Direct },
-                GhCall::Merge { pr: pr("8"), head: sha(), landing: Landing::Queue },
+                GhCall::Merge {
+                    pr: pr("7"),
+                    head: sha(),
+                    landing: Landing::Direct,
+                    bypass: Bypass::NotUsed
+                },
+                GhCall::Merge {
+                    pr: pr("8"),
+                    head: sha(),
+                    landing: Landing::Queue,
+                    bypass: Bypass::Admin
+                },
             ]
         );
     }
@@ -708,6 +886,50 @@ mod tests {
     }
 
     #[test]
+    fn the_reads_of_a_pull_request_of_the_gate_accounts_own_are_recorded_with_their_arguments() {
+        let gh = FakeGh::new();
+        for script in [
+            FakeGh::script_own_facts,
+            FakeGh::script_head_branch,
+            FakeGh::script_branch_activity,
+            FakeGh::script_branch_protection,
+            FakeGh::script_all_rules,
+            FakeGh::script_repo_admin,
+            FakeGh::script_ruleset_bypass,
+            FakeGh::script_user_id,
+            FakeGh::script_check_runs,
+            FakeGh::script_commit_statuses,
+        ] {
+            script(&gh, Script::always(Ok("x".into())));
+        }
+        gh.own_facts(&pr("1")).unwrap();
+        gh.head_branch(&pr("2")).unwrap();
+        gh.branch_activity("feat/x").unwrap();
+        gh.branch_protection("release/1.0").unwrap();
+        gh.all_rules("main").unwrap();
+        gh.repo_admin().unwrap();
+        gh.ruleset_bypass(26_109_445).unwrap();
+        gh.user_id().unwrap();
+        gh.check_runs(&sha()).unwrap();
+        gh.commit_statuses(&sha()).unwrap();
+        assert_eq!(
+            gh.calls(),
+            vec![
+                GhCall::OwnFacts(pr("1")),
+                GhCall::HeadBranch(pr("2")),
+                GhCall::BranchActivity("feat/x".into()),
+                GhCall::BranchProtection("release/1.0".into()),
+                GhCall::AllRules("main".into()),
+                GhCall::RepoAdmin,
+                GhCall::RulesetBypass(26_109_445),
+                GhCall::UserId,
+                GhCall::CheckRuns(sha()),
+                GhCall::CommitStatuses(sha()),
+            ]
+        );
+    }
+
+    #[test]
     fn the_update_reads_are_scriptable() {
         let gh = FakeGh::new();
         gh.script_update_facts(Script::always(Ok(UpdateFacts {
@@ -767,7 +989,7 @@ mod tests {
     fn from_facts_leaves_the_write_calls_unscripted() {
         let gh = FakeGh::from_facts(&facts());
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drop(gh.merge(&pr("7"), &sha(), Landing::Direct, SpendToken::new()));
+            drop(gh.merge(&pr("7"), &sha(), Landing::Direct, Bypass::NotUsed, SpendToken::new()));
         }));
         assert!(caught.is_err(), "a merge nobody scripted must not succeed in silence");
     }

@@ -481,6 +481,14 @@ pub fn pull_head(text: &str) -> Option<String> {
     head
 }
 
+/// The head and the number of changed files of `pulls/N`, the two facts the reserved-path read of
+/// issue 331 needs, each with the shape `APPROVE_PY_FACTS` demands. `None` when either is missing.
+#[must_use]
+pub fn pull_head_and_changed(text: &str) -> Option<(String, u64)> {
+    let [head, _, changed, _, _] = pull_rows(text)?;
+    Some((head?, changed?.parse().ok()?))
+}
+
 /// The five rows of `APPROVE_PY_FACTS`, each `Some` only when it has the shape GitHub gives, or `None` when the
 /// python could not walk the document at all (nothing is printed then). Order: head, state, changed_files,
 /// head repository, base repository.

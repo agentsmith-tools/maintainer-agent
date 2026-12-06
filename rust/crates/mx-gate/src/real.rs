@@ -6,8 +6,8 @@
 //! because the black-box suites record the argv of every stub.
 
 use crate::{
-    Account, ApprovableRun, CommitId, DiffFailure, Dirs, GateGit, GateStage, GhFailure, GhPort,
-    Helper, HelperMissing, HoldersFailure, IdentityPort, IssueNumber, Landing, LeaseAnswer,
+    Account, ApprovableRun, Bypass, CommitId, DiffFailure, Dirs, GateGit, GateStage, GhFailure,
+    GhPort, Helper, HelperMissing, HoldersFailure, IdentityPort, IssueNumber, Landing, LeaseAnswer,
     LockError, LockGuard, LockPort, MergeState, PROGRAM, PrNumber, Progress, Review, RuntimeProbe,
     Say, Sha40, SpendToken, StampSource, UpdateFacts, WhoAmI, WindowReleaseFailed, WindowTake,
 };
@@ -163,6 +163,40 @@ impl<'a> RealGh<'a> {
             Err(GhFailure { exit: ran.code, output: ran.merged() })
         }
     }
+
+    /// `x="$(gh ... 2>&1)"` whose answer is parsed: both streams whatever the status, so a word on
+    /// standard error spoils the answer in both gates alike.
+    fn both(&self, args: &[&str]) -> Result<String, GhFailure> {
+        let ran = self.gh(args, GH_TIMEOUT);
+        if ran.ok() {
+            Ok(ran.merged())
+        } else {
+            Err(GhFailure { exit: ran.code, output: ran.merged() })
+        }
+    }
+}
+
+/// `gh api --paginate repos/R/pulls/N/reviews --jq '.[]'` as the bash's python3 reads it: one JSON
+/// value per line (`str.splitlines`, blank lines skipped), and any line that is not JSON makes the
+/// whole answer unreadable (exit 2, as `update_approved_by_me` returns). A value that is not an
+/// object is a review with no user, state or commit: it is nobody's approval and asks for nothing.
+pub(crate) fn parse_reviews(stdout: &str) -> Result<Vec<Review>, GhFailure> {
+    let unreadable = || GhFailure { exit: 2, output: String::new() };
+    let mut reviews = Vec::new();
+    for line in crate::own::python_lines(stdout) {
+        let value: Value = serde_json::from_str(line).map_err(|_| unreadable())?;
+        let user = value.get("user").filter(|u| !u.is_null());
+        let login = user.and_then(|u| u.get("login")).map(|l| match l {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        });
+        reviews.push(Review {
+            user: login.unwrap_or_default(),
+            state: value.get("state").and_then(Value::as_str).unwrap_or_default().to_string(),
+            commit_id: value.get("commit_id").and_then(Value::as_str).map(str::to_string),
+        });
+    }
+    Ok(reviews)
 }
 
 fn lines(text: &str) -> Vec<String> {
@@ -415,25 +449,10 @@ impl GhPort for RealGh<'_> {
             ],
             GH_TIMEOUT,
         );
-        let unreadable = || GhFailure { exit: 2, output: String::new() };
         if !ran.ok() {
-            return Err(unreadable());
+            return Err(GhFailure { exit: 2, output: String::new() });
         }
-        let mut reviews = Vec::new();
-        for line in ran.stdout.lines().filter(|l| !l.trim().is_empty()) {
-            let value: Value = serde_json::from_str(line).map_err(|_| unreadable())?;
-            let user = value.get("user").filter(|u| !u.is_null());
-            let login = user.and_then(|u| u.get("login")).map(|l| match l {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            });
-            reviews.push(Review {
-                user: login.unwrap_or_default(),
-                state: value.get("state").and_then(Value::as_str).unwrap_or_default().to_string(),
-                commit_id: value.get("commit_id").and_then(Value::as_str).map(str::to_string),
-            });
-        }
-        Ok(reviews)
+        parse_reviews(&ran.stdout)
     }
 
     fn update_branch(&self, pr: &PrNumber, expected_head: &CommitId) -> Result<(), GhFailure> {
@@ -456,6 +475,7 @@ impl GhPort for RealGh<'_> {
         pr: &PrNumber,
         head: &CommitId,
         landing: Landing,
+        bypass: Bypass,
         _spend: SpendToken,
     ) -> Result<(), GhFailure> {
         // `gh` refuses --delete-branch on a branch with a merge queue, so the flag goes with
@@ -463,6 +483,9 @@ impl GhPort for RealGh<'_> {
         let mut args = vec!["pr", "merge", pr.as_arg(), "--repo", &self.slug, "--squash"];
         if landing.deletes_branch() {
             args.push("--delete-branch");
+        }
+        if bypass == Bypass::Admin {
+            args.push("--admin");
         }
         args.extend(["--match-head-commit", head.as_str()]);
         let ran = self.gh(&args, MERGE_TIMEOUT);
@@ -514,6 +537,84 @@ impl GhPort for RealGh<'_> {
         let path = format!("repos/{}/actions/runs/{}/approve", self.slug, run.id().as_str());
         let ran = self.gh(&["api", "-X", "POST", &path], GH_TIMEOUT);
         if ran.ok() { Ok(()) } else { Err(GhFailure { exit: ran.code, output: ran.merged() }) }
+    }
+
+    fn own_facts(&self, pr: &PrNumber) -> Result<String, GhFailure> {
+        self.read_json(&[
+            "pr",
+            "view",
+            pr.as_arg(),
+            "--repo",
+            &self.slug,
+            "--json",
+            "isDraft,labels",
+        ])
+    }
+
+    fn head_branch(&self, pr: &PrNumber) -> Result<String, GhFailure> {
+        self.read_json(&[
+            "pr",
+            "view",
+            pr.as_arg(),
+            "--repo",
+            &self.slug,
+            "--json",
+            "headRefName,isCrossRepository",
+        ])
+    }
+
+    fn branch_activity(&self, branch: &str) -> Result<String, GhFailure> {
+        let path = format!(
+            "repos/{}/activity?ref={}&direction=desc&per_page=100",
+            self.slug,
+            crate::encode_branch(&format!("refs/heads/{branch}"))
+        );
+        self.read_json(&[
+            "api",
+            "--paginate",
+            &path,
+            "--jq",
+            ".[] | {type: .activity_type, actor: .actor.login, after}",
+        ])
+    }
+
+    fn branch_protection(&self, base: &str) -> Result<String, GhFailure> {
+        let path =
+            format!("repos/{}/branches/{}/protection", self.slug, crate::encode_branch(base));
+        self.both(&["api", &path])
+    }
+
+    fn all_rules(&self, base: &str) -> Result<String, GhFailure> {
+        let path = format!("repos/{}/rules/branches/{}", self.slug, crate::encode_branch(base));
+        self.both(&["api", "--paginate", &path, "--jq", ".[]"])
+    }
+
+    fn repo_admin(&self) -> Result<String, GhFailure> {
+        self.read_json(&["api", &format!("repos/{}", self.slug), "--jq", ".permissions.admin"])
+    }
+
+    fn ruleset_bypass(&self, id: u64) -> Result<String, GhFailure> {
+        self.both(&["api", &format!("repos/{}/rulesets/{id}", self.slug), "--jq", ".bypass_actors"])
+    }
+
+    fn user_id(&self) -> Result<String, GhFailure> {
+        self.read_json(&["api", "user", "--jq", ".id"])
+    }
+
+    fn check_runs(&self, head: &CommitId) -> Result<String, GhFailure> {
+        let path = format!("repos/{}/commits/{}/check-runs?per_page=100", self.slug, head.as_str());
+        self.both(&[
+            "api",
+            "--paginate",
+            &path,
+            "--jq",
+            ".check_runs[] | {name, status, conclusion, app_id: .app.id}",
+        ])
+    }
+
+    fn commit_statuses(&self, head: &CommitId) -> Result<String, GhFailure> {
+        let path = format!("repos/{}/commits/{}/status?per_page=100", self.slug, head.as_str());
+        self.both(&["api", "--paginate", &path, "--jq", ".statuses[] | {context, state}"])
     }
 }
 

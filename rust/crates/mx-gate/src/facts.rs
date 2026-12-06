@@ -1,6 +1,6 @@
 //! What GitHub says about a pull request, and the checks that turn a fact into a witness.
 
-use crate::{CommitId, GateDecision, PrNumber};
+use crate::{CommitId, GateDecision, PrNumber, Route};
 use mx_core::{Fact, NonEmpty};
 use serde_json::Value;
 
@@ -121,12 +121,28 @@ impl MergeState {
             }
         }
     }
+
+    /// [`MergeState::clear`] for the route of `approved`: on path B (issue 331) `BLOCKED` is the
+    /// missing review the admin bypass stands in for, so it clears too, and `merge` reads the
+    /// required checks again before it merges past them. bash `BLOCKED) [ "$ROUTE" = B ] || die`.
+    pub fn clear_for(&self, approved: &Approved) -> Result<StateClear, GateDecision> {
+        match (self, approved.route()) {
+            (Self::Blocked, Route::AdminBypass { .. }) => {
+                Ok(StateClear { pr: approved.pr.clone() })
+            }
+            _ => self.clear(&approved.pr),
+        }
+    }
 }
 
-/// The witness that the head is approved: `reviewDecision` is exactly `APPROVED`.
+/// The witness that the approval requirement of the head is met (bash `approval_route`): the gate
+/// account approved the head of somebody else's pull request ([`Route::Review`]), or the pull
+/// request is the gate account's own and path A or B of issue 331 holds for it. Only the engine's
+/// own checks build one outside the tests, and the route it carries is what decides `--admin`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Approved {
     pr: PrNumber,
+    route: Route,
 }
 
 impl Approved {
@@ -135,17 +151,31 @@ impl Approved {
     pub fn pr(&self) -> &PrNumber {
         &self.pr
     }
+
+    /// How the requirement was met.
+    #[must_use]
+    pub fn route(&self) -> &Route {
+        &self.route
+    }
 }
 
 impl Approved {
-    /// bash `[ "$review" = "APPROVED" ] || die "#$pr reviewDecision is '$review', not APPROVED"`.
-    /// An empty read is not approval, and neither is `approved`.
-    pub fn from_decision(pr: &PrNumber, review: &str) -> Result<Self, GateDecision> {
+    /// The review route from the decision alone, for the tests of what follows the approval. The
+    /// engine never builds one this way: `reviewDecision` says nothing about whose review it was or
+    /// which commit it approved. An empty read is not approval, and neither is `approved`.
+    #[cfg(test)]
+    pub(crate) fn from_decision(pr: &PrNumber, review: &str) -> Result<Self, GateDecision> {
         if review == "APPROVED" {
-            Ok(Self { pr: pr.clone() })
+            Ok(Self { pr: pr.clone(), route: Route::Review })
         } else {
             Err(GateDecision::NotApproved { pr: pr.clone(), review: review.to_string() })
         }
+    }
+
+    /// Any route, after every check of `approval_route` for it held. Crate-private: only the
+    /// engine, which asked those questions, makes one.
+    pub(crate) fn routed(pr: &PrNumber, route: Route) -> Self {
+        Self { pr: pr.clone(), route }
     }
 }
 
@@ -350,6 +380,26 @@ mod tests {
     fn dirty_and_blocked_have_their_own_refusals() {
         assert_eq!(MergeState::Dirty.clear(&pr()), Err(GateDecision::Dirty { pr: pr() }));
         assert_eq!(MergeState::Blocked.clear(&pr()), Err(GateDecision::Blocked { pr: pr() }));
+        // Only path B lets BLOCKED through: the review route and path A still refuse it.
+        let review = Approved::from_decision(&pr(), "APPROVED").unwrap();
+        let a = Approved::routed(&pr(), Route::NoneRequired { base: "main".into() });
+        let b = Approved::routed(
+            &pr(),
+            Route::AdminBypass { base: "main".into(), required: 1, checks: vec![] },
+        );
+        for refused in [&review, &a] {
+            assert_eq!(
+                MergeState::Blocked.clear_for(refused),
+                Err(GateDecision::Blocked { pr: pr() })
+            );
+        }
+        assert_eq!(MergeState::Blocked.clear_for(&b), Ok(StateClear { pr: pr() }));
+        assert_eq!(
+            MergeState::Dirty.clear_for(&b),
+            Err(GateDecision::Dirty { pr: pr() }),
+            "the bypass stands in for a review, never for a conflict"
+        );
+        assert_eq!(MergeState::Clean.clear_for(&a), Ok(StateClear { pr: pr() }));
     }
 
     #[test]
@@ -396,7 +446,10 @@ mod tests {
 
     #[test]
     fn only_the_exact_word_approved_is_approval() {
-        assert_eq!(Approved::from_decision(&pr(), "APPROVED"), Ok(Approved { pr: pr() }));
+        assert_eq!(
+            Approved::from_decision(&pr(), "APPROVED"),
+            Ok(Approved { pr: pr(), route: Route::Review })
+        );
         for review in ["", "approved", "APPROVED ", "REVIEW_REQUIRED", "CHANGES_REQUESTED", "null"]
         {
             assert_eq!(

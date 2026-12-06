@@ -139,6 +139,7 @@ make_stub gh "case \"\$*\" in
   *baseRefName*) echo main ;;
   *mergeStateStatus*) echo CLEAN ;;
   *reviewDecision*) echo APPROVED ;;
+  */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"$pr_new\"}';;
   *'json files'*) echo crates/x/src/lib.rs ;;
   *closingIssuesReferences*) echo '' ;;
   *'json author'*) echo someone ;;
@@ -173,6 +174,7 @@ make_stub gh "case \"\$*\" in
   *baseRefName*) echo main ;;
   *mergeStateStatus*) echo CLEAN ;;
   *reviewDecision*) echo APPROVED ;;
+  */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"$pr_newer\"}';;
   *'json files'*) echo crates/x/src/lib.rs ;;
   *closingIssuesReferences*) echo '' ;;
   *'json author'*) echo someone ;;

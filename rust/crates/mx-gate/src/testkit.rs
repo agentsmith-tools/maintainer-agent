@@ -3,10 +3,10 @@
 //! the gate then does.
 
 use crate::{
-    Account, ApprovableRun, CommitId, Dirs, Exit, FakeGateGit, FakeGateStage, FakeGh, FakeHelper,
-    FakeIdentity, FakeLockPort, FakeSay, Gate, GateConfig, GhFailure, GhPort, HelperCall, Landing,
-    LeaseAnswer, Ports, Posting, PrNumber, Review, RuntimeProbe, Sha40, SpendToken, StampSource,
-    UpdateFacts, VerifySettings, WhoAmI, WindowTake,
+    Account, ApprovableRun, Bypass, CommitId, Dirs, Exit, FakeGateGit, FakeGateStage, FakeGh,
+    FakeHelper, FakeIdentity, FakeLockPort, FakeSay, Gate, GateConfig, GhFailure, GhPort,
+    HelperCall, Landing, LeaseAnswer, Ports, Posting, PrNumber, Review, RuntimeProbe, Sha40,
+    SpendToken, StampSource, UpdateFacts, VerifySettings, WhoAmI, WindowTake,
 };
 use mx_ports::{EffectLog, FakeClock, FakeFs, Script};
 use mx_receipt::{DependencyFacts, FoldBase, Key, Part, Receipt, Signed, Stamp};
@@ -146,6 +146,7 @@ impl World {
                 queue_wait: Some("1500".into()),
                 approve_runs: Some("0".into()),
                 approve_deny_globs: Some(DEFAULT_DENY_GLOBS.into()),
+                reserved_paths: None,
             },
             gh: FakeGh::new(),
             git: FakeGateGit::new(),
@@ -185,6 +186,19 @@ impl World {
         world.gh.script_head(Script::always(Ok(HEAD.into())));
         world.gh.script_merge_state(Script::always(Ok("CLEAN".into())));
         world.gh.script_review_decision(Script::always(Ok("APPROVED".into())));
+        // alice opened #7 and testuser approved it at HEAD; main has no classic protection and no
+        // rule that asks for a review. A test of the review route changes one of these.
+        world.gh.script_author(Script::always(Ok("alice".into())));
+        world.gh.script_reviews(Script::always(Ok(vec![Review {
+            user: "testuser".into(),
+            state: "APPROVED".into(),
+            commit_id: Some(HEAD.into()),
+        }])));
+        world.gh.script_branch_protection(Script::always(Err(GhFailure {
+            exit: 1,
+            output: r#"{"message":"Branch not protected","status":"404"}gh: Branch not protected (HTTP 404)"#.into(),
+        })));
+        world.gh.script_all_rules(Script::always(Ok(String::new())));
         world.gh.script_closing_issues(Script::always(Ok(Vec::new())));
         world.gh.script_checks(Script::always(Ok(r#"[{"name":"ci","bucket":"pass"}]"#.into())));
         world.gh.script_merge(Script::always(Ok(())));
@@ -202,6 +216,22 @@ impl World {
         world.git.script_rev_parse(Script::always(Ok(HEAD.into())));
         world.receipt(&observed(7, HEAD, "rust", false));
         world
+    }
+
+    /// The latest verdict of the gate account on #7 approves `head`.
+    pub fn approve_at(&self, head: &str) {
+        self.gh.script_reviews(Script::always(Ok(vec![Review {
+            user: "testuser".into(),
+            state: "APPROVED".into(),
+            commit_id: Some(head.into()),
+        }])));
+    }
+
+    /// The base branch requires `n` approving reviews by its classic protection.
+    pub fn require_reviews(&self, n: u64) {
+        self.gh.script_branch_protection(Script::always(Ok(format!(
+            r#"{{"required_pull_request_reviews":{{"required_approving_review_count":{n}}},"enforce_admins":{{"enabled":false}}}}"#
+        ))));
     }
 
     pub fn receipt(&self, receipt: &Receipt<Signed>) {
@@ -376,9 +406,10 @@ impl GhPort for Probe<'_> {
         pr: &PrNumber,
         head: &CommitId,
         landing: Landing,
+        bypass: Bypass,
         spend: SpendToken,
     ) -> Answer<()> {
-        self.world.gh.merge(pr, head, landing, spend)
+        self.world.gh.merge(pr, head, landing, bypass, spend)
     }
 
     fn diff(&self, pr: &PrNumber) -> Answer<String> {
@@ -399,5 +430,45 @@ impl GhPort for Probe<'_> {
 
     fn approve_run(&self, run: &ApprovableRun) -> Answer<()> {
         self.world.gh.approve_run(run)
+    }
+
+    fn own_facts(&self, pr: &PrNumber) -> Answer<String> {
+        self.world.gh.own_facts(pr)
+    }
+
+    fn head_branch(&self, pr: &PrNumber) -> Answer<String> {
+        self.world.gh.head_branch(pr)
+    }
+
+    fn branch_activity(&self, branch: &str) -> Answer<String> {
+        self.world.gh.branch_activity(branch)
+    }
+
+    fn branch_protection(&self, base: &str) -> Answer<String> {
+        self.world.gh.branch_protection(base)
+    }
+
+    fn all_rules(&self, base: &str) -> Answer<String> {
+        self.world.gh.all_rules(base)
+    }
+
+    fn repo_admin(&self) -> Answer<String> {
+        self.world.gh.repo_admin()
+    }
+
+    fn ruleset_bypass(&self, id: u64) -> Answer<String> {
+        self.world.gh.ruleset_bypass(id)
+    }
+
+    fn user_id(&self) -> Answer<String> {
+        self.world.gh.user_id()
+    }
+
+    fn check_runs(&self, head: &CommitId) -> Answer<String> {
+        self.world.gh.check_runs(head)
+    }
+
+    fn commit_statuses(&self, head: &CommitId) -> Answer<String> {
+        self.world.gh.commit_statuses(head)
     }
 }

@@ -1107,6 +1107,7 @@ pg_case() {  # $1 pr, $2 head, $3 expected substring, $4 label
       *'auth switch'*) exit 0;;
       *'api user'*) echo testuser;;
       *reviewDecision*) echo APPROVED;;
+      */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"$2\"}';;
       *headRefOid*) echo $2;;
       *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;
