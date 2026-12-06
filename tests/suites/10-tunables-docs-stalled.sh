@@ -686,6 +686,7 @@ board_gate() {  # $1 = the JSON gh prints for `pr checks`
       *'auth switch'*) exit 0;;
       *'api user'*) echo testuser;;
       *reviewDecision*) echo APPROVED;;
+      */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"abcdef1234\"}';;
       *headRefOid*) echo abcdef1234;;
       *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;

@@ -266,8 +266,22 @@ mx_queue_arms() {
     printf '%s\n' "${rules// /$'\n'}" > "$a/rules.txt"
     local states="${MX_STATES:-MERGED}"
     printf '%s\n' "${states// /$'\n'}" > "$a/states.txt"
+    # The reads of issue 331 every route makes: main has no classic protection (HTTP 404) and no
+    # rule that asks for anything, unless MX_PROTECTION (the protection JSON) or MX_RULES_ALL (one
+    # rule per line) says otherwise.
+    printf '%s' "${MX_RULES_ALL:-}" > "$a/rules-all.txt"
+    if [ -n "${MX_PROTECTION:-}" ]; then
+        printf '%s\n' "$MX_PROTECTION" > "$a/protection.txt"
+    else
+        rm -f "$a/protection.txt"
+    fi
     cat <<ARMS
   *baseRefName*) echo main ;;
+  *'/branches/main/protection')
+      if [ -e "$a/protection.txt" ]; then cat "$a/protection.txt"
+      else printf '%s' '{"message":"Branch not protected","status":"404"}'; echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1
+      fi ;;
+  *'rules/branches/'*' --jq .[]') cat "$a/rules-all.txt" ;;
   *'rules/branches/'*) [ "${MX_RULES_RC:-0}" = 0 ] || { echo 'gh: HTTP 502' >&2; exit ${MX_RULES_RC:-0}; }; cat "$a/rules.txt" ;;
   *'--json state --jq'*) n=\$(( \$(cat "$a/state.n" 2>/dev/null || echo 0) + 1 )); echo \$n > "$a/state.n"
       c=\$(wc -l < "$a/states.txt"); [ \$n -gt \$c ] && n=\$c; sed -n "\${n}p" "$a/states.txt" ;;
@@ -379,19 +393,124 @@ STUB
 }
 
 # mx_merge_gh HEAD: a gh stub that answers every question `maintainer-merge merge` asks so that the
-# merge goes ahead: testuser, the head HEAD, CLEAN, APPROVED, no closing issue, one passing check, and
-# a base branch whose rules have no merge queue (MX_RULES, MX_RULES_RC and MX_STATES change that).
+# merge goes ahead: testuser, the head HEAD, CLEAN, APPROVED, alice's pull request with testuser's
+# approval at HEAD, no closing issue, one passing check, and a base branch whose rules have no merge
+# queue (MX_RULES, MX_RULES_RC and MX_STATES change that). MX_DECISION is reviewDecision and
+# MX_APPROVED_AT the commit testuser's approval is for.
 mx_merge_gh() {
+    mkdir -p "$MX_WORK/gh-answers"
+    printf '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"%s"}\n' "${MX_APPROVED_AT:-$1}" \
+        > "$MX_WORK/gh-answers/merge-reviews.jsonl"
     mx_stub gh "case \"\$*\" in
   *'auth switch'*) exit 0 ;;
   *'api user'*) echo testuser ;;
 $(mx_queue_arms)
+  *'--json author --jq .author.login') echo alice ;;
+  *'/reviews --jq .[]') cat \"$MX_WORK/gh-answers/merge-reviews.jsonl\" ;;
   *headRefOid*) echo $1 ;;
   *mergeStateStatus*) echo CLEAN ;;
-  *reviewDecision*) echo APPROVED ;;
+  *reviewDecision*) echo ${MX_DECISION-APPROVED} ;;
   *closingIssuesReferences*) ;;
   *'pr checks'*) printf '%s\\n' '[{\"name\":\"ci\",\"bucket\":\"pass\"}]' ;;
   *'pr merge'*) echo 'stub gh: pr merge ran' ;;
+esac"
+}
+
+# mx_own_gh HEAD: a gh stub for a pull request the gate account testuser opened itself (issue 331),
+# answering every question `merge` and `update` ask on paths A and B. Each answer is a variable,
+# with the value that makes the pull request merge on path A:
+#   MX_O_DECISION ''   MX_O_STATE CLEAN   MX_O_AUTHOR testuser   MX_O_FACTS (not a draft, labelled)
+#   MX_O_REVIEWS ''    MX_O_PROT 0 (a count, or `none` for "Branch not protected", HTTP 404), with
+#   MX_O_ENFORCE false and one required check, ci, that GitHub Actions (app 15368) reports
+#   MX_O_PROT_JSON     (the whole protection, in place of MX_O_PROT)
+#   MX_O_RULES ''      (every rule on the branch, one per line)   MX_O_ACTORS '[]' (the bypass_actors
+#   of every ruleset)  MX_O_ADMIN true   MX_O_RUNS (ci passed)   MX_O_STATUSES ''
+#   MX_O_HEAD_REF (a branch feat/x of this repository)   MX_O_ACTIVITY (one push, by testuser, to the head)
+#   MX_O_FILES (the changed files of the pull request: one file, crates/x/src/lib.rs)   MX_O_CHANGED 1
+#   (changed_files)   MX_O_PULL_HEAD (the head GitHub reports for it, the head by default) and
+#   MX_O_PULL_HEAD2 (the head on the second read)   MX_O_RESERVED (the RESERVED_PATHS of the profile:
+#   bin/maintainer-merge lib/profile.sh .github/**; set it empty for a profile that reserves nothing)
+# `update` reads the facts of MX_O_STATE once, then a new head that is CLEAN.
+MX_O_FACTS_DEFAULT='{"isDraft":false,"labels":[{"name":"ready-to-merge"}]}'
+MX_O_RUNS_DEFAULT='{"app_id":15368,"conclusion":"success","name":"ci","status":"completed"}'
+MX_O_FILES_DEFAULT='[{"filename":"crates/x/src/lib.rs","status":"modified"}]'
+mx_own_gh() {
+    local a="$MX_WORK/own-answers" head="$1" prot="${MX_O_PROT:-0}"
+    mkdir -p "$a"
+    printf '%s\n' "$head" > "$a/head"
+    printf '%s\n' "${MX_O_STATE:-CLEAN}" > "$a/state"
+    printf '%s\n' "${MX_O_DECISION:-}" > "$a/decision"
+    printf '%s\n' "${MX_O_AUTHOR:-testuser}" > "$a/author"
+    printf '%s\n' "${MX_O_FACTS:-$MX_O_FACTS_DEFAULT}" > "$a/facts"
+    printf '%s' "${MX_O_REVIEWS:-}" > "$a/reviews"
+    if [ -n "${MX_O_PROT_JSON:-}" ]; then
+        printf '%s\n' "$MX_O_PROT_JSON" > "$a/prot"
+    elif [ "$prot" = none ]; then
+        printf 'none\n' > "$a/prot"
+    else
+        printf '{"required_pull_request_reviews":{"required_approving_review_count":%s},"enforce_admins":{"enabled":%s},"required_status_checks":{"strict":false,"contexts":["ci"],"checks":[{"context":"ci","app_id":15368}]}}\n' \
+            "$prot" "${MX_O_ENFORCE:-false}" > "$a/prot"
+    fi
+    printf '%s' "${MX_O_RULES:-}" > "$a/rules"
+    printf '%s\n' "${MX_O_ACTORS:-[]}" > "$a/actors"
+    printf '%s\n' "${MX_O_ADMIN:-true}" > "$a/admin"
+    printf '%s' "${MX_O_RUNS-$MX_O_RUNS_DEFAULT}" > "$a/runs"
+    printf '%s' "${MX_O_STATUSES:-}" > "$a/statuses"
+    printf '%s\n' "${MX_O_FILES-$MX_O_FILES_DEFAULT}" > "$a/files"
+    printf '{"head":{"sha":"%s","repo":{"full_name":"o/r"}},"base":{"repo":{"full_name":"o/r"}},"state":"open","changed_files":%s}\n' \
+        "${MX_O_PULL_HEAD:-$head}" "${MX_O_CHANGED:-1}" > "$a/pull"
+    printf '{"head":{"sha":"%s","repo":{"full_name":"o/r"}},"base":{"repo":{"full_name":"o/r"}},"state":"open","changed_files":%s}\n' \
+        "${MX_O_PULL_HEAD2:-${MX_O_PULL_HEAD:-$head}}" "${MX_O_CHANGED:-1}" > "$a/pull.after"
+    mx_env RESERVED_PATHS "${MX_O_RESERVED-bin/maintainer-merge lib/profile.sh .github/**}"
+    printf '%s\n' "${MX_O_HEAD_REF:-{\"headRefName\":\"feat/x\",\"isCrossRepository\":false\}}" > "$a/head_ref"
+    printf '%s\n' "${MX_O_ACTIVITY:-{\"type\":\"push\",\"actor\":\"testuser\",\"after\":\"$head\"\}}" > "$a/activity"
+    printf '{"headRefOid":"%s","mergeStateStatus":"%s","reviewDecision":"%s","author":{"login":"%s"},"isCrossRepository":false,"maintainerCanModify":false}\n' \
+        "$head" "${MX_O_STATE:-CLEAN}" "${MX_O_DECISION:-}" "${MX_O_AUTHOR:-testuser}" > "$a/update.json"
+    printf '{"headRefOid":"fedcba9876543210fedcba9876543210fedcba98","mergeStateStatus":"CLEAN","reviewDecision":"%s","author":{"login":"%s"},"isCrossRepository":false,"maintainerCanModify":false}\n' \
+        "${MX_O_DECISION:-}" "${MX_O_AUTHOR:-testuser}" > "$a/update.after.json"
+    # The arms are read whole, never expanded, and the stub reads its answers from $A when it runs.
+    local first last
+    IFS= read -r -d '' first <<'ARMS' || true
+  *'auth switch'*) exit 0 ;;
+  'api user --jq .login') echo testuser ;;
+  'api user --jq .id') echo 4242 ;;
+  *'--json isDraft,labels') cat "$A/facts" ;;
+  *'/reviews --jq .[]') cat "$A/reviews" ;;
+  *'/branches/main/protection')
+      if [ "$(cat "$A/prot")" = none ]; then
+          printf '%s' '{"message":"Branch not protected","status":"404"}'
+          echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1
+      fi
+      cat "$A/prot" ;;
+  *'rules/branches/'*' --jq .[]') cat "$A/rules" ;;
+  *'/rulesets/'*' --jq .bypass_actors') cat "$A/actors" ;;
+  'api repos/o/r --jq .permissions.admin') cat "$A/admin" ;;
+  *'/check-runs?per_page=100 '*) cat "$A/runs" ;;
+  *'/status?per_page=100 '*) cat "$A/statuses" ;;
+  *'--json headRefName,isCrossRepository') cat "$A/head_ref" ;;
+  *'/activity?ref='*) cat "$A/activity" ;;
+  *'/pulls/'*'/files?per_page=100'*) cat "$A/files" ;;
+  'api repos/o/r/pulls/'[0-9]*)
+      n=$(( $(cat "$A/pull.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$A/pull.n"
+      if [ "$n" -gt 1 ]; then cat "$A/pull.after"; else cat "$A/pull"; fi ;;
+  *'--json headRefOid,mergeStateStatus,'*)
+      n=$(( $(cat "$A/update.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$A/update.n"
+      if [ "$n" -gt 1 ]; then cat "$A/update.after.json"; else cat "$A/update.json"; fi ;;
+  *update-branch*) exit 0 ;;
+ARMS
+    IFS= read -r -d '' last <<'ARMS' || true
+  *headRefOid*) cat "$A/head" ;;
+  *mergeStateStatus*) cat "$A/state" ;;
+  *reviewDecision*) cat "$A/decision" ;;
+  *'--json author --jq .author.login') cat "$A/author" ;;
+  *closingIssuesReferences*) ;;
+  *'pr checks'*) printf '%s\n' '[{"name":"ci","bucket":"pass"}]' ;;
+  *'pr merge'*) echo 'stub gh: pr merge ran' ;;
+ARMS
+    mx_stub gh "A=$(printf '%q' "$a")
+case \"\$*\" in
+$first$(mx_queue_arms)
+$last
 esac"
 }
 

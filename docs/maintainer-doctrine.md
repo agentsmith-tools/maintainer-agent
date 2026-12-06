@@ -113,10 +113,14 @@ So merging is gated on a **verification receipt**, not on a green board:
 
 1. Somebody, human or agent, mutates the guard and watches it go red.
 2. That is recorded against the pull request and its head SHA.
-3. `maintainer-merge merge <pr>` refuses unless a receipt exists, the review is
-   `APPROVED`, the board has zero failing **and zero pending** checks, the
-   authenticated account owns the repository, and **no production or CI file has
-   changed since the head the receipt names**.
+3. `maintainer-merge merge <pr>` refuses unless a receipt exists, the gate
+   account approved the head (or the pull request is the gate account's own,
+   labelled `ready-to-merge`, on a branch only the gate account pushed to, with a
+   receipt earned at its head, and its base asks for no review, or exempts the
+   account as an admin and has no other rule `--admin` would skip), the board has
+   zero failing **and zero pending** checks, the authenticated account owns the
+   repository, and **no production or CI file has changed since the head the
+   receipt names**.
 
 That last condition is the one carrying the weight. A rebase may move tests,
 docs and the evidence artifact; if it moved anything the profile lists in

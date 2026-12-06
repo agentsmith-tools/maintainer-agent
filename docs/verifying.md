@@ -185,8 +185,11 @@ maintainer lease release --window
 
 It is stored in `leases/window.json` with the file format, the mutex, the expiry and
 the holder of a pull request lease, and `--ttl` defaults to `MERGE_WINDOW_TTL_SECONDS`
-(1800). `update` and `merge` ask for it after every other condition holds and before
-they write anything. Held by another actor, they exit 3 and name the holder, the note
+(1800). `update` asks for it after every other condition holds. `merge` asks for it
+before its last two reads, the `ready-to-merge` label of a pull request of the gate
+account's own and the required checks of path B, so that those reads sit next to the
+merge and the wait for the window does not. Both ask before they write anything.
+Held by another actor, they exit 3 and name the holder, the note
 (`update #12` or `merge #12`) and when it expires. A window nobody holds, an expired one
 or one the actor already holds is taken with the note `update #N` or `merge #N`. A window
 that cannot be read refuses with exit 1, because a window that could not be read is neither

@@ -5,7 +5,7 @@
     reason = "each variant quotes the bash die line it replaces, with its $variables"
 )]
 
-use crate::PrNumber;
+use crate::{OWN_PR_LABEL, PrNumber};
 use thiserror::Error;
 
 /// The lines `maintainer-merge` says on standard output (bash `say`, which prints two spaces and the text).
@@ -205,6 +205,51 @@ pub enum Progress {
     /// bash `cmd_approve_runs`: `#$pr: runs approved: ${#ids[@]}; read back, none of them is at action_required`
     #[error("#{pr}: runs approved: {count}; read back, none of them is at action_required")]
     ApproveConfirmed { pr: PrNumber, count: usize },
+    /// bash `cmd_merge`, path A of issue 331:
+    /// `#$pr: yours, labelled $OWN_PR_LABEL, and $ROUTE_BASE requires no approving review; $pass_n checks pass, ...`
+    #[error(
+        "#{pr}: yours, labelled {label}, and {base} requires no approving review; {pass_n} checks pass, {skip_n} skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+        label = OWN_PR_LABEL
+    )]
+    OwnConditionsHoldA { pr: PrNumber, base: String, pass_n: String, skip_n: String },
+    /// bash `cmd_merge`, path B of issue 331:
+    /// `#$pr: yours, labelled $OWN_PR_LABEL, and $ROUTE_BASE requires $ROUTE_N approving review(s), which $ACCOUNT bypasses as an admin; ...`
+    #[error(
+        "#{pr}: yours, labelled {label}, and {base} requires {required} approving review(s), which {account} bypasses as an admin; {pass_n} checks pass, {skip_n} skipped, 0 fail, 0 pending, 0 cancelled, receipt valid",
+        label = OWN_PR_LABEL
+    )]
+    OwnConditionsHoldB {
+        pr: PrNumber,
+        base: String,
+        required: u64,
+        account: String,
+        pass_n: String,
+        skip_n: String,
+    },
+    /// bash `cmd_merge` at `POST=off`, path B: `         it would merge with --admin, the admin bypass`
+    #[error("         it would merge with --admin, the admin bypass")]
+    RehearsalAdmin,
+    /// bash `cmd_merge`, path B: `#$pr: merging with --admin, the admin bypass`
+    #[error("#{pr}: merging with --admin, the admin bypass")]
+    MergingWithAdmin { pr: PrNumber },
+    /// bash `cmd_update`, path A of issue 331:
+    /// `#$pr: BEHIND, yours, labelled $OWN_PR_LABEL, and $ROUTE_BASE requires no approving review; receipt valid, no other lease`
+    #[error(
+        "#{pr}: BEHIND, yours, labelled {label}, and {base} requires no approving review; receipt valid, no other lease",
+        label = OWN_PR_LABEL
+    )]
+    OwnUpdateConditionsHoldA { pr: PrNumber, base: String },
+    /// bash `cmd_update`, path B of issue 331:
+    /// `#$pr: BEHIND, yours, labelled $OWN_PR_LABEL, and $ROUTE_BASE requires $ROUTE_N approving review(s), which $ACCOUNT bypasses ...`
+    #[error(
+        "#{pr}: BEHIND, yours, labelled {label}, and {base} requires {required} approving review(s), which {account} bypasses as an admin; receipt valid, no other lease",
+        label = OWN_PR_LABEL
+    )]
+    OwnUpdateConditionsHoldB { pr: PrNumber, base: String, required: u64, account: String },
+    /// bash `cmd_update` after an update of a pull request of the gate account's own:
+    /// `#$pr is yours: no approval stood, so the update dismissed none`
+    #[error("#{pr} is yours: no approval stood, so the update dismissed none")]
+    OwnNothingDismissed { pr: PrNumber },
 }
 
 #[cfg(test)]
@@ -258,6 +303,13 @@ pub(crate) fn samples() -> Vec<(Progress, String)> {
             (Progress::RehearsalApproveWouldRun { id: "⟦id⟧".to_string(), repo_slug: "⟦repo_slug⟧".to_string() }, "         it would approve run ⟦id⟧: gh api -X POST repos/⟦repo_slug⟧/actions/runs/⟦id⟧/approve".to_string()),
             (Progress::ApprovedRun { id: "⟦id⟧".to_string(), pr: PrNumber::parse("7").unwrap(), sha_8: "⟦sha_8⟧".to_string(), nfiles: 2 }, "approved run ⟦id⟧ of #7 at ⟦sha_8⟧ (changed files checked: 2)".to_string()),
             (Progress::ApproveConfirmed { pr: PrNumber::parse("7").unwrap(), count: 1 }, "#7: runs approved: 1; read back, none of them is at action_required".to_string()),
+            (Progress::OwnConditionsHoldA { pr: PrNumber::parse("7").unwrap(), base: "⟦base⟧".to_string(), pass_n: "⟦pass_n⟧".to_string(), skip_n: "⟦skip_n⟧".to_string() }, "#7: yours, labelled ready-to-merge, and ⟦base⟧ requires no approving review; ⟦pass_n⟧ checks pass, ⟦skip_n⟧ skipped, 0 fail, 0 pending, 0 cancelled, receipt valid".to_string()),
+            (Progress::OwnConditionsHoldB { pr: PrNumber::parse("7").unwrap(), base: "⟦base⟧".to_string(), required: 2, account: "⟦account⟧".to_string(), pass_n: "⟦pass_n⟧".to_string(), skip_n: "⟦skip_n⟧".to_string() }, "#7: yours, labelled ready-to-merge, and ⟦base⟧ requires 2 approving review(s), which ⟦account⟧ bypasses as an admin; ⟦pass_n⟧ checks pass, ⟦skip_n⟧ skipped, 0 fail, 0 pending, 0 cancelled, receipt valid".to_string()),
+            (Progress::RehearsalAdmin, "         it would merge with --admin, the admin bypass".to_string()),
+            (Progress::MergingWithAdmin { pr: PrNumber::parse("7").unwrap() }, "#7: merging with --admin, the admin bypass".to_string()),
+            (Progress::OwnUpdateConditionsHoldA { pr: PrNumber::parse("7").unwrap(), base: "⟦base⟧".to_string() }, "#7: BEHIND, yours, labelled ready-to-merge, and ⟦base⟧ requires no approving review; receipt valid, no other lease".to_string()),
+            (Progress::OwnUpdateConditionsHoldB { pr: PrNumber::parse("7").unwrap(), base: "⟦base⟧".to_string(), required: 1, account: "⟦account⟧".to_string() }, "#7: BEHIND, yours, labelled ready-to-merge, and ⟦base⟧ requires 1 approving review(s), which ⟦account⟧ bypasses as an admin; receipt valid, no other lease".to_string()),
+            (Progress::OwnNothingDismissed { pr: PrNumber::parse("7").unwrap() }, "#7 is yours: no approval stood, so the update dismissed none".to_string()),
     ]
 }
 
@@ -317,13 +369,20 @@ mod tests {
             Progress::RehearsalApproveWouldRun { .. } => 45,
             Progress::ApprovedRun { .. } => 46,
             Progress::ApproveConfirmed { .. } => 47,
+            Progress::OwnConditionsHoldA { .. } => 48,
+            Progress::OwnConditionsHoldB { .. } => 49,
+            Progress::RehearsalAdmin => 50,
+            Progress::MergingWithAdmin { .. } => 51,
+            Progress::OwnUpdateConditionsHoldA { .. } => 52,
+            Progress::OwnUpdateConditionsHoldB { .. } => 53,
+            Progress::OwnNothingDismissed { .. } => 54,
         }
     }
 
     #[test]
     fn every_variant_has_exactly_one_sample() {
         let table = samples();
-        assert_eq!(table.len(), 48, "one row per variant");
+        assert_eq!(table.len(), 55, "one row per variant");
         for (at, (value, _)) in table.iter().enumerate() {
             assert_eq!(rank(value), at, "row {at} is out of order: {value:?}");
         }

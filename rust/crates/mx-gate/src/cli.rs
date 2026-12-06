@@ -109,6 +109,12 @@ impl From<&GateDecision> for Exit {
     }
 }
 
+impl From<&crate::OwnRefusal> for Exit {
+    fn from(refusal: &crate::OwnRefusal) -> Self {
+        Self::die(refusal.exit_code(), &refusal.to_string())
+    }
+}
+
 impl From<&UpdateRefusal> for Exit {
     fn from(refusal: &UpdateRefusal) -> Self {
         Self::die(refusal.exit_code(), &refusal.to_string())
