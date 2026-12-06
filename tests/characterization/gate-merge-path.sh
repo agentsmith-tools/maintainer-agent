@@ -63,6 +63,8 @@ case_merge_call_order() {
         "$(cz_argv pr view 7 --repo o/r --json headRefOid --jq .headRefOid)" \
         "$(cz_argv pr view 7 --repo o/r --json mergeStateStatus --jq .mergeStateStatus)" \
         "$(cz_argv pr view 7 --repo o/r --json reviewDecision --jq .reviewDecision)" \
+        "$(cz_argv pr view 7 --repo o/r --json author --jq .author.login)" \
+        "$(cz_argv api --paginate repos/o/r/pulls/7/reviews --jq '.[]')" \
         "$(cz_argv pr view 7 --repo o/r --json closingIssuesReferences --jq '.closingIssuesReferences[].number')" \
         "$(cz_argv pr checks 7 --repo o/r --json name,bucket)" \
         "$(cz_argv pr view 7 --repo o/r --json baseRefName --jq .baseRefName)" \
@@ -158,6 +160,7 @@ cz_case "POST=off: the gh account is still switched and confirmed (pins current 
 
 case_post_off_refusal_first() {
     cz_merge_ready 7
+    cz_gh pr-view.author alice
     cz_set MAINTAINER_POST off
     cz_gh pr-view.reviewDecision REVIEW_REQUIRED
     cz_mm merge 7
@@ -471,6 +474,7 @@ cz_case "merge window: a POST=off merge leaves the window the actor already hold
 # another reason says that, and takes no window.
 case_window_after_conditions() {
     cz_merge_ready 7
+    cz_gh pr-view.author alice
     cz_window run:other "update #3"
     cz_gh pr-view.reviewDecision REVIEW_REQUIRED
     cz_mm merge 7
@@ -522,6 +526,8 @@ case_queue_enqueue_then_merged() {
         "$(cz_argv pr view 7 --repo o/r --json headRefOid --jq .headRefOid)" \
         "$(cz_argv pr view 7 --repo o/r --json mergeStateStatus --jq .mergeStateStatus)" \
         "$(cz_argv pr view 7 --repo o/r --json reviewDecision --jq .reviewDecision)" \
+        "$(cz_argv pr view 7 --repo o/r --json author --jq .author.login)" \
+        "$(cz_argv api --paginate repos/o/r/pulls/7/reviews --jq '.[]')" \
         "$(cz_argv pr view 7 --repo o/r --json closingIssuesReferences --jq '.closingIssuesReferences[].number')" \
         "$(cz_argv pr checks 7 --repo o/r --json name,bucket)" \
         "$(cz_argv pr view 7 --repo o/r --json baseRefName --jq .baseRefName)" \

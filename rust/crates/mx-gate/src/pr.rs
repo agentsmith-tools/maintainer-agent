@@ -494,14 +494,17 @@ impl<'a> Merger<'a> {
         }
     }
 
-    /// `gh pr merge <n> --squash [--delete-branch] --match-head-commit <head>`,
+    /// `gh pr merge <n> --squash [--delete-branch] [--admin] --match-head-commit <head>`,
     /// pinned to the head the conditions were read at. `landing` says whether the base branch has
-    /// a merge queue: then the call only enqueues, and `--delete-branch` is left out. A refusal by
-    /// `gh` is [`GateDecision::MergeFailed`]; the adapter has already shown what `gh` said.
+    /// a merge queue: then the call only enqueues, and `--delete-branch` is left out. `--admin`
+    /// is read off the approval witness of the conditions, never passed in: only path B of
+    /// issue 331 carries it. A refusal by `gh` is [`GateDecision::MergeFailed`]; the adapter has
+    /// already shown what `gh` said.
     pub fn merge(&self, pr: Pr<Mergeable>, landing: Landing) -> Result<Merged, GateDecision> {
         let Pr { number, state } = pr;
+        let bypass = state.conditions.approved().route().bypass();
         self.gh
-            .merge(&number, &state.head, landing, SpendToken::new())
+            .merge(&number, &state.head, landing, bypass, SpendToken::new())
             .map_err(|failure| GateDecision::MergeFailed { output: failure.output })?;
         Ok(Merged { number, head: state.head })
     }
@@ -811,7 +814,8 @@ mod tests {
             vec![GhCall::Merge {
                 pr: number("7"),
                 head: CommitId::parse(HEAD).unwrap(),
-                landing: Landing::Direct
+                landing: Landing::Direct,
+                bypass: crate::Bypass::NotUsed
             }]
         );
     }
@@ -826,7 +830,8 @@ mod tests {
             vec![GhCall::Merge {
                 pr: number("7"),
                 head: CommitId::parse(HEAD).unwrap(),
-                landing: Landing::Queue
+                landing: Landing::Queue,
+                bypass: crate::Bypass::NotUsed
             }]
         );
     }
