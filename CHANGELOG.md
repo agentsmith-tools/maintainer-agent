@@ -96,8 +96,10 @@ middle digit.
     and refuses path B when that read finds a merge queue. `BLOCKED` is the only state path B adds.
   - Path B never merges a pull request that touches a path the profile reserves. `--admin` stands in for a
     reviewer, so nobody reads what it merges. `RESERVED_PATHS` in `profile.env` lists the paths the maintainer
-    keeps (no default: a profile that lists none gets no path B merge; the three shipped profiles list the
-    paths of their CODEOWNERS file, and the magent profile adds the Rust twin of the gate).
+    keeps (no default: a profile that lists none gets no path B merge). CODEOWNERS of each shipped profile
+    names `*` as well as special cases, so every code path needs review: the three profiles reserve all
+    code, build, deploy, hook, CI and test paths and leave docs, changelog and assets open to path B, and
+    each list carries a `# reason:` comment.
     `merge` and `update` read every changed file of the pull request from GitHub in full, as
     `approve-runs` does: a rename counts through its `previous_filename`, paths compare in lower case in their
     raw and their normalised spelling, and the head is read again after the files, so a push in between
@@ -107,11 +109,10 @@ middle digit.
   - The reads that decide path B sit next to the merge. `merge` takes the merge window first, then reads the
     `ready-to-merge` label again and, on path B, the check runs and commit statuses of the head, so the wait
     for the window cannot age them and the required checks are the last thing read before `gh pr merge`.
-    Another actor's window refuses before either read. `changes_at_head` and the read of the branch no longer
-    turn an unreadable answer into an empty one with `|| true`.
+    Another actor's window refuses before either read.
   - Every refusal exits 3 when a fact says no and 1 when a fact could not be read. The 35 new ones are typed
     `OwnRefusal` variants whose text `anchor.rs` matches against their bash lines. The table of the issue
-    (`tests/characterization/own-pr.json`, 144 rows, with its count checked) runs against both gates: `gate-own-pr.sh` for the bash
+    (`tests/characterization/own-pr.json`, 147 rows, with its count checked) runs against both gates: `gate-own-pr.sh` for the bash
     and `own_tests.rs` for the Rust, with `gh` faked.
   - The `ready-to-merge` label has to exist in a repository before a pull request can carry it; the gate does
     not create it. While the runner works as the owner's account it can add the label itself, so the label

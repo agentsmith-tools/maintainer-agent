@@ -230,6 +230,9 @@ MUTANTS = [
  ("O111", A, "        reserved_paths: pick(\"RESERVED_PATHS\"),", "        reserved_paths: None,", "the profile's RESERVED_PATHS never reaches the gate"),
  ("O112", A, "            \"PROD_GLOBS\" | \"RESERVED_PATHS\" | \"CLAIM_LABEL\"", "            \"PROD_GLOBS\" | \"CLAIM_LABEL\"", "RESERVED_PATHS is not among the variables the gate reads"),
  ("O113", O, "            | Self::ReservedPath { .. } => 3,", "            | Self::ReservedPath { .. } => 1,", "a reserved path refuses with the exit of a fact that could not be read"),
+ ("O114", O, "            if mark.state != \"success\" {", "            if !matches!(mark.state.as_str(), \"success\" | \"failure\") {", "a commit status in failure counts as a pass"),
+ ("O115", O, "filter(|c| !c.is_empty()).unwrap_or(\"null\");", "filter(|c| !c.is_empty()).unwrap_or(\"success\");", "a completed check run with no conclusion counts as a pass"),
+ ("O116", F, "        if self.fail != 0 {\n            return Err(GateDecision::FailingChecks { pr, count: self.fail });", "        if false {\n            return Err(GateDecision::FailingChecks { pr, count: self.fail });", "a failing check of the board is ignored"),
 ]
 
 

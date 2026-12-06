@@ -7,7 +7,7 @@
     "Every case is the defaults with the case's keys put over them. A gh answer is {text, rc}: rc 0 prints text on standard output, any other rc fails with text as what gh printed. own is a list, one answer per read, the last one repeated.",
     "{head}, {head8}, {verified} and {verified8} in a text are the head of the pull request, its first eight characters, the head the receipt was earned at, and its first eight characters. receipt moved-docs moves the head by a commit that touches no production file, so the receipt still holds."
   ],
-  "count": 144,
+  "count": 147,
   "defaults": {
     "verb": "merge",
     "post": "on",
@@ -92,6 +92,16 @@
           "--delete-branch"
         ]
       }
+    },
+    {
+      "name": "path A refused: a check of the board failed",
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7 has 1 failing check(s)",
+        "stdout_empty": true,
+        "merge": null
+      },
+      "checks": "[{\"name\":\"ci\",\"bucket\":\"fail\"}]"
     },
     {
       "name": "path A: a branch with no classic protection and no pull_request rule requires nothing",
@@ -1162,6 +1172,48 @@
       "expect": {
         "rc": 1,
         "stderr_first": "maintainer-merge: #7: the required check 'ci' is still running at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a commit status in failure",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":null}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "",
+        "rc": 0
+      },
+      "statuses": {
+        "text": "{\"context\":\"ci\",\"state\":\"failure\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'ci' ended 'failure' at {head8}, and --admin would merge past it",
+        "stdout_empty": true,
+        "merge": null
+      }
+    },
+    {
+      "name": "path B refused: a completed check run with no conclusion",
+      "state": "BLOCKED",
+      "decision": "REVIEW_REQUIRED",
+      "protection": {
+        "text": "{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false},\"required_status_checks\":{\"strict\":false,\"contexts\":[\"ci\"],\"checks\":[{\"context\":\"ci\",\"app_id\":15368}]}}",
+        "rc": 0
+      },
+      "check_runs": {
+        "text": "{\"app_id\":15368,\"conclusion\":null,\"name\":\"ci\",\"status\":\"completed\"}",
+        "rc": 0
+      },
+      "expect": {
+        "rc": 1,
+        "stderr_first": "maintainer-merge: #7: the required check 'ci' ended 'null' at {head8}, and --admin would merge past it",
         "stdout_empty": true,
         "merge": null
       }

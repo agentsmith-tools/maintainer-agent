@@ -16,7 +16,7 @@ or failed other cases only, is reported as its own outcome and never counts as c
 The pristine copy runs first and last, and the tree hash of the copy is compared. One
 run of the table takes four to nine minutes, depending on the load of the machine; 90
 mutants took 96 minutes at four jobs on a loaded one. The Rust twins of these mutants
-are O01 to O113 in rust/crates/mx-gate/tests/mutants.py.
+are O01 to O116 in rust/crates/mx-gate/tests/mutants.py.
 """
 import concurrent.futures, hashlib, os, re, shutil, subprocess, sys, tempfile, threading, time
 
@@ -495,6 +495,18 @@ m('B105', 'a star matches one letter, not a whole name',
   '            out.append("[^/]"); i += 1',
   'path B refused: a star matches a whole directory name, not one letter of it')
 
+m('B106', 'a commit status in failure counts as a pass',
+  '        if s["state"] != "success":',
+  '        if s["state"] not in ("success", "failure"):',
+  'path B refused: a commit status in failure')
+m('B107', 'a completed check run with no conclusion counts as a pass',
+  '        if r["conclusion"] not in PASS:',
+  '        if r["conclusion"] not in PASS + (None,):',
+  'path B refused: a completed check run with no conclusion')
+m('B108', 'a failing check of the board is ignored',
+  '    [ "$fails" = 0 ] || die "#$pr has $fails failing check(s)"',
+  '    true || die "#$pr has $fails failing check(s)"',
+  'path A refused: a check of the board failed')
 
 def tree_hash(root):
     h = hashlib.sha256()

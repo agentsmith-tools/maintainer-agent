@@ -250,12 +250,12 @@ job. After any change to `cmd_merge`, run `bash tests/run-characterization.sh`
 yourself and paste the summary line in the pull request.
 
 The approval rule of issue 331 is pinned by the table
-`tests/characterization/own-pr.json` (144 rows, the count checked), which
+`tests/characterization/own-pr.json` (147 rows, the count checked), which
 `tests/characterization/gate-own-pr.sh` runs against the bash gate and
 `own_tests::every_row_of_the_issue_331_table_holds_for_the_rust_gate` runs against
 the Rust gate. Every condition has a row that fails when the condition is
-removed, in both gates: the mutants are `B01` to `B105` in
-`tests/characterization/mutants-own-pr.py` and `O01` to `O113` in
+removed, in both gates: the mutants are `B01` to `B108` in
+`tests/characterization/mutants-own-pr.py` and `O01` to `O116` in
 `rust/crates/mx-gate/tests/mutants.py`. Replace
 the author comparison with `false` and "refused: another author still needs
 APPROVED" fails. Drop the approval at the head where the base requires a review
@@ -273,7 +273,7 @@ fails. Let a pull request of yours
 keep a receipt of an older head and "refused: a pull request of yours on a
 receipt earned before a later commit, though it touched no production file"
 fails. Skip `required_at_head`
-and "path B refused: a required check failed at the head" fails. Skip
+and "path B refused: a required check failed at the head" fails. A commit status in `failure` and a completed check run with no conclusion have their own rows, as does a failing check on the board of path A. Skip
 `reserved_clear` and "path B refused: it changes a path the profile reserves"
 fails; take the checks before the merge window and "path B refused: another
 actor holds the merge window, so the checks of the head are not read before it"
