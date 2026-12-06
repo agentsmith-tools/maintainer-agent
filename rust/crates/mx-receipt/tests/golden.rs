@@ -146,11 +146,22 @@ fn the_fixture_receipts_the_gate_writer_code_made_match_what_rust_builds() {
     };
     let dependency = Receipt::dependency(9, GOLDEN_HEAD, &facts, &stamp()).sign(&key());
     assert_eq!(String::from_utf8(dependency.to_bytes()).unwrap(), FIXTURE_DEPENDENCY);
+
+    // tests/fixtures/workflow.json: the writer of cmd_verify_workflows with this stamp, sealed by the
+    // gate's receipt_seal with the golden key.
+    let facts = mx_receipt::WorkflowFacts {
+        files: ".github/workflows/ci.yml, .github/workflows/release.yml".into(),
+        changed_lines: 5,
+        pins_verified: 2,
+    };
+    let workflow = Receipt::workflow(9, GOLDEN_HEAD, &facts, &stamp()).sign(&key());
+    assert_eq!(String::from_utf8(workflow.to_bytes()).unwrap(), FIXTURE_WORKFLOW);
 }
 
 #[test]
 fn the_fixture_receipts_pass_the_gate_check() {
-    for (text, pr) in [(FIXTURE_OBSERVED, "7"), (FIXTURE_DEPENDENCY, "9")] {
+    for (text, pr) in [(FIXTURE_OBSERVED, "7"), (FIXTURE_DEPENDENCY, "9"), (FIXTURE_WORKFLOW, "9")]
+    {
         let receipt = Stored::parse(text.as_bytes()).unwrap().check(&key(), pr, true).unwrap();
         assert_eq!(receipt.to_bytes(), text.as_bytes());
     }

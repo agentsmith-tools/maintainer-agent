@@ -43,6 +43,8 @@ pub enum Kind {
     Observed,
     /// `verify-deps` checked a pure dependency bump.
     Dependency,
+    /// `verify-workflows` checked a workflow change of blank lines, comments and action pins.
+    Workflow,
     /// A human recorded a claim; nothing checked it.
     Asserted,
     /// Any other text. Bash spends it like `asserted`.
@@ -54,6 +56,7 @@ impl From<String> for Kind {
         match text.as_str() {
             "observed" => Self::Observed,
             "dependency" => Self::Dependency,
+            "workflow" => Self::Workflow,
             "asserted" => Self::Asserted,
             _ => Self::Other(text),
         }
@@ -65,6 +68,7 @@ impl From<Kind> for String {
         match kind {
             Kind::Observed => "observed".into(),
             Kind::Dependency => "dependency".into(),
+            Kind::Workflow => "workflow".into(),
             Kind::Asserted => "asserted".into(),
             Kind::Other(text) => text,
         }
@@ -218,6 +222,38 @@ impl Receipt<Unsigned> {
         })
     }
 
+    /// The receipt `verify-workflows` writes for a workflow change whose every changed line is
+    /// blank, a whole-line comment or an action pin GitHub confirmed against its tag.
+    #[must_use]
+    pub fn workflow(pr: u64, head: &str, facts: &WorkflowFacts, stamp: &Stamp) -> Self {
+        let proof = format!(
+            "workflow change of blank lines, whole-line comments and action pins only: {lines} changed line(s) in {files}; {pins} action pin(s) verified against their tags",
+            lines = facts.changed_lines,
+            files = facts.files,
+            pins = facts.pins_verified,
+        );
+        Self::new(Body {
+            pr,
+            head: head.to_string(),
+            kind: Kind::Workflow,
+            partial: None,
+            suite: None,
+            units_run: None,
+            proof,
+            mutation: None,
+            filter: None,
+            observed_failure: None,
+            proofs: None,
+            files: Some(facts.files.clone()),
+            changed_lines: Some(facts.changed_lines),
+            pins_verified: Some(facts.pins_verified),
+            images_verified: None,
+            pip_verified: None,
+            recorded_at: stamp.recorded_at.clone(),
+            recorded_by: stamp.recorded_by.clone(),
+        })
+    }
+
     /// The receipt `verify` and `verify-part` write after a clean pass and a
     /// failing mutated run. `base` says whether a prior receipt's proofs are
     /// folded in (see [`crate::plan_fold`]); `verify_part` is the value of the
@@ -336,6 +372,9 @@ impl Receipt<Signed> {
             Kind::Dependency => Some(
                 "the receipt is a DEPENDENCY receipt: nothing but dependency metadata\n     changed, and every action pin was checked against its tag",
             ),
+            Kind::Workflow => Some(
+                "the receipt is a WORKFLOW receipt: every changed workflow line is blank, a comment\n     or an action pin checked against its tag",
+            ),
             Kind::Asserted | Kind::Other(_) => Some(
                 "the receipt is ASSERTED, not observed: it records a claim a\n     human made, and nothing here checked it",
             ),
@@ -366,6 +405,15 @@ pub struct DependencyFacts {
     pub pins_verified: u64,
     pub images_verified: u64,
     pub pip_verified: u64,
+}
+
+/// What `verify-workflows` counted: the workflow files it read (escaped, joined by `, `), the
+/// changed lines in them, and the action pins GitHub confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowFacts {
+    pub files: String,
+    pub changed_lines: u64,
+    pub pins_verified: u64,
 }
 
 /// A receipt file's contents, parsed and not yet checked.
@@ -434,7 +482,7 @@ impl Stored {
             return Err(ReceiptError::WrongPullRequest { wanted: pr_arg.to_string(), found });
         }
         let kind = py_print(self.map.get("kind"));
-        if unattended && kind != "observed" && kind != "dependency" {
+        if unattended && !matches!(kind.as_str(), "observed" | "dependency" | "workflow") {
             return Err(ReceiptError::KindNotSpendable { kind });
         }
         let mut rest = self.map.clone();

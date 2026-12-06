@@ -145,6 +145,17 @@ elif [[ "$*" =~ ^api\ user\ --jq\ \.id$ ]]; then key="api-user-id"
 elif [[ "$*" =~ ^api\ --paginate\ repos/[^/]+/[^/]+/commits/[0-9a-f]{40}/check-runs\?per_page=100\  ]]; then key="api-check-runs"
 elif [[ "$*" =~ ^api\ --paginate\ repos/[^/]+/[^/]+/commits/[0-9a-f]{40}/status\?per_page=100\  ]]; then key="api-statuses"
 elif [[ "$*" =~ ^api\ --paginate\ repos/[^/]+/[^/]+/activity\?ref=[^\ ]+\ --jq\  ]]; then key="api-activity"
+# The two reads of an action pin (`verify-workflows` and `verify-deps`): the tag asked for as a tag, and
+# a tag object behind an annotated tag. Each is answered per repository and per tag or object, because
+# one diff may pin several actions: the key names them, with every `/` written as `%`.
+elif [[ "$*" =~ ^api\ repos/([^/\ ]+)/([^/\ ]+)/git/ref/tags/([^\ ]+)\ --jq\  ]]; then
+    key="api-tag-ref.${BASH_REMATCH[1]}%${BASH_REMATCH[2]}%${BASH_REMATCH[3]//\//%}"
+elif [[ "$*" =~ ^api\ repos/([^/\ ]+)/([^/\ ]+)/git/tags/([0-9a-f]+)\ --jq\  ]]; then
+    key="api-tag-object.${BASH_REMATCH[1]}%${BASH_REMATCH[2]}%${BASH_REMATCH[3]}"
+# A workflow file whole, at a commit (`verify-workflows`), answered per path with every `/` written as `%`:
+# the answer is the file's bytes, so a case writes it without a trailing newline of its own.
+elif [[ "$*" =~ ^api\ -H\ Accept:\ application/vnd\.github\.raw\+json\ repos/[^/\ ]+/[^/\ ]+/contents/([^?\ ]+)\?ref=[0-9a-f]{40}$ ]]; then
+    key="api-contents.${BASH_REMATCH[1]//\//%}"
 else
     case "${1:-} ${2:-}" in
         "auth switch") key="auth-switch" ;;

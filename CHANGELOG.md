@@ -156,9 +156,37 @@ middle digit.
   (`tests/approve_fixtures.py --check`). The usage line and `parse_command` match the bash gate again. Four
   new `GhPort` calls read the pull request, its files and the held runs with the same shape checks, and the
   POST goes through a run type that only a successful read can build.
+- **`maintainer-merge verify-workflows <pr> <sha>`, in bash and in the Rust gate.** ([#330](https://github.com/agentsmith-tools/maintainer-agent/issues/330))
+  A change under `.github/workflows/` waited for a person even when it only bumped a pin or fixed a comment.
+  The new verb reads the pull request's file list from the API, every page, and fetches each changed file at
+  the head. It rebuilds the file at the base from the head and the patch, reads both with a reader for plain
+  workflow YAML, and writes a receipt of kind `workflow` only when the two files hold the same lines except
+  for blank lines, whole-line comments outside a block scalar, and the `uses:` line of a step that keeps its
+  action and moves to a 40-hex SHA whose trailing comment names a tag. Each pin goes through the tag check
+  `verify-deps` makes: an annotated tag is followed to its commit, and a tag GitHub does not resolve refuses.
+  A changed value, a new, removed or moved key, a changed `${{ }}` expression and a comment inside a `run: |`
+  block (it is shell) leave a line with no counterpart and exit 3. So does a file the reader cannot read as
+  plain on either side: a document marker or a second document, an anchor, an alias, a tag, a merge key, a
+  key repeated in one mapping, a line that does not line up with the levels above it, a quoted string or flow
+  collection that does not end on its line, a control character, and a file with no YAML content (an empty answer from GitHub included). The refusal names the
+  file, the side, the line and the reason through `esc`. A workflow file that is added, removed, renamed,
+  copied or changed only in mode, a file with no patch, and a file under `.github/workflows/` that is not
+  `.yml` or `.yaml` (a script, say), exit 3 as well. A pin moved to an older verified tag earns a receipt. A list that repeats a name, is
+  shorter than `changed_files` or cannot be read, and a patch that does not fit the head, exit 1. `merge`
+  and `update` take the receipt only for a pull request whose every changed path is a workflow file (no
+  suite ran, so a covered doc beside it exits 3), and the workflow paths must be under `PROD_GLOBS`, so a
+  push after the receipt counts as a production change. Inside a run, a workflow change on any receipt but
+  `workflow` or `dependency` exits 3. The reader is written out in both languages and needs no YAML library.
+  The Rust gate has the same verb with the refusals in the same order and the same exit codes, a typed
+  `WorkflowRefusal` variant for each message, and the receipt kind in `mx-receipt`. One table of 133 verify
+  rows and 14 merge rows (`rust/crates/mx-gate/tests/fixtures/workflow_cases.json`) drives both the bash
+  characterization cases and the Rust tests, with no row that only one language runs.
 
 ### Fixed
 
+- **The Rust gate names the bash line of a missing argument again.** `missing_argument` held the line numbers
+  of an older `bin/maintainer-merge` (406, 465, 1242, 1783 and 2155), and the generated differential showed
+  them as 9 unexplained usage differences. Its test now reads each line from the bash file.
 - **The end-to-end characterization case and `assemble-tree.sh` copy the tree with `cp`, not `tar`.** (closes [#254](https://github.com/agentsmith-tools/maintainer-agent/issues/254))
   Under the timer unit `RestrictSUIDSGID=yes` makes tar 1.35 fail with `Function not implemented` on the
   files it stats and creates. The case in `tests/suites/11-leases-deps-characterization.sh` piped
