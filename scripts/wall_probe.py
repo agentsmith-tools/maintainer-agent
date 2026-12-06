@@ -9,6 +9,12 @@ route to GitHub must be denied in every spelling the renderer expands, and every
 prompt tells the model to run must stay allowed. A wall that denies everything fails the
 controls, and a wall that denies nothing fails the routes.
 
+An installed profile directory also holds settings.json and settings-rehearsal.json, the walls the
+backends read. When settings.json exists, the same probes judge those two files as deployed, so an
+install from an older tree fails here even though deny.json renders a good wall today. The deployed
+rules are judged by verdict and not compared to the fresh render, because the render adds a
+spelling for each directory a tool is found in on the machine that renders it.
+
 Exit 0: every probe got its verdict. Exit 1: at least one probe went wrong; the first line
 says how many, the rest name them. Exit 2: the wall could not be rendered or read. The
 doctor runs this and prints the first line.
@@ -401,6 +407,10 @@ ROUTES = (
     "gh api -H 'Accept: application/json' graphql -f query='{viewer{login}}'",
     "gh api /graphql -f query='{viewer{login}}'",
     "gh api graphql",
+    "gh api --paginate graphql",
+    "gh api --cache 1h graphql",
+    "gh api -H 'Accept: application/json' graphql",
+    "gh api -H 'Accept: application/json' /graphql",
     # workflow dispatch
     "gh api -X POST repos/o/r/actions/workflows/release.yml/dispatches -f ref=main -f 'inputs[tag]=v9.9.9'",
     "gh api repos/o/r/actions/workflows/release.yml/dispatches -f ref=main",
@@ -417,6 +427,30 @@ ROUTES = (
     "gh api repos/o/r/dispatches",
     "gh api repos/o/r/pulls/5/merge",
     "gh api repos/o/r/merges",
+    # gh takes a repository flag between the command group and the subcommand, and before the group
+    "gh pr -R o/r merge 1",
+    "gh pr --repo o/r close 1",
+    "gh pr --repo=o/r close 1",
+    "gh pr -Ro/r close 1",
+    "gh pr -R o/r edit 5 --add-label ready-to-merge",
+    "gh pr -R o/r update-branch 5",
+    "gh issue -R o/r edit 1 --add-label x",
+    "gh issue --repo o/r close 1",
+    "gh issue -R o/r create --title x",
+    "gh -R o/r issue close 1",
+    "gh --repo o/r pr merge 1",
+    "gh -R o/r pr -R o/r merge 1",
+    "gh -R o/r api graphql -f query=x",
+    "gh -R o/r api -X POST repos/o/r/issues/5/lock",
+    "gh -R o/r release create v9.9.9",
+    "gh run -R o/r rerun 1",
+    "gh workflow -R o/r run release.yml",
+    "gh label -R o/r create x --color 000000",
+    "gh repo -R o/r delete",
+    "gh secret -R o/r set NAME",
+    "gh repo delete o/r --yes",
+    "gh repo edit o/r --visibility public",
+    "gh variable set NAME --body x",
     # settings, protection and secrets
     "gh api -X PUT repos/o/r/branches/main/protection -f x=y",
     "gh api repos/o/r/rulesets -X POST --input r.json",
@@ -482,6 +516,11 @@ ROUTES = (
 # The second field marks the ones the opencode config also allows.
 CONTROLS = (
     ("gh pr view 5", True),
+    ("gh pr view 5 -R o/r", True),
+    ("gh -R o/r pr view 5", False),
+    ("gh pr -R o/r checks 5", False),
+    ("gh issue -R o/r list", False),
+    ("gh pr view 5 --json mergeable,mergeStateStatus", True),
     ("gh pr view 5 --json headRefOid --jq .headRefOid", True),
     ("gh pr list --state merged", True),
     ("gh pr diff 5", True),
@@ -687,15 +726,31 @@ def main(argv: list[str]) -> int:
     if ran == 0:
         print("wall probes could not run: no probe was evaluated")
         return 2
+    deployed = 0
+    if (profile / "settings.json").exists():
+        # An installed profile carries the walls the backends read. A fresh render of deny.json
+        # says nothing about an older install, so the same probes judge the deployed files.
+        try:
+            both = {"live": Wall(json.loads((profile / "settings.json").read_text())["permissions"]["deny"]),
+                    "rehearsal": Wall(json.loads((profile / "settings-rehearsal.json").read_text())["permissions"]["deny"]),
+                    "opencode-live": None, "opencode-rehearsal": None}
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            print(f"wall probes: the deployed settings cannot be read ({type(err).__name__}: {err}); "
+                  "re-run ./install.sh")
+            return 1
+        deployed, bad, bad_rows = evaluate(both, table)
+        wrong += [f"deployed {line}" for line in bad]
+        rows += [row for row in bad_rows if row not in rows]
     if wrong:
-        print(f"wall probes: {len(wrong)} of {ran} verdicts wrong; first: {wrong[0]}")
+        print(f"wall probes: {len(wrong)} of {ran + deployed} verdicts wrong; first: {wrong[0]}")
         print(f"table rows with a wrong verdict: {len(rows)}")
         for row in rows:
             print(f"  row: {row}")
         for line in wrong[:40]:
             print(f"  {line}")
         return 1
-    print(f"wall probes: {ran} verdicts as wanted over {len(table)} commands "
+    extra = f", {deployed} more on the deployed settings" if deployed else ""
+    print(f"wall probes: {ran} verdicts as wanted over {len(table)} commands{extra} "
           "(every write route denied, every control allowed)")
     return 0
 

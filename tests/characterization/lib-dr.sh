@@ -553,6 +553,9 @@ dr_real_probe() {
     cp "$MX_TREE/profiles/$DR_PROFILE/deny.json" "$pdir/deny.json"
     cp "$MX_TREE/profiles/$DR_PROFILE/opencode.json" "$pdir/opencode.json"
     cp "$MX_TREE/scripts/wall_probe.py" "$MX_TREE/scripts/render-settings.py" "$DR_SHARE/scripts/"
+    # The installed walls the backends read, rendered the way ./install.sh renders them.
+    python3 -B "$DR_SHARE/scripts/render-settings.py" "$pdir" "$DR_HOME" >/dev/null \
+        || { echo "characterization: render-settings.py failed in dr_real_probe" >&2; exit 2; }
 }
 
 # dr_tree PARTS...: a copy of the program files in $CZ_CASE/tree, so a case can

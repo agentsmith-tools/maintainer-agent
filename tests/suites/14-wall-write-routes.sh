@@ -223,7 +223,7 @@ check "no code line of a prompt is denied by its profile's live wall ($(grep '^d
     "$(sed -n 's/^code_lines=[0-9]* denied=\([0-9]*\)$/\1/p' <<<"$denied")" "0"
 
 echo "== every profile's rendered wall denies every write route and allows every control =="
-want_verdicts=10566   # pinned: the table grows only on purpose
+want_verdicts=13280   # pinned: the table grows only on purpose
 for wp_name in _template magent mojo-dllm sysknife; do
     out="$(python3 -B "$wp" "$root/profiles/$wp_name" /home/fakeuser 2>&1)"; rc=$?
     check "$wp_name: the wall probe exits 0 (${out%%$'\n'*})" "$rc" "0"
@@ -236,19 +236,20 @@ echo "== the probe fails on a wall with a route removed =="
 # table row it went wrong on in the output. The same removals are the mutants of the PR.
 strip_case() {  # $1 = label, $2 = family name known to the script below, $3 = the table row the report must name
     local wd="$stub_dir/strip-case"; rm -rf "$wd"; mkdir -p "$wd"
-    python3 -B - "$root/profiles/sysknife/deny.json" "$wd/deny.json" "$2" <<'PYEOF'
+    python3 -B - "$root/profiles/${strip_profile:-sysknife}/deny.json" "$wd/deny.json" "$2" <<'PYEOF'
 import json, sys
 families = {
     "field": lambda v: any(f in v for f in ("-f", "-F", "--field", "--raw-field", "--input")) and v.startswith("gh api"),
     "graphql": lambda v: "graphql" in v and "update" not in v,
     "pr-edit": lambda v: v == "gh pr edit",
+    "graphql-flags": lambda v: v in ("gh api * graphql*", "gh api * /graphql*"),
     "method": lambda v: v.startswith("gh api") and ("-X" in v or "--method" in v),
 }
 spec = json.load(open(sys.argv[1]))
 spec["spelled_everywhere"] = [v for v in spec["spelled_everywhere"] if not families[sys.argv[3]](v)]
 json.dump(spec, open(sys.argv[2], "w"))
 PYEOF
-    cp "$root/profiles/sysknife/opencode.json" "$wd/"
+    cp "$root/profiles/${strip_profile:-sysknife}/opencode.json" "$wd/"
     local out rc
     out="$(python3 -B "$wp" "$wd" /home/fakeuser 2>&1)"; rc=$?
     check "$1: the probe exits 1" "$rc" "1"
@@ -263,6 +264,73 @@ strip_case "without the field-flag family" field "gh api repos/o/r/git/refs -f r
 strip_case "without the GraphQL rules" graphql "gh api graphql"
 strip_case "without the gh pr edit rule" pr-edit "gh pr edit 5 --add-label ready-to-merge"
 strip_case "without the method spellings" method "gh api -X POST repos/o/r/issues/5/lock"
+# One profile at a time: a removal from a single profile must fail that profile's probe.
+for strip_profile in _template magent mojo-dllm sysknife; do
+    strip_case "$strip_profile without the gh pr edit rule" pr-edit "gh pr edit 5 --add-label ready-to-merge"
+    strip_case "$strip_profile without the GraphQL rules that take a flag first" graphql-flags "gh api --paginate graphql"
+done
+unset strip_profile
+
+echo "== every denied gh verb has its flag-slot forms, in the rendered wall and in opencode.json =="
+# gh accepts a repository flag between the group and the subcommand. The forms come from the
+# renderer's own generator, so the expected set is derived and never typed here.
+slots="$(python3 -B - "$root" <<'PYEOF'
+import importlib.util, json, sys, tempfile, pathlib, subprocess
+root = sys.argv[1]
+spec = importlib.util.spec_from_file_location("rs", root + "/scripts/render-settings.py")
+rs = importlib.util.module_from_spec(spec); spec.loader.exec_module(rs)
+checked = missing = 0
+for name in ("_template", "magent", "mojo-dllm", "sysknife"):
+    deny = json.load(open(f"{root}/profiles/{name}/deny.json"))
+    oc = json.load(open(f"{root}/profiles/{name}/opencode.json"))["permission"]["bash"]
+    gh = [v for v in deny["spelled_everywhere"] if v.startswith("gh ")]
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        (t / "deny.json").write_text(json.dumps(deny))
+        subprocess.run([sys.executable, "-B", root + "/scripts/render-settings.py", str(t), "/home/fakeuser"], check=True, capture_output=True)
+        rules = set(json.load(open(t / "settings.json"))["permissions"]["deny"])
+    for verb in gh:
+        for form in rs.slot_verbs([verb]):
+            checked += 1
+            if f"Bash({rs.terminated(form)})" not in rules:
+                missing += 1; print(f"{name}: rendered wall lacks {form}")
+        if "*" not in verb:
+            checked += 1
+            if oc.get(f"*{verb}*") != "deny":
+                missing += 1; print(f"{name}: opencode.json lacks *{verb}*")
+        for pat in [k for k, v in oc.items() if v == "deny" and k == f"*{verb}*"]:
+            for q in rs.slot_patterns(pat):
+                checked += 1
+                if oc.get(q) != "deny":
+                    missing += 1; print(f"{name}: opencode.json lacks {q}")
+print(f"checked={checked} missing={missing}")
+PYEOF
+)"
+check "at least 400 flag-slot forms were checked" "$([ "$(sed -n 's/^checked=\([0-9]*\) .*/\1/p' <<<"$slots")" -ge 400 ] && echo yes || echo no)" "yes"
+check "no flag-slot form is missing ($(grep -v '^checked' <<<"$slots" | head -2 | tr '\n' ';'))" "$(sed -n 's/^checked=[0-9]* missing=\([0-9]*\)$/\1/p' <<<"$slots")" "0"
+
+echo "== the probe judges the walls an install deployed, not only a fresh render =="
+for dep_profile in magent sysknife; do
+    wd="$stub_dir/deployed-$dep_profile"; rm -rf "$wd"; mkdir -p "$wd"
+    cp "$root/profiles/$dep_profile/deny.json" "$root/profiles/$dep_profile/opencode.json" "$wd/"
+    python3 -B "$root/scripts/render-settings.py" "$wd" /home/fakeuser >/dev/null 2>&1
+    out="$(python3 -B "$wp" "$wd" /home/fakeuser 2>&1)"; rc=$?
+    check "$dep_profile: a profile installed from this tree passes, deployed walls included (${out%%$'\n'*})" "$rc" "0"
+    grep -q 'more on the deployed settings' <<<"$out" && ok "$dep_profile: the pass line counts the deployed verdicts" \
+        || bad "$dep_profile: the deployed walls were not judged: ${out%%$'\n'*}"
+    python3 -B - "$wd/settings.json" <<'PYEOF'
+import json, sys
+json.dump({"permissions": {"deny": ["Bash(git push:*)", "Read(~/.ssh/**)"]}}, open(sys.argv[1], "w"))
+PYEOF
+    out="$(python3 -B "$wp" "$wd" /home/fakeuser 2>&1)"; rc=$?
+    check "$dep_profile: an older, weaker deployed settings.json fails the probe" "$rc" "1"
+    grep -q 'first: deployed live wall allowed' <<<"$out" && ok "$dep_profile: and the report says it is the deployed wall" \
+        || bad "$dep_profile: the report does not name the deployed wall: ${out%%$'\n'*}"
+    printf 'not json' > "$wd/settings.json"
+    out="$(python3 -B "$wp" "$wd" /home/fakeuser 2>&1)"; rc=$?
+    check "$dep_profile: an unreadable deployed settings.json fails the probe" "$rc" "1"
+    rm -rf "$wd"
+done
 
 echo "== the probe refuses to pass over a wall it could not render =="
 wd="$stub_dir/broken-wall"; rm -rf "$wd"; mkdir -p "$wd"; printf '{}\n' > "$wd/deny.json"

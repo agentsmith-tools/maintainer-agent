@@ -474,7 +474,7 @@ case_probe_real_green() {
     dr_real_probe
     dr_doctor
     cz_expect_rc 0
-    grep -Eq "^  .*ok.*    wall probes: [0-9]+ verdicts as wanted over [0-9]+ commands \(every write route denied, every control allowed\)$" "$CZ_CASE/stdout" \
+    grep -Eq "^  .*ok.*    wall probes: [0-9]+ verdicts as wanted over [0-9]+ commands(, [0-9]+ more on the deployed settings)? \(every write route denied, every control allowed\)$" "$CZ_CASE/stdout" \
         || cz_note_fail "no passing wall-probe line in stdout: $(tr '\n' '|' < "$CZ_CASE/stdout" | tr -d "$DR_ESC" | cut -c1-260)"
     dr_summary 34 0 0
 }
@@ -496,6 +496,19 @@ PYEOF
     dr_summary 33 0 1
 }
 dr_case "wall probe: the real probe fails the doctor when deny.json loses its GraphQL rules" case_probe_real_red
+
+# An install from an older tree keeps its old settings.json while deny.json renders a good wall
+# today. The probe judges the deployed file, so the doctor reports that install as failing.
+case_probe_real_stale_deployed() {
+    dr_install
+    dr_real_probe
+    dr_settings "$DR_SHARE/profiles/magent/settings.json" 120
+    dr_doctor
+    cz_expect_rc 1
+    grep -Eq "FAIL.*  wall probes: [0-9]+ of [0-9]+ verdicts wrong; first: deployed live wall allowed \(wanted deny\)" "$CZ_CASE/stdout" \
+        || cz_note_fail "no failing deployed-wall line in stdout: $(tr '\n' '|' < "$CZ_CASE/stdout" | tr -d "$DR_ESC" | cut -c1-300)"
+}
+dr_case "wall probe: the real probe fails the doctor when the deployed settings.json is an older, weaker wall" case_probe_real_stale_deployed
 
 case_template_deployed() {
     dr_install

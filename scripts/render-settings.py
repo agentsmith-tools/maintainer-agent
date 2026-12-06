@@ -175,8 +175,41 @@ def wrapped(verb: str) -> set[str]:
     return out
 
 
+def slot_forms(words: list[str]) -> list[list[str]]:
+    """The word lists of one `gh` command written with a flag where gh accepts one.
+
+    gh takes `-R o/r`, `--repo o/r`, `--repo=o/r` and `-Ro/r` between the command group and the
+    subcommand and before the group, so `gh pr -R o/r merge 1` runs `gh pr merge 1`. Each form puts
+    a `-*` slot there. The slot between group and subcommand applies to a plain subcommand word
+    only; `gh api` takes its flags after the endpoint, which its own wildcard verbs already cover.
+    """
+    if len(words) < 2 or words[0] != "gh":
+        return []
+    out = [["gh", "-*"] + words[1:]]
+    if len(words) == 3 and words[1] != "api" and re.fullmatch(r"[a-z][a-z-]*", words[2]):
+        out.append(["gh", words[1], "-*", words[2]])
+        out.append(["gh", "-*", words[1], "-*", words[2]])
+    return out
+
+
+def slot_verbs(verbs) -> list[str]:
+    """Every flag-slot form of every `gh` verb, without the verbs already in `verbs`."""
+    have = set(verbs)
+    found = {" ".join(form) for verb in verbs for form in slot_forms(verb.split(" "))}
+    return sorted(found - have)
+
+
+def slot_patterns(pattern: str) -> list[str]:
+    """The same forms for an opencode pattern written `*gh GROUP SUBCOMMAND...*`."""
+    found = re.fullmatch(r"\*(gh .*?)\*?", pattern)
+    if not found or " -* " in pattern:
+        return []
+    return ["*" + " ".join(form) + "*" for form in slot_forms(found.group(1).split(" "))]
+
+
 def expand(verbs, home: str) -> set[str]:
     """Every rule one list of verbs becomes: each spelling, and each verb behind a wrapper."""
+    verbs = list(verbs) + slot_verbs(verbs)
     pref = prefixes(home, verbs)
     rules: set[str] = set()
     for verb in verbs:
@@ -276,7 +309,7 @@ def main() -> None:
         bash = cfg.setdefault("permission", {}).setdefault("bash", {})
         # Appended last on purpose: opencode evaluates last-match-wins, so a
         # deny added at the end sits on top of any broad allow above it.
-        for verb in POSTING:
+        for verb in list(POSTING) + slot_verbs(POSTING):
             for p in post_pref:
                 bash[f"{p}{verb}*"] = "deny"
         (pdir / "opencode-rehearsal.json").write_text(json.dumps(cfg, indent=1) + "\n")
