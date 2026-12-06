@@ -99,7 +99,7 @@ case_no_absolute_scheduler_paths() {
     hits="$(scan_absolute "$CZ_TREE/install.sh" "$CZ_TREE/new-profile.sh" "$CZ_TREE/platform" "$CZ_TREE/evals" "$CZ_TREE/tests/containment-probe.sh")"
     cz_check "lines naming a scheduler tool by absolute path" "$hits" ""
     n="$(find "$CZ_TREE/platform" -type f | wc -l | tr -d ' ')"
-    [ "$n" -ge 10 ] || cz_note_fail "the scan covered only $n platform files"
+    [ "$n" -ge 8 ] || cz_note_fail "the scan covered only $n platform files"
 }
 ci_case "isolation: no program names systemctl, crontab, launchctl or notify-send by absolute path" case_no_absolute_scheduler_paths
 

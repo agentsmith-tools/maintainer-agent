@@ -36,6 +36,10 @@ pub enum Refusal {
     NothingToRollBack { stamp: OsString },
     /// `--rollback` cannot restore what the stamp lists. Exit 1.
     RollbackBlocked { detail: OsString },
+    /// A profile lists a task whose name a timer cannot carry (a hyphen, say). Exit 64.
+    TimerTaskName { profile: OsString, task: OsString },
+    /// A profile lists a task and sets no `ONCALENDAR_<task>` for it. Exit 64.
+    TimerNoSchedule { profile: OsString, task: OsString },
 }
 
 impl Refusal {
@@ -48,7 +52,9 @@ impl Refusal {
             | Self::RustNeedsBin
             | Self::RustBinNeedsRust
             | Self::RollbackAlone
-            | Self::RustWithUninstall => 64,
+            | Self::RustWithUninstall
+            | Self::TimerTaskName { .. }
+            | Self::TimerNoSchedule { .. } => 64,
             Self::FlockMissing
             | Self::HomeUnset { .. }
             | Self::RustBinUnusable { .. }
@@ -117,6 +123,45 @@ impl Refusal {
             ])),
             Self::RollbackBlocked { detail } => {
                 line(&cat(&[b"install.sh: cannot roll back: ", detail.as_bytes()]));
+            }
+            Self::TimerTaskName { profile, task } => {
+                let (p, t) = (profile.as_bytes(), task.as_bytes());
+                line(&cat(&[
+                    b"install.sh: profile ",
+                    p,
+                    b" lists the task '",
+                    t,
+                    b"', which is not a name a timer can carry.",
+                ]));
+                line(b"            A task name may hold letters, digits and underscores only: run.sh reads");
+                line(b"            MODEL_<task>, and run-instance.sh splits the unit <profile>-<task> on the");
+                line(&cat(&[
+                    b"            last hyphen. Rename the task in profiles/",
+                    p,
+                    b"/profile.env.",
+                ]));
+            }
+            Self::TimerNoSchedule { profile, task } => {
+                let (p, t) = (profile.as_bytes(), task.as_bytes());
+                line(&cat(&[
+                    b"install.sh: profile ",
+                    p,
+                    b" lists the task '",
+                    t,
+                    b"' but sets no ONCALENDAR_",
+                    t,
+                    b".",
+                ]));
+                line(&cat(&[
+                    b"            Name when it fires in profiles/",
+                    p,
+                    b"/profile.env, for example",
+                ]));
+                line(&cat(&[
+                    b"            ONCALENDAR_",
+                    t,
+                    b"=\"*-*-* 09:17:00\", or take the task out of TASKS.",
+                ]));
             }
         }
         out

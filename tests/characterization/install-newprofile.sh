@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Characterization: new-profile.sh. The files it generates for two inputs (byte
-# for byte, through goldens), the systemd timers it writes, its refusals, and
-# the substitution rules.
+# for byte, through goldens), the ONCALENDAR_<task> lines it appends to the new
+# profile.env (./install.sh writes the timers from them, magent#361), its
+# refusals, and the substitution rules.
 #
 # new-profile.sh writes into its own tree, so every case has a private copy.
 # Most cases use a small fixture _template (ci_fixture_profiles) with the five
@@ -16,7 +17,7 @@ USAGE_LINES=(
 "#"
 "#   ./new-profile.sh <profile> <owner/repo> <path-to-checkout> <gh-account> \"<your name>\""
 "#"
-"# Writes profiles/<profile>/ and the systemd units for it, then tells you the"
+"# Writes profiles/<profile>/ with an ONCALENDAR line per task, then tells you the"
 "# three things to do before the first run. Nothing is enabled and nothing posts:"
 "# a new profile starts at POST=off, so the first week produces reports and"
 "# drafts and reaches nobody.")
@@ -55,13 +56,16 @@ case_alpha_files() {
 }
 ci_case "alpha: every file of profiles/alpha is the golden text" case_alpha_files
 
-case_alpha_timers() {
+# The block starts at the blank line after the template's last line, MIN_HOURS_issues=36.
+schedule_tail() { sed -n '/^MIN_HOURS_issues=36$/,$p' "$1" | sed 1d; }
+
+case_alpha_schedule() {
     ci_fixture_profiles
     alpha
-    ci_dump "$CZ_TREE/platform/linux" maintainer@alpha-review.timer maintainer@alpha-issues.timer > "$CZ_CASE/dump"
-    ci_golden_path new-profile-alpha-timers.txt "$CZ_CASE/dump"
+    schedule_tail "$CZ_TREE/profiles/alpha/profile.env" > "$CZ_CASE/dump"
+    ci_golden_path new-profile-alpha-schedule.txt "$CZ_CASE/dump"
 }
-ci_case "alpha: the two timer units are the golden text, 09:17 and 10:17" case_alpha_timers
+ci_case "alpha: the block appended to profile.env is the golden text, 09:17 and 10:17" case_alpha_schedule
 
 case_beta_stdout() {
     ci_fixture_profiles
@@ -81,13 +85,14 @@ case_beta_files() {
 }
 ci_case "beta: every file of profiles/beta-2 is the golden text, the account standing in for the name" case_beta_files
 
-case_beta_timers() {
+case_beta_schedule() {
     ci_fixture_profiles
     beta
-    ci_dump "$CZ_TREE/platform/linux" maintainer@beta-2-review.timer maintainer@beta-2-issues.timer > "$CZ_CASE/dump"
-    ci_golden_path new-profile-beta-timers.txt "$CZ_CASE/dump"
+    schedule_tail "$CZ_TREE/profiles/beta-2/profile.env" > "$CZ_CASE/dump"
+    ci_golden_path new-profile-beta-schedule.txt "$CZ_CASE/dump"
+    cz_expect_stdout_has "  scheduled review at 09:17 (ONCALENDAR_review in profiles/beta-2/profile.env)"
 }
-ci_case "beta: a hyphenated profile name gives maintainer@beta-2-<task> units" case_beta_timers
+ci_case "beta: a hyphenated profile name gets the same block and the line names profiles/beta-2" case_beta_schedule
 
 # --- what it writes, and where -------------------------------------------------------------
 
@@ -96,13 +101,13 @@ case_writes_only_its_own_files() {
     ci_snap "$CZ_HOME" > "$CZ_CASE/home.before"
     alpha
     cz_expect_rc 0
-    only_new_files "./profiles/alpha/" "./platform/linux/maintainer@alpha-"
+    only_new_files "./profiles/alpha/"
     ci_snap "$CZ_HOME" > "$CZ_CASE/home.after"
     ci_expect_same_snap "home" "$CZ_CASE/home.before" "$CZ_CASE/home.after"
     ci_expect_calls systemctl.calls
     ci_expect_calls crontab.calls
 }
-ci_case "writes: only profiles/<name>/ and the two timers appear, HOME is untouched, no scheduler runs" case_writes_only_its_own_files
+ci_case "writes: only profiles/<name>/ appears (no unit file), HOME is untouched, no scheduler runs" case_writes_only_its_own_files
 
 case_template_unchanged() {
     ci_fixture_profiles
@@ -124,10 +129,10 @@ case_profile_env_sources() {
     ci_fixture_profiles
     alpha
     local got
-    got="$(env -i HOME="$CZ_HOME" PATH="$CZ_TOOLS" bash -c '. "$1"; printf "%s|%s|%s|%s|%s|%s" "$PROFILE_NAME" "$REPO_PATH" "$REPO_SLUG" "$MAINTAINER_NAME" "$GH_ACCOUNT" "$STATE_DIR"' _ "$CZ_TREE/profiles/alpha/profile.env")"
-    cz_check "values after sourcing" "$got" "alpha|$CZ_HOME/code/widgets|acme/widgets|Alice Example|alice|$CZ_HOME/.local/state/alpha-maint"
+    got="$(env -i HOME="$CZ_HOME" PATH="$CZ_TOOLS" bash -c '. "$1"; printf "%s|%s|%s|%s|%s|%s|%s|%s" "$PROFILE_NAME" "$REPO_PATH" "$REPO_SLUG" "$MAINTAINER_NAME" "$GH_ACCOUNT" "$STATE_DIR" "$ONCALENDAR_review" "$ONCALENDAR_issues"' _ "$CZ_TREE/profiles/alpha/profile.env")"
+    cz_check "values after sourcing" "$got" "alpha|$CZ_HOME/code/widgets|acme/widgets|Alice Example|alice|$CZ_HOME/.local/state/alpha-maint|*-*-* 09:17:00|*-*-* 10:17:00"
 }
-ci_case "writes: the generated profile.env sources and expands \$HOME to this home" case_profile_env_sources
+ci_case "writes: the generated profile.env sources, expands \$HOME to this home and holds both schedules" case_profile_env_sources
 
 case_home_literal() {
     ci_fixture_profiles
@@ -201,72 +206,81 @@ ci_case "substitution: every occurrence in every file, nested ones included, is 
 
 # --- tasks and timers ---------------------------------------------------------------------
 
+# The schedule of one task, read back from the generated profile.env by sourcing it.
+oncal() { env -i HOME="$CZ_HOME" PATH="$CZ_TOOLS" bash -c '. "$1"; v="ONCALENDAR_$2"; printf "%s" "${!v-<unset>}"' _ "$CZ_TREE/profiles/alpha/profile.env" "$1"; }
+
 case_three_tasks() {
     ci_fixture_profiles
     sed -i 's/^TASKS=.*/TASKS="review issues audit"/' "$CZ_TREE/profiles/_template/profile.env"
     alpha
-    ( cd "$CZ_TREE/platform/linux" && printf '%s\n' *alpha* ) > "$CZ_CASE/alpha.units"
-    cz_check "alpha units" "$(cat "$CZ_CASE/alpha.units")" "maintainer@alpha-audit.timer
-maintainer@alpha-issues.timer
-maintainer@alpha-review.timer"
-    grep -q 'OnCalendar=\*-\*-\* 09:17:00' "$CZ_TREE/platform/linux/maintainer@alpha-review.timer" || cz_note_fail "review is not at 09:17"
-    grep -q 'OnCalendar=\*-\*-\* 10:17:00' "$CZ_TREE/platform/linux/maintainer@alpha-issues.timer" || cz_note_fail "issues is not at 10:17"
-    grep -q 'OnCalendar=\*-\*-\* 11:17:00' "$CZ_TREE/platform/linux/maintainer@alpha-audit.timer" || cz_note_fail "audit is not at 11:17"
-    cz_expect_stdout_has "  wrote maintainer@alpha-audit.timer"
+    cz_check "review" "$(oncal review)" "*-*-* 09:17:00"
+    cz_check "issues" "$(oncal issues)" "*-*-* 10:17:00"
+    cz_check "audit" "$(oncal audit)" "*-*-* 11:17:00"
+    cz_expect_stdout_has "  scheduled audit at 11:17 (ONCALENDAR_audit in profiles/alpha/profile.env)"
+    cz_check "ONCALENDAR lines" "$(grep -c '^ONCALENDAR_' "$CZ_TREE/profiles/alpha/profile.env")" "3"
+    cz_check "unit files in platform/linux for alpha" "$(find "$CZ_TREE/platform/linux" -name '*alpha*' | wc -l | tr -d ' ')" "0"
 }
-ci_case "timers: each task gets a timer one hour after the previous, starting at 09:17, in TASKS order" case_three_tasks
+ci_case "schedule: each task gets a line one hour after the previous, starting at 09:17, in TASKS order, and no unit file is written" case_three_tasks
 
 case_hours_pad() {
     ci_fixture_profiles
     sed -i 's/^TASKS=.*/TASKS="t1 t2 t3 t4 t5 t6 t7 t8 t9 t10"/' "$CZ_TREE/profiles/_template/profile.env"
     alpha
-    grep -q 'OnCalendar=\*-\*-\* 18:17:00' "$CZ_TREE/platform/linux/maintainer@alpha-t10.timer" || cz_note_fail "the tenth task is not at 18:17"
+    cz_check "t10" "$(oncal t10)" "*-*-* 18:17:00"
+    cz_check "t1" "$(oncal t1)" "*-*-* 09:17:00"
 }
-ci_case "timers: the tenth task is at 18:17" case_hours_pad
+ci_case "schedule: the tenth task is at 18:17" case_hours_pad
 
 case_hour_after_midnight() {
     ci_fixture_profiles
     sed -i 's/^TASKS=.*/TASKS="a b c d e f g h i j k l m n o p"/' "$CZ_TREE/profiles/_template/profile.env"
     alpha
     cz_expect_rc 0
-    grep -q 'OnCalendar=\*-\*-\* 24:17:00' "$CZ_TREE/platform/linux/maintainer@alpha-p.timer" \
-        || cz_note_fail "the sixteenth task is not written as 24:17"
+    cz_check "p" "$(oncal p)" "*-*-* 24:17:00"
 }
-ci_case "timers: the sixteenth task is written as 24:17, an invalid time (pins current behaviour)" case_hour_after_midnight
+ci_case "schedule: the sixteenth task is written as 24:17, an invalid time (pins current behaviour)" case_hour_after_midnight
 
 case_no_tasks_line() {
     ci_fixture_profiles
     sed -i '/^TASKS=/d' "$CZ_TREE/profiles/_template/profile.env"
     alpha
     cz_expect_rc 0
-    cz_expect_lacks stdout "wrote "
+    cz_expect_lacks stdout "scheduled "
+    if grep -q 'ONCALENDAR_\|When each task fires' "$CZ_TREE/profiles/alpha/profile.env"; then cz_note_fail "a profile with no TASKS line got a schedule block"; fi
     cz_check "alpha units" "$(find "$CZ_TREE/platform/linux" -name '*alpha*' | wc -l | tr -d ' ')" "0"
 }
-ci_case "timers: a template with no TASKS line writes no timer and still succeeds" case_no_tasks_line
+ci_case "schedule: a template with no TASKS line appends nothing and still succeeds" case_no_tasks_line
 
-case_timer_overwritten() {
+# Pins current behaviour. The block is appended to whatever the file ends with. A template whose last
+# line has no newline gets the block's first newline as its own, so no blank line separates them.
+case_no_trailing_newline() {
     ci_fixture_profiles
-    printf 'old content\n' > "$CZ_TREE/platform/linux/maintainer@alpha-review.timer"
+    printf '%s' "$(cat "$CZ_TREE/profiles/_template/profile.env")" > "$CZ_CASE/tpl"
+    cp "$CZ_CASE/tpl" "$CZ_TREE/profiles/_template/profile.env"
     alpha
     cz_expect_rc 0
-    local want
-    want="$(printf '%s\n' \
-        '[Unit]' \
-        'Description=maintainer: alpha review (timer)' \
-        '' \
-        '[Timer]' \
-        '# Fires daily. The real cadence is MIN_HOURS_review in profiles/alpha/profile.env,' \
-        '# which run.sh enforces on every platform.' \
-        'OnCalendar=*-*-* 09:17:00' \
-        'Persistent=true' \
-        'RandomizedDelaySec=300' \
-        'Unit=maintainer@alpha-review.service' \
-        '' \
-        '[Install]' \
-        'WantedBy=timers.target'; printf x)"
-    ci_expect_bytes "$CZ_TREE/platform/linux/maintainer@alpha-review.timer" "${want%x}"
+    cz_check "line before the block" "$(grep -B1 '^# When each task fires' "$CZ_TREE/profiles/alpha/profile.env" | head -1)" "MIN_HOURS_issues=36"
+    cz_check "review" "$(oncal review)" "*-*-* 09:17:00"
 }
-ci_case "timers: an existing timer unit of the same name is overwritten without a word (pins current behaviour)" case_timer_overwritten
+ci_case "schedule: a template that ends without a newline still gets the block on its own lines (pins current behaviour)" case_no_trailing_newline
+
+# The template profile.env is read-only, so the copy is too and sed -i keeps that mode: the append
+# is refused. The lines naming each task were already printed; nothing follows them. Skipped as
+# root, which writes anywhere.
+case_append_refused() {
+    if [ "$(id -u)" = 0 ]; then cz_note_fail "this case needs a user that file modes bind: it ran as root"; return; fi
+    ci_fixture_profiles
+    chmod 444 "$CZ_TREE/profiles/_template/profile.env"
+    alpha
+    cz_expect_rc 1
+    cz_expect_stdout "  warning: $CZ_HOME/code/widgets is not a git checkout yet" \
+        "  scheduled review at 09:17 (ONCALENDAR_review in profiles/alpha/profile.env)" \
+        "  scheduled issues at 10:17 (ONCALENDAR_issues in profiles/alpha/profile.env)"
+    cz_expect_stderr "$CZ_TREE/new-profile.sh: line 85: $CZ_TREE/profiles/alpha/profile.env: Permission denied"
+    cz_expect_lacks stdout "ready"
+    if grep -q 'ONCALENDAR_' "$CZ_TREE/profiles/alpha/profile.env"; then cz_note_fail "a refused append left a schedule line"; fi
+}
+ci_case "schedule: a profile.env that cannot be appended to exits 1 after the scheduled lines, on line 85 of the script" case_append_refused
 
 # --- refusals -------------------------------------------------------------------------------
 
@@ -362,7 +376,7 @@ case_warning_before_refusal() {
 ci_case "refusal: the not-a-checkout warning is printed before an argument is refused" case_warning_before_refusal
 
 # Pins current behaviour. A placeholder that survives leaves the half-made profile
-# in place and the timers unwritten.
+# in place and the schedule unappended.
 case_surviving_placeholder() {
     ci_fixture_profiles
     printf 'Hello __EXTRA__ and __SLUG__\n' >> "$CZ_TREE/profiles/_template/prompts/review.md"
@@ -373,10 +387,11 @@ case_surviving_placeholder() {
     cz_check "stderr line 2" "$(sed -n 2p "$CZ_CASE/stderr")" "$CZ_TREE/profiles/alpha/prompts/review.md:2:Hello __EXTRA__ and acme/widgets"
     cz_check "stderr lines" "$(wc -l < "$CZ_CASE/stderr" | tr -d ' ')" "2"
     cz_expect_file "$CZ_TREE/profiles/alpha/profile.env"
-    cz_expect_no_file "$CZ_TREE/platform/linux/maintainer@alpha-review.timer"
+    if grep -q 'ONCALENDAR_' "$CZ_TREE/profiles/alpha/profile.env"; then cz_note_fail "a schedule was appended to a profile that failed the placeholder check"; fi
     cz_expect_lacks stdout "ready"
+    cz_expect_lacks stdout "scheduled"
 }
-ci_case "refusal: a placeholder left after substitution exits 1 with grep's lines, keeps the profile, writes no timers (pins current behaviour)" case_surviving_placeholder
+ci_case "refusal: a placeholder left after substitution exits 1 with grep's lines, keeps the profile, appends no schedule (pins current behaviour)" case_surviving_placeholder
 
 # A placeholder whose name holds an underscore: the check must see more than a
 # bare word between the double underscores.
@@ -387,7 +402,7 @@ case_surviving_placeholder_underscore() {
     cz_expect_rc 1
     cz_expect_stderr_first "new-profile: a placeholder survived substitution:"
     cz_check "stderr line 2" "$(sed -n 2p "$CZ_CASE/stderr")" "$CZ_TREE/profiles/alpha/notes.txt:2:Owner: __MY_OWNER__"
-    cz_expect_no_file "$CZ_TREE/platform/linux/maintainer@alpha-review.timer"
+    if grep -q 'ONCALENDAR_' "$CZ_TREE/profiles/alpha/profile.env"; then cz_note_fail "a schedule was appended to a profile that failed the placeholder check"; fi
 }
 ci_case "refusal: a surviving placeholder with an underscore in its name exits 1 as well (pins current behaviour)" case_surviving_placeholder_underscore
 
@@ -404,12 +419,14 @@ case_real_template() {
     local tasks t n=0
     tasks="$(sed -n 's/^TASKS="\(.*\)"/\1/p' "$CZ_TREE/profiles/alpha/profile.env")"
     for t in $tasks; do
-        n=$((n + 1)); cz_expect_file "$CZ_TREE/platform/linux/maintainer@alpha-$t.timer"
+        n=$((n + 1))
+        grep -q "^ONCALENDAR_$t=\"\*-\*-\* [0-9][0-9]:17:00\"$" "$CZ_TREE/profiles/alpha/profile.env" || cz_note_fail "no ONCALENDAR_$t line for the declared task $t"
     done
     [ "$n" -ge 1 ] || cz_note_fail "the real template declares no task"
+    cz_check "ONCALENDAR lines" "$(grep -c '^ONCALENDAR_' "$CZ_TREE/profiles/alpha/profile.env")" "$n"
     cz_expect_stdout_has "  profiles/alpha/ is ready. Three things before the first run:"
 }
-ci_case "real template: no placeholder survives, the file list is the template's, one timer per declared task" case_real_template
+ci_case "real template: no placeholder survives, the file list is the template's, one ONCALENDAR line per declared task" case_real_template
 
 # --- a generated profile installs ---------------------------------------------------------------
 
@@ -424,8 +441,11 @@ case_generated_installs() {
     cz_expect_stdout_has "  enabled maintainer@alpha-review.timer"
     cz_expect_stdout_has "  enabled maintainer@alpha-issues.timer"
     cz_expect_file "$CZ_HOME/.config/systemd/user/maintainer@alpha-review.timer"
+    cz_expect_file "$CZ_HOME/.config/systemd/user/maintainer@alpha-issues.timer"
+    grep -qxF 'OnCalendar=*-*-* 09:17:00' "$CZ_HOME/.config/systemd/user/maintainer@alpha-review.timer" || cz_note_fail "alpha review is not at 09:17"
+    grep -qxF 'OnCalendar=*-*-* 10:17:00' "$CZ_HOME/.config/systemd/user/maintainer@alpha-issues.timer" || cz_note_fail "alpha issues is not at 10:17"
     cz_check "systemctl enable calls" "$(grep -c -- ' enable --now ' "$CZ_CASE/systemctl.calls")" "8"
 }
-ci_case "install: a generated profile deploys, gets a wall and its two timers enable with the other six" case_generated_installs
+ci_case "install: a generated profile deploys, gets a wall and its two timers, written from the appended lines, enable with the other six" case_generated_installs
 
 cz_finish

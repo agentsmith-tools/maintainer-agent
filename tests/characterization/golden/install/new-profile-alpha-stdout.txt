@@ -1,6 +1,6 @@
   warning: @HOME@/code/widgets is not a git checkout yet
-  wrote maintainer@alpha-review.timer
-  wrote maintainer@alpha-issues.timer
+  scheduled review at 09:17 (ONCALENDAR_review in profiles/alpha/profile.env)
+  scheduled issues at 10:17 (ONCALENDAR_issues in profiles/alpha/profile.env)
 
   profiles/alpha/ is ready. Three things before the first run:
 

@@ -134,6 +134,79 @@ if ! command -v flock >/dev/null 2>&1; then
     exit 1
 fi
 
+# --- timers come from the profiles (magent#361) ---------------------------------------------
+#
+# A profile lists its tasks (TASKS) and, for each one, when it fires: ONCALENDAR_<task> holds one
+# or more systemd OnCalendar specs separated by semicolons. This script writes one timer per task
+# from those lines and removes the timer of a task its profile no longer lists, so a profile's
+# schedule and its units cannot disagree. Timer files used to be written by hand per profile and
+# task, and a profile name was baked into the repository.
+#
+# A task name has to be a shell identifier (run.sh reads MODEL_<task>, SKILL_<task> and
+# MIN_HOURS_<task>) and run-instance.sh splits the unit instance <profile>-<task> on the LAST
+# hyphen, so a task with a hyphen starts a unit that runs a different task. Refused here, before
+# anything is written, instead of failing on the first timer tick.
+#
+# Prints "profile<TAB>task<TAB>specs" for every task of every profile in the checkout.
+timer_rows() {
+    local env profile out
+    for env in "$root"/profiles/*/profile.env; do
+        [ -f "$env" ] || continue
+        profile="$(basename "$(dirname "$env")")"
+        [ "$profile" = _template ] && continue
+        # shellcheck disable=SC1090
+        out="$( . "$env" >/dev/null 2>&1; for t in ${TASKS:-}; do
+                    case "$t" in *[!A-Za-z0-9_]*) printf '%s\t!\n' "$t"; continue ;; esac
+                    v="ONCALENDAR_$t"; printf '%s\t%s\n' "$t" "${!v:-}"
+                done )"
+        [ -n "$out" ] && while IFS= read -r line; do printf '%s\t%s\n' "$profile" "$line"; done <<<"$out"
+    done
+    return 0
+}
+timers_wanted="$(timer_rows)"
+while IFS=$'\t' read -r _p _t _specs; do
+    [ -n "$_p" ] || continue
+    if [ "$_specs" = '!' ]; then
+        echo "install.sh: profile $_p lists the task '$_t', which is not a name a timer can carry." >&2
+        echo "            A task name may hold letters, digits and underscores only: run.sh reads" >&2
+        echo "            MODEL_<task>, and run-instance.sh splits the unit <profile>-<task> on the" >&2
+        echo "            last hyphen. Rename the task in profiles/$_p/profile.env." >&2
+        exit 64
+    fi
+    # A value of only semicolons and blanks names no slot, so it counts as unset. read -a splits
+    # without expanding patterns, which a bare `for spec in $specs` would do in the working directory.
+    IFS=';' read -ra _parts <<<"$_specs"
+    _n=0
+    for _s in "${_parts[@]}"; do
+        if [ -n "${_s//[[:space:]]/}" ]; then _n=$((_n + 1)); fi
+    done
+    if [ "$_n" = 0 ]; then
+        echo "install.sh: profile $_p lists the task '$_t' but sets no ONCALENDAR_$_t." >&2
+        echo "            Name when it fires in profiles/$_p/profile.env, for example" >&2
+        echo "            ONCALENDAR_$_t=\"*-*-* 09:17:00\", or take the task out of TASKS." >&2
+        exit 64
+    fi
+done <<<"$timers_wanted"
+
+# Writes the text of one timer. $1 = profile, $2 = task, $3 = the specs, semicolon separated.
+render_timer() {
+    local profile="$1" task="$2" specs="$3" spec
+    printf '[Unit]\nDescription=maintainer: %s %s (timer)\n\n[Timer]\n' "$profile" "$task"
+    printf '# Written by install.sh from ONCALENDAR_%s in profiles/%s/profile.env. Change it there:\n' "$task" "$profile"
+    printf '# this file is rewritten on every install and removed when the profile stops listing the task.\n'
+    printf '#\n# More than one OnCalendar line is a retry slot. A run that cannot reach GitHub exits 75 having\n'
+    printf '# done nothing, and systemd does not retry a Type=oneshot unit, so the next slot is the retry.\n'
+    printf '# min_gate in run.sh skips a slot whose task ran less than MIN_HOURS_%s ago, so a spare slot\n' "$task"
+    printf '# costs one "skipped:" line on a good day and runs for real after a failure.\n'
+    local -a parts
+    IFS=';' read -ra parts <<<"$specs"
+    for spec in "${parts[@]}"; do
+        spec="${spec#"${spec%%[![:space:]]*}"}"; spec="${spec%"${spec##*[![:space:]]}"}"
+        if [ -n "$spec" ]; then printf 'OnCalendar=%s\n' "$spec"; fi
+    done
+    printf 'Persistent=true\nRandomizedDelaySec=300\nUnit=maintainer@%s-%s.service\n\n[Install]\nWantedBy=timers.target\n' "$profile" "$task"
+}
+
 # Stamp the deployed tree with what it came from. Three versions are in play and
 # they disagree in normal use: the checkout, the deployed tree, and the profile.
 # The deployed tree is the one that actually runs, so it carries the stamp, and
@@ -255,9 +328,36 @@ fi
 # product.
 case "$(uname -s)" in
   Linux)
-    for u in "$root"/platform/linux/*.service "$root"/platform/linux/*.timer; do
+    for u in "$root"/platform/linux/*.service; do
         [ -e "$u" ] || continue
         run cp "$u" "$units/$(basename "$u")"
+    done
+    # The timers: one per task of every profile, then the timers of tasks no profile lists.
+    timer_names="|"
+    while IFS=$'\t' read -r _p _t _specs; do
+        [ -n "$_p" ] || continue
+        _name="maintainer@$_p-$_t.timer"
+        timer_names="$timer_names$_name|"
+        if [ "$dry" = 1 ]; then
+            say "would: write $units/$_name from ONCALENDAR_$_t of profile $_p"
+        else
+            render_timer "$_p" "$_t" "$_specs" > "$units/$_name"
+        fi
+    done <<<"$timers_wanted"
+    for t in "$units"/maintainer@*.timer; do
+        [ -e "$t" ] || continue
+        _name="$(basename "$t")"
+        _inst="${_name#maintainer@}"; _inst="${_inst%.timer}"
+        # A timer of a profile this checkout does not hold is somebody else's.
+        [ -f "$root/profiles/${_inst%-*}/profile.env" ] && [ "${_inst%-*}" != _template ] || continue
+        case "$timer_names" in *"|$_name|"*) continue ;; esac
+        if [ "$dry" = 0 ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+            systemctl --user disable --now "$_name" >/dev/null 2>&1 || say "could not disable $_name; removing its file anyway"
+        else
+            [ "$dry" = 1 ] && say "would: systemctl --user disable --now $_name"
+        fi
+        run rm -f "$t"
+        say "removed $_name (profile ${_inst%-*} no longer lists task ${_inst##*-})"
     done
     run cp "$root/platform/linux/run-instance.sh" "$share/run-instance.sh"
     run chmod +x "$share/run-instance.sh"
@@ -287,25 +387,14 @@ esac
 
 if [ "$timers" = 1 ]; then
     run systemctl --user daemon-reload
-    # The units live under platform/linux. An earlier version globbed
-    # $root/systemd, which does not exist: with nullglob off the loop ran once
-    # on the literal pattern and `systemctl enable '*.timer'` aborted the
-    # install having enabled nothing. Count what the glob matched and refuse to
-    # report success over an empty set.
+    # The timers are the ones written above, one per task of every profile. An earlier version
+    # globbed $root/systemd, which does not exist: with nullglob off the loop ran once on the
+    # literal pattern and `systemctl enable '*.timer'` aborted the install having enabled
+    # nothing. Count what was enabled and refuse to report success over an empty set.
     enabled=0
-    for t in "$root"/platform/linux/*.timer; do
-        [ -e "$t" ] || continue
-        name="$(basename "$t")"
-        profile_task="${name#maintainer@}"
-        # The task is the text after the LAST hyphen (run-instance.sh splits the
-        # same way): a profile may be named after a hyphenated repository.
-        profile="${profile_task%-*}"
-        # Judge the checkout's profiles, not $share: a dry run has not copied them
-        # there yet, and the real install copies every profile the checkout holds.
-        if [ ! -f "$root/profiles/$profile/profile.env" ]; then
-            say "skipped $name (profile $profile is not deployed)"
-            continue
-        fi
+    while IFS=$'\t' read -r _p _t _specs; do
+        [ -n "$_p" ] || continue
+        name="maintainer@$_p-$_t.timer"
         # Write a stamp first. A fresh Persistent=true timer treats "never run"
         # as a missed slot and fires a catch-up run the instant it is enabled,
         # which lands a job on top of whatever a human is doing right now.
@@ -314,9 +403,9 @@ if [ "$timers" = 1 ]; then
         run systemctl --user enable --now "$name"
         say "enabled $name"
         enabled=$((enabled+1))
-    done
+    done <<<"$timers_wanted"
     if [ "$enabled" = 0 ]; then
-        echo "install.sh: --timers matched no unit files under $root/platform/linux" >&2
+        echo "install.sh: --timers found no task to schedule in any profile under $root/profiles" >&2
         exit 1
     fi
 else

@@ -103,6 +103,25 @@ tsec="$(sed -n 's/^TimeoutStartSec=//p' "$root/platform/linux/maintainer@.servic
     && ok "LOCK_WAIT ($(dget LOCK_WAIT)s) is below the unit's TimeoutStartSec (${tsec}s)" \
     || bad "LOCK_WAIT=$(dget LOCK_WAIT) is not below TimeoutStartSec=$tsec: a waiting run would be killed by systemd first"
 
+# A run that was late sleeps its catch-up offset and then spends LOCK_WAIT on the profile lock and
+# the host slot together. The two add up inside the unit's start budget, or systemd kills a run
+# that was only waiting its turn. Every profile states its own spread, so every profile is checked,
+# and the count says how many were read: a loop over no profile passes.
+spread_checked=0; spread_bad=""
+for pe in "$root"/profiles/*/profile.env; do
+    case "$pe" in */_template/*) continue ;; esac
+    sp="$(sed -n 's/^CATCHUP_SPREAD_SECONDS="\{0,1\}\([0-9]*\)"\{0,1\}$/\1/p' "$pe" | head -1)"
+    lwp="$(sed -n 's/^LOCK_WAIT="\{0,1\}\([0-9]*\)"\{0,1\}$/\1/p' "$pe" | head -1)"
+    : "${sp:=$(dget CATCHUP_SPREAD_SECONDS)}" "${lwp:=$(dget LOCK_WAIT)}"
+    spread_checked=$((spread_checked + 1))
+    if ! [ -n "$tsec" ] || ! [ $(( sp + lwp )) -lt "$tsec" ]; then
+        spread_bad="$spread_bad $(basename "$(dirname "$pe")"):$sp+$lwp"
+    fi
+done
+[ "$spread_checked" -ge 3 ] && [ -z "$spread_bad" ] \
+    && ok "CATCHUP_SPREAD_SECONDS plus LOCK_WAIT stays below TimeoutStartSec (${tsec}s) in all $spread_checked profiles" \
+    || bad "spread plus LOCK_WAIT reaches TimeoutStartSec=$tsec (profiles checked: $spread_checked):$spread_bad"
+
 # The MCP verify deadline covers what the containers may legitimately use.
 mcp_deadline() {  # env assignments as arguments -> the timeout maintainer_verify really runs under
     env HOME="$gch" "$@" python3 -B -I - "$root/bin/maintainer-mcp" <<'PYEOF'

@@ -1,5 +1,5 @@
 //! The pure half of `new-profile.sh`: the arguments it accepts, the substitutions it
-//! makes, the timer units it writes and the text it prints.
+//! makes, the schedule lines it appends to the new `profile.env` and the text it prints.
 
 use crate::sedsub::{self, Replacement, SedFailure};
 use crate::util::{cat, raw, words};
@@ -11,7 +11,7 @@ pub const USAGE: [&str; 8] = [
     "#",
     "#   ./new-profile.sh <profile> <owner/repo> <path-to-checkout> <gh-account> \"<your name>\"",
     "#",
-    "# Writes profiles/<profile>/ and the systemd units for it, then tells you the",
+    "# Writes profiles/<profile>/ with an ONCALENDAR line per task, then tells you the",
     "# three things to do before the first run. Nothing is enabled and nothing posts:",
     "# a new profile starts at POST=off, so the first week produces reports and",
     "# drafts and reaches nobody.",
@@ -143,29 +143,42 @@ pub fn tasks_of(profile_env: &[u8]) -> Vec<Vec<u8>> {
     words(&printed).into_iter().map(<[u8]>::to_vec).collect()
 }
 
-/// The timer unit for one task: daily, at `hour`:17. The cadence lives in
-/// `MIN_HOURS_<task>`, which every platform reads.
+/// What `new-profile` prints for one task: it fires daily at `hour`:17, and the cadence
+/// lives in `MIN_HOURS_<task>`, which every platform reads.
 #[must_use]
-pub fn timer_unit(profile: &OsStr, task: &[u8], hour: u32) -> Vec<u8> {
-    let (p, t) = (raw(profile), task);
+pub fn scheduled_line(profile: &OsStr, task: &[u8], hour: u32) -> Vec<u8> {
     cat(&[
-        b"[Unit]\nDescription=maintainer: ",
-        p,
-        b" ",
-        t,
-        b" (timer)\n\n[Timer]\n",
-        b"# Fires daily. The real cadence is MIN_HOURS_",
-        t,
+        b"  scheduled ",
+        task,
+        format!(" at {hour:02}:17 (ONCALENDAR_").as_bytes(),
+        task,
         b" in profiles/",
-        p,
-        b"/profile.env,\n# which run.sh enforces on every platform.\n",
-        format!("OnCalendar=*-*-* {hour:02}:17:00\n").as_bytes(),
-        b"Persistent=true\nRandomizedDelaySec=300\nUnit=maintainer@",
-        p,
-        b"-",
-        t,
-        b".service\n\n[Install]\nWantedBy=timers.target\n",
+        raw(profile),
+        b"/profile.env)",
     ])
+}
+
+/// The text appended to the new `profile.env`: a comment, then `ONCALENDAR_<task>` for each
+/// task, one hour after the one before and the first at 09:17. `./install.sh` writes the
+/// timers from these lines (magent#361). Nothing when there is no task.
+#[must_use]
+pub fn schedule_block(tasks: &[Vec<u8>]) -> Vec<u8> {
+    if tasks.is_empty() {
+        return Vec::new();
+    }
+    let mut out = cat(&[
+        b"\n# When each task fires: systemd OnCalendar specs, separated by semicolons. ./install.sh\n",
+        b"# writes one timer per task from these lines. The real cadence is MIN_HOURS_<task> above,\n",
+        b"# which run.sh enforces on every platform.\n",
+    ]);
+    for (hour, task) in (9_u32..).zip(tasks) {
+        out.extend(cat(&[
+            b"ONCALENDAR_",
+            task,
+            format!("=\"*-*-* {hour:02}:17:00\"\n").as_bytes(),
+        ]));
+    }
+    out
 }
 
 /// `__[A-Z_]*__` found in one line: two underscores, any letters and underscores, two
@@ -297,14 +310,26 @@ mod tests {
     }
 
     #[test]
-    fn the_timer_unit_pads_the_hour_and_names_the_service() {
-        let text = String::from_utf8(timer_unit(OsStr::new("alpha"), b"review", 9)).unwrap();
-        assert!(text.contains("OnCalendar=*-*-* 09:17:00\n"));
-        assert!(text.contains("Unit=maintainer@alpha-review.service\n"));
-        let late = String::from_utf8(timer_unit(OsStr::new("alpha"), b"p", 24)).unwrap();
+    fn the_schedule_block_gives_each_task_an_hour_after_the_last_from_0917() {
+        let block =
+            String::from_utf8(schedule_block(&[b"review".to_vec(), b"issues".to_vec()])).unwrap();
+        assert!(block.starts_with("\n# When each task fires: "));
+        assert!(block.ends_with(
+            "enforces on every platform.\nONCALENDAR_review=\"*-*-* 09:17:00\"\nONCALENDAR_issues=\"*-*-* 10:17:00\"\n"
+        ));
+        let late = String::from_utf8(schedule_block(&vec![b"p".to_vec(); 16])).unwrap();
         assert!(
-            late.contains("OnCalendar=*-*-* 24:17:00\n"),
+            late.ends_with("ONCALENDAR_p=\"*-*-* 24:17:00\"\n"),
             "pins current behaviour: 24:17 is not a valid time"
+        );
+        assert!(schedule_block(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_scheduled_line_names_the_hour_the_task_and_the_file() {
+        assert_eq!(
+            String::from_utf8(scheduled_line(OsStr::new("alpha"), b"review", 9)).unwrap(),
+            "  scheduled review at 09:17 (ONCALENDAR_review in profiles/alpha/profile.env)"
         );
     }
 

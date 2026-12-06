@@ -8,7 +8,7 @@
 #                               bash tree and against the Rust tree, and list the cases
 #                               that fail only on the Rust tree
 #
-# Phase 1. tests/run-characterization.sh runs the eight run-*.sh case files
+# Phase 1. tests/run-characterization.sh runs the nine run-*.sh case files
 # (lib/run.sh, lib/profile.sh and the four backends). The bash tree must pass every
 # case. The Rust tree is run three times; every run must report the same case count
 # as the bash tree and fail exactly the cases in PINNED below, no more and no fewer,
@@ -36,7 +36,7 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
 scratch="${MX_SCRATCH:-$HOME/.cache/magent-wt-scratch/p2a}"
-files=(run-backends.sh run-cadence-lock.sh run-classify.sh run-identity.sh run-lifecycle.sh run-overdue.sh run-prompt.sh run-start.sh)
+files=(run-backends.sh run-cadence-lock.sh run-classify.sh run-host-limits.sh run-identity.sh run-lifecycle.sh run-overdue.sh run-prompt.sh run-start.sh)
 
 # case name | decision and reason
 PINNED=(
@@ -71,7 +71,7 @@ fi
 [ -x "$tree/.rust-bin/run" ] || die "$tree has no .rust-bin/run: not an assembled tree"
 [ -f "$tree/lib/run.sh" ] || die "$tree has no lib/run.sh"
 wrapper="$(head -c 600 "$tree/lib/run.sh")"
-grep -q '[.]rust-bin/run' <<<"$wrapper" || die "$tree/lib/run.sh is not the wrapper of the Rust build"
+grep -q 'the Rust build of run[.]' <<<"$wrapper" || die "$tree/lib/run.sh is not the wrapper of the Rust build"
 echo "tree under test: $tree  HEAD: $(git -C "$root" rev-parse --short HEAD)"
 
 summary_of() { grep -E '^[0-9]+ cases, [0-9]+ passed, [0-9]+ failed$' <<<"$1" | tail -1; }

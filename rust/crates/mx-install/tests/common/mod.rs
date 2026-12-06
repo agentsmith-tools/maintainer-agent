@@ -142,7 +142,7 @@ pub fn write(path: &Path, text: &str, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-pub const PROFILE_ENV: &str = "PROFILE_NAME=\"sk\"\nSTATE_DIR=\"${MAINTAINER_STATE_DIR:-$HOME/.local/state/sk-maint}\"\nTASKS=\"review issues\"\nMIN_HOURS_review=6\nMIN_HOURS_issues=36\n";
+pub const PROFILE_ENV: &str = "PROFILE_NAME=\"sk\"\nSTATE_DIR=\"${MAINTAINER_STATE_DIR:-$HOME/.local/state/sk-maint}\"\nTASKS=\"review issues\"\nMIN_HOURS_review=6\nMIN_HOURS_issues=36\nONCALENDAR_review=\"*-*-* 11:17:00;*-*-* 16:17:00\"\nONCALENDAR_issues=\"*-*-* 12:17:00\"\n";
 
 impl Sandbox {
     /// A checkout with one profile (`sk`, tasks `review` and `issues`) and a template.
@@ -200,8 +200,6 @@ impl Sandbox {
             0o644,
         );
         write(&co.join("platform/linux/maintainer@.service"), "[Unit]\n", 0o644);
-        write(&co.join("platform/linux/maintainer@sk-review.timer"), "[Timer]\n", 0o644);
-        write(&co.join("platform/linux/maintainer@sk-issues.timer"), "[Timer]\n", 0o644);
         write(&co.join("platform/linux/run-instance.sh"), "#!/usr/bin/env bash\n", 0o755);
         write(&co.join("platform/linux/alert.sh"), "#!/usr/bin/env bash\n", 0o755);
         write(&co.join("platform/posix/install-cron.sh"), "#!/usr/bin/env bash\n", 0o755);

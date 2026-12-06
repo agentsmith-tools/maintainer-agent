@@ -1362,32 +1362,35 @@ cat > "$tcheck" <<'PYEOF'
 import glob, os, re, sys
 root = sys.argv[1]
 problems = []
-for f in sorted(glob.glob(os.path.join(root, "platform/linux/maintainer@*.timer"))):
-    inst = re.sub(r".*maintainer@(.*)\.timer$", r"\1", f)
-    # The task is the text after the LAST hyphen, as install.sh and run-instance.sh split it:
-    # a profile can be named after a hyphenated repository (mojo-dllm).
-    profile, _, task = inst.rpartition("-")
-    env = os.path.join(root, "profiles", profile, "profile.env")
-    if not os.path.exists(env):
-        problems.append(inst + ": no profiles/" + profile + "/profile.env"); continue
-    m = re.search(r"^MIN_HOURS_" + re.escape(task) + r"=(\d+)", open(env).read(), re.M)
-    if not m:
-        problems.append(inst + ": profile.env declares no MIN_HOURS_" + task); continue
-    minh = int(m.group(1))
-    mins = []
-    for line in open(f):
-        c = re.match(r"\s*OnCalendar=.*?(\d{2}):(\d{2}):\d{2}\s*$", line)
-        if c:
-            mins.append(int(c.group(1)) * 60 + int(c.group(2)))
-    if len(mins) < 2:
-        problems.append("%s: %d OnCalendar slot(s); a refused start waits %dh"
-                        % (inst, len(mins), minh)); continue
-    mins.sort()
-    gaps = [(b - a) / 60.0 for a, b in zip(mins, mins[1:])]
-    if not any(g < minh for g in gaps):
-        problems.append("%s: closest slots are %gh apart, MIN_HOURS_%s=%d; "
-                        "no slot can retry the one before it"
-                        % (inst, min(gaps), task, minh))
+# install.sh writes one timer per task from ONCALENDAR_<task> in the profile, so the slots
+# are read where they are written. A profile is a directory name; the task is the variable's
+# suffix, so a profile named after a hyphenated repository (mojo-dllm) needs no splitting.
+for env in sorted(glob.glob(os.path.join(root, "profiles", "*", "profile.env"))):
+    profile = os.path.basename(os.path.dirname(env))
+    if profile == "_template":
+        continue
+    text = open(env).read()
+    for tm in re.finditer(r'^ONCALENDAR_(\w+)="([^"]*)"', text, re.M):
+        task, specs = tm.group(1), tm.group(2)
+        inst = profile + "-" + task
+        m = re.search(r"^MIN_HOURS_" + re.escape(task) + r"=(\d+)", text, re.M)
+        if not m:
+            problems.append(inst + ": profile.env declares no MIN_HOURS_" + task); continue
+        minh = int(m.group(1))
+        mins = []
+        for spec in specs.split(";"):
+            c = re.match(r".*?(\d{2}):(\d{2}):\d{2}\s*$", spec.strip())
+            if c:
+                mins.append(int(c.group(1)) * 60 + int(c.group(2)))
+        if len(mins) < 2:
+            problems.append("%s: %d OnCalendar slot(s); a refused start waits %dh"
+                            % (inst, len(mins), minh)); continue
+        mins.sort()
+        gaps = [(b - a) / 60.0 for a, b in zip(mins, mins[1:])]
+        if not any(g < minh for g in gaps):
+            problems.append("%s: closest slots are %gh apart, MIN_HOURS_%s=%d; "
+                            "no slot can retry the one before it"
+                            % (inst, min(gaps), task, minh))
 if problems:
     print("  " + "\n  ".join(problems))
     sys.exit(1)
@@ -1403,22 +1406,27 @@ else
     bad "a timer fires once per cycle; one refused start loses the whole interval"
 fi
 # Mutation, both directions, against the same checker the real case used.
-tprobe="$stub_dir/timerprobe"; mkdir -p "$tprobe/platform/linux" "$tprobe/profiles/p"
-printf 'MIN_HOURS_review=6\n' > "$tprobe/profiles/p/profile.env"
-printf '[Timer]\nOnCalendar=*-*-* 11:13:00\n' > "$tprobe/platform/linux/maintainer@p-review.timer"
+tprobe="$stub_dir/timerprobe"; mkdir -p "$tprobe/profiles/p"
+printf 'MIN_HOURS_review=6\nONCALENDAR_review="*-*-* 11:13:00"\n' > "$tprobe/profiles/p/profile.env"
 python3 "$tcheck" "$tprobe" >/dev/null 2>&1 \
     && bad "the catch-up check passes a timer with a single slot" \
     || ok "and it fails a timer with a single slot"
-printf '[Timer]\nOnCalendar=*-*-* 11:13:00\nOnCalendar=*-*-* 21:13:00\n' \
-    > "$tprobe/platform/linux/maintainer@p-review.timer"
+printf 'MIN_HOURS_review=6\nONCALENDAR_review="*-*-* 11:13:00;*-*-* 21:13:00"\n' \
+    > "$tprobe/profiles/p/profile.env"
 python3 "$tcheck" "$tprobe" >/dev/null 2>&1 \
     && bad "two slots 10h apart pass a 6h MIN_HOURS; that is a second run, not a retry" \
     || ok "and it fails two slots too far apart to retry each other"
-printf '[Timer]\nOnCalendar=*-*-* 11:13:00\nOnCalendar=*-*-* 15:13:00\n' \
-    > "$tprobe/platform/linux/maintainer@p-review.timer"
+printf 'MIN_HOURS_review=6\nONCALENDAR_review="*-*-* 11:13:00;*-*-* 15:13:00"\n' \
+    > "$tprobe/profiles/p/profile.env"
 python3 "$tcheck" "$tprobe" >/dev/null 2>&1 \
     && ok "and it passes a timer whose second slot lands inside MIN_HOURS" \
     || bad "the catch-up check rejects a correctly scheduled timer"
+# A checker that finds no ONCALENDAR line verifies nothing and exits 0. The real tree must
+# show it read at least one slot list, or every verdict above is vacuous.
+n_slots="$(cat "$root"/profiles/*/profile.env | grep -c '^ONCALENDAR_')"
+[ "$n_slots" -ge 8 ] \
+    && ok "the checker had $n_slots ONCALENDAR lines to read, not an empty set" \
+    || bad "only $n_slots ONCALENDAR lines in the profiles; the timer checks above read almost nothing"
 
 echo "== housekeeping: prune and release-check =="
 mr="$root/bin/maintainer-repo"

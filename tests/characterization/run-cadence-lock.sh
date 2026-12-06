@@ -381,9 +381,10 @@ case_lock_file_created() {
     rz_run fx review
     cz_expect_rc 0
     cz_expect_file "$RZ_STATE/run.lock"
-    cz_check "flock calls" "$(cat "$CZ_CASE/flock.calls")" "-w 3600 9"
+    cz_check "flock calls" "$(cat "$CZ_CASE/flock.calls")" "-w 3600 9
+-n 8"
 }
-cz_case "lock: a run creates STATE_DIR/run.lock and asks flock for it on fd 9 with the wait" case_lock_file_created
+cz_case "lock: a run creates STATE_DIR/run.lock and asks flock for it on fd 9 with the wait, then for a host slot on fd 8" case_lock_file_created
 
 case_preview_takes_no_lock() {
     rz_setup

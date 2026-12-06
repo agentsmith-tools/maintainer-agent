@@ -93,7 +93,8 @@ Steps 4 and 5 repeat until nothing blocks. Steps 6 to 9 follow once.
 
 We promise no turnaround. What we can state is how the machinery runs.
 
-The scheduled review is a systemd timer, `platform/linux/maintainer@magent-review.timer`.
+The scheduled review is a systemd timer, `maintainer@magent-review.timer`, that `install.sh`
+writes from `ONCALENDAR_review` in `profiles/magent/profile.env`.
 It fires once a day at 11:17 local time on the maintainer's host (with up to five
 minutes of random delay) and a second time at 16:17. The second slot is a retry:
 `MIN_HOURS_review` in `profiles/magent/profile.env` is 6, `run.sh` skips a task

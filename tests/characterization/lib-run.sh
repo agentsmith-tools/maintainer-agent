@@ -144,7 +144,7 @@ tok=unset
 if [ -n "${GH_TOKEN+x}" ]; then
     if [ "$GH_TOKEN" = "$(cat "$CZ_CASE_DIR/token")" ]; then tok=match; else tok=other; fi
 fi
-printf 'GH_TOKEN=%s\nPWD=%s\nfd9=%s\n' "$tok" "$PWD" "$(readlink "/proc/$$/fd/9" 2>/dev/null || echo none)" >> "$d/$name.env"
+printf 'GH_TOKEN=%s\nPWD=%s\nfd9=%s\nfd8=%s\n' "$tok" "$PWD" "$(readlink "/proc/$$/fd/9" 2>/dev/null || echo none)" "$(readlink "/proc/$$/fd/8" 2>/dev/null || echo none)" >> "$d/$name.env"
 # shellcheck disable=SC1091
 [ -f "$d/behave" ] && . "$d/behave"
 [ -e "$d/out" ] && cat "$d/out"
@@ -183,12 +183,41 @@ STUB
 #!/usr/bin/env bash
 # Logs argv, optionally stamps the file named in flock.touch with the fixture
 # clock (to simulate a run ahead of this one promoting the cadence stamp while
-# this one waited), and
-# exits with flock.rc (default 0).
+# this one waited), and exits with flock.rc (default 0). The last argument is the
+# descriptor: flock.rc.<fd> answers for that descriptor alone (9 is the profile
+# lock, 8 the host slot), and a call on descriptor 8 records which file the
+# descriptor points at in flock.slots, so a case can tell the slots apart.
 printf '%s\n' "$*" >> "${CZ_CASE_DIR:?}/flock.calls"
+fd="${!#}"
+[ "$fd" = 8 ] && printf '%s\n' "$(readlink "/proc/$PPID/fd/8" 2>/dev/null || echo none)" >> "$CZ_CASE_DIR/flock.slots"
 [ -e "$CZ_CASE_DIR/flock.touch" ] && touch -d "@$(cat "$CZ_CASE_DIR/now")" "$(cat "$CZ_CASE_DIR/flock.touch")"
-rc=0; [ -e "$CZ_CASE_DIR/flock.rc" ] && rc="$(cat "$CZ_CASE_DIR/flock.rc")"
+# flock.rc.<fd>.<n> answers the nth call on that descriptor, and flock.advance.<fd> moves the
+# fixture clock on by that many seconds when a call on the descriptor returns, as a wait would.
+n=0; [ -e "$CZ_CASE_DIR/flock.n.$fd" ] && n="$(cat "$CZ_CASE_DIR/flock.n.$fd")"
+n=$((n + 1)); printf '%s' "$n" > "$CZ_CASE_DIR/flock.n.$fd"
+[ -e "$CZ_CASE_DIR/flock.advance.$fd" ] \
+    && printf '%s' "$(( $(cat "$CZ_CASE_DIR/now") + $(cat "$CZ_CASE_DIR/flock.advance.$fd") ))" > "$CZ_CASE_DIR/now"
+rc=0
+if   [ -e "$CZ_CASE_DIR/flock.rc.$fd.$n" ]; then rc="$(cat "$CZ_CASE_DIR/flock.rc.$fd.$n")"
+elif [ -e "$CZ_CASE_DIR/flock.rc.$fd" ];    then rc="$(cat "$CZ_CASE_DIR/flock.rc.$fd")"
+elif [ -e "$CZ_CASE_DIR/flock.rc" ];        then rc="$(cat "$CZ_CASE_DIR/flock.rc")"; fi
 exit "$rc"
+STUB
+    # df: answers `df -Pk -- PATH`. A case writes df/<PATH with every / turned into _> holding the
+    # two lines a real df prints for that path, and df/<same>.rc for a df that fails; a path no
+    # case planned reports 500 GiB free on /, so a case that does not care about the disk floor
+    # never meets it. Every call is logged to df.calls (magent#361).
+    cat > "$RZ_STUBS/df" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${CZ_CASE_DIR:?}/df.calls"
+f="$CZ_CASE_DIR/df/$(printf '%s' "${!#}" | tr / _)"
+if [ -e "$f" ]; then
+    cat "$f"
+    rc=0; [ -e "$f.rc" ] && rc="$(cat "$f.rc")"
+    exit "$rc"
+fi
+printf 'Filesystem     1024-blocks      Used Available Capacity Mounted on\n'
+printf '/dev/fixture     976762584 452474584 524288000      47%% /\n'
 STUB
     # systemctl: a host with no user session unless the case plans one (magent#335). The overdue
     # check and the cadence gate ask `systemctl --user` for the timers; without a session they
@@ -206,7 +235,7 @@ echo "Failed to connect to bus: No medium found" >&2
 exit 1
 STUB
     local s
-    for s in gh maintainer backend notify-send loginctl sleep date flock systemctl; do
+    for s in gh maintainer backend notify-send loginctl sleep date flock df systemctl; do
         bash -n "$RZ_STUBS/$s" || { echo "run characterization: stub $s does not parse" >&2; exit 2; }
         chmod +x "$RZ_STUBS/$s"
     done
@@ -250,8 +279,8 @@ rz_setup() {
     printf '%s\n' "$RZ_EPOCH" > "$CZ_CASE/now"
     : > "$CZ_CASE/gh/envlog"
     local s
-    for s in gh notify-send loginctl sleep date flock systemctl; do cp "$RZ_STUBS/$s" "$CZ_CASE/bin/$s"; done
-    mkdir -p "$CZ_CASE/sc"; : > "$CZ_CASE/systemctl.calls"
+    for s in gh notify-send loginctl sleep date flock df systemctl; do cp "$RZ_STUBS/$s" "$CZ_CASE/bin/$s"; done
+    mkdir -p "$CZ_CASE/sc" "$CZ_CASE/df"; : > "$CZ_CASE/systemctl.calls"
     for s in claude codex opencode cursor-agent; do cp "$RZ_STUBS/backend" "$CZ_CASE/bin/$s"; done
     cp "$RZ_STUBS/maintainer" "$RZ_HOME/.local/bin/maintainer"
     rz_profile_write
@@ -278,6 +307,10 @@ rz_setup() {
     CZ_E[GIT_CONFIG_GLOBAL]=/dev/null
     CZ_E[GIT_TERMINAL_PROMPT]=0
     CZ_E[MAINTAINER_GH_BACKOFF]=0
+    # The host slots (magent#361) and the second place a failure is recorded live under
+    # XDG_RUNTIME_DIR, so a case owns them and two runs of one case share them.
+    RZ_RUNTIME="$CZ_CASE/runtime"; mkdir -p "$RZ_RUNTIME"
+    CZ_E[XDG_RUNTIME_DIR]="$RZ_RUNTIME"
 }
 
 cz_gh_rz() {  # $1 = key (or key.N), $2 = what gh prints, $3 = its exit code

@@ -41,6 +41,35 @@ middle digit.
 
 ### Added
 
+- **Host limits for scheduled runs: one run at a time, a disk floor, and timers written from the profiles.** ([#361](https://github.com/agentsmith-tools/maintainer-agent/issues/361))
+  On 2026-11-30 the laptop woke and seven units started in the same second. The per-profile lock held tasks of
+  one profile apart and let three profiles run model sessions and container verifies side by side; their memory
+  peaks added up to 25.3 GiB, all of the 25.3 GiB the machine reported as available. `lib/run.sh` now takes a
+  host slot after the profile lock: `HOST_MAX_RUNS` slot files under the runtime directory, held on descriptor 8 until the run
+  ends, which the agent inherits as it inherits the profile lock. A run that finds every slot busy waits on one
+  and exits 75 when `LOCK_WAIT` is spent; that wait draws on the same `LOCK_WAIT` budget as the profile lock,
+  so both fit inside the unit's `TimeoutStartSec`. Before it starts, a run reads the free space of the state
+  directory, the podman storage and `TMPDIR`. Below `MIN_FREE_GIB` it exits 75 and names the mount; a `df`
+  that fails or prints nothing usable refuses with exit 1. A `HOST_MAX_RUNS`, `MIN_FREE_GIB` or
+  `CATCHUP_SPREAD_SECONDS` that is not a number refuses the run and names the key. Each `profile.env` states
+  the three values with a `# reason:` line and the measurement behind it (journal memory peaks of 77 runs,
+  `free`, `du`, `podman images`).
+  The cadence gate compares seconds and gives a firing the timer's own jitter (`RandomizedDelaySec` plus
+  `AccuracySec`, read with one `systemctl --user show`), so a slot that lands a few minutes early runs instead
+  of costing a cycle; a timer it cannot read counts as no jitter and the gate holds. The old gate compared whole
+  hours. A timer that fires later than its jitter, as every timer does after a resume, waits a fixed offset
+  inside `CATCHUP_SPREAD_SECONDS` derived from its profile and task name, so the tasks of a resume start in a
+  row. `lib/failure-shapes.json` gains `host-slot-held` and `disk-floor` (both transient) and `enospc`, which
+  needs a person: a full disk is not retried every cycle. When `maintainer failed` cannot write the failure
+  marker, `lib/run.sh` writes a second copy under `$XDG_RUNTIME_DIR` and says where.
+  `install.sh` writes one timer per task from `ONCALENDAR_<task>` in the profile (specs separated by
+  semicolons), and removes the timer of a task its profile no longer lists. It refuses a task name outside
+  `[A-Za-z0-9_]` before it writes anything: `run-instance.sh` splits the unit instance on the last hyphen, so a
+  hyphenated task would start a different task. `new-profile.sh` writes the `ONCALENDAR_<task>` lines and no
+  unit file. The eight static files under `platform/linux/maintainer@*.timer` are gone; their schedules moved
+  to the three profiles unchanged. `mx-run` and `mx-install` follow the same rules, and `tests/suites/10`
+  holds `CATCHUP_SPREAD_SECONDS` plus `LOCK_WAIT` below `TimeoutStartSec` for every profile.
+
 - **Verify suites for the mojo-dllm profile.** ([#332](https://github.com/agentsmith-tools/maintainer-agent/issues/332))
   `profiles/mojo-dllm/verify.d/` had only the shell suite, so a pull request to the launcher, the bench harness,
   the prose or the Mojo code could earn no receipt. Three suites now sit beside it, each with the recipe of its

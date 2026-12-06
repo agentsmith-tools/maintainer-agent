@@ -50,6 +50,13 @@ fn reply(rc: i32, out: &str) -> Reply {
     Reply { rc, out: out.to_string(), err: String::new() }
 }
 
+/// What `df -Pk` prints for one mount with `avail` KiB free.
+fn df_text(avail: u64, mount: &str) -> String {
+    format!(
+        "Filesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/fx        100000000   1000000 {avail:>9}       1% {mount}\n"
+    )
+}
+
 #[derive(Debug, Clone)]
 struct Call {
     key: String,
@@ -93,10 +100,13 @@ fn key_of(argv: &[String]) -> String {
     match tool.as_str() {
         "gh" => format!("gh {} {}", word(1), word(2)),
         "maintainer" | "date" | "id" | "loginctl" => format!("{tool} {}", word(1)),
-        // `systemctl --user show-environment`, the delay the cadence gate reads, and the
-        // timer and the service the overdue check reads, each by its unit.
+        // `flock -w 3600 9` is the profile lock and `flock -n 8` the host slot, by the descriptor.
+        "flock" => format!("flock {}", argv.last().cloned().unwrap_or_default()),
+        // `systemctl --user show-environment`, the delay and accuracy the cadence gate and the
+        // catch-up spread read, and the timer and the service the overdue check reads, each by
+        // its unit.
         "systemctl" if word(2) == "show-environment" => "systemctl env".to_string(),
-        "systemctl" if argv.last().is_some_and(|last| last == "RandomizedDelayUSec") => {
+        "systemctl" if argv.last().is_some_and(|last| last == "AccuracyUSec") => {
             "systemctl delay".to_string()
         }
         "systemctl" if argv.last().is_some_and(|last| last == "TimeoutStartUSec") => {
@@ -160,8 +170,11 @@ impl World {
         self.fix("date +%s", reply(0, &format!("{EPOCH}\n")));
         self.fix("date +%Y-%m-%dT%H-%M", reply(0, &format!("{STAMP}\n")));
         self.fix("date -Is", reply(0, &format!("{ISO}\n")));
+        // A free disk of 94 GiB for every mount `df` is asked about.
+        self.fix("df", reply(0, &df_text(99_000_000, "/fx")));
         for key in [
-            "flock",
+            "flock 9",
+            "flock 8",
             "sleep",
             "notify-send",
             "git",
@@ -371,10 +384,25 @@ struct Fx {
     env: BTreeMap<String, String>,
     backend: FakeBackend,
     lock_fails: bool,
+    /// When set, every attempt to open a host slot fails with this error.
+    slot_fails: Option<LockOpenError>,
     /// The search paths the process adapters were built with, in order.
     paths: Arc<Mutex<Vec<String>>>,
     /// The descriptor and the canonical path of the lock file the run opened.
     lock_fd: Arc<Mutex<Option<(i32, PathBuf)>>>,
+    /// Every host slot file the run opened, in order.
+    slots: Arc<Mutex<Vec<SlotOpen>>>,
+}
+
+/// One `exec 8>"$slot"` of the run.
+#[derive(Debug, Clone)]
+struct SlotOpen {
+    fd: i32,
+    path: PathBuf,
+    /// How many slots opened before this one were still open on their descriptors when this one
+    /// was opened. The real descriptor is one number, so anything above 0 is a slot the run did
+    /// not release before it took the next, which `open_host_slot` refuses.
+    held_before: usize,
 }
 
 struct Out {
@@ -423,6 +451,12 @@ impl Fx {
         put(systemctl.clone(), "#!/bin/sh\n");
         std::fs::set_permissions(&systemctl, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
+        // The disk floor asks for the podman storage only when podman is installed, so the
+        // fixture installs one, and the tests that want none take it away.
+        let podman = home.join(".local/bin/podman");
+        put(podman.clone(), "#!/bin/sh\n");
+        std::fs::set_permissions(&podman, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         put(
             tree.join("profiles/fx/profile.env"),
             "PROFILE_NAME=\"fx\"\nREPO_PATH=\"${MAINTAINER_REPO_PATH:-$HOME/.local/state/fx-maint/checkout}\"\nREPO_ORIGIN=\"${MAINTAINER_REPO_ORIGIN:-}\"\nREPO_SLUG=\"fx/repo\"\nMAINTAINER_NAME=\"Fixture Maintainer\"\nGH_ACCOUNT=\"fxacct\"\nSTATE_DIR=\"${MAINTAINER_STATE_DIR:-$HOME/.local/state/fx-maint}\"\nHELPER=\"$HOME/.local/bin/maintainer\"\nTASKS=\"review issues\"\nMODEL_review=\"opus\"\nMODEL_issues=\"opus\"\nMIN_HOURS_review=6\nMIN_HOURS_issues=36\nPOST=\"${MAINTAINER_POST:-on}\"\nPROSE_STYLE=\"${MAINTAINER_PROSE_STYLE:-stop-slop}\"\nBACKEND=\"${MAINTAINER_BACKEND:-claude}\"\nCLAIM_LABEL=\"\"\nPROD_GLOBS=\"bin/* lib/*\"\n",
@@ -464,8 +498,10 @@ impl Fx {
                 seen: Arc::new(Mutex::new(Vec::new())),
             },
             lock_fails: false,
+            slot_fails: None,
             paths: Arc::new(Mutex::new(Vec::new())),
             lock_fd: Arc::new(Mutex::new(None)),
+            slots: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -546,6 +582,34 @@ impl Fx {
                 Some((std::os::fd::AsRawFd::as_raw_fd(&file), path.canonicalize().unwrap()));
             Ok(RunLock::from_file(file))
         };
+        let slot_error = self.slot_fails.clone();
+        let slots = Arc::clone(&self.slots);
+        let open_slot = move |path: &Path| -> Result<RunLock, LockOpenError> {
+            if let Some(error) = &slot_error {
+                return Err(error.clone());
+            }
+            let held_before = slots
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|open| {
+                    std::fs::read_link(format!("/proc/self/fd/{}", open.fd)).ok().as_deref()
+                        == Some(open.path.as_path())
+                })
+                .count();
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(path)
+                .map_err(|error| LockOpenError::Open(error.to_string()))?;
+            slots.lock().unwrap().push(SlotOpen {
+                fd: std::os::fd::AsRawFd::as_raw_fd(&file),
+                path: path.canonicalize().unwrap(),
+                held_before,
+            });
+            Ok(RunLock::from_file(file))
+        };
         let rc = {
             let mut services = Services {
                 out: &mut out,
@@ -553,6 +617,7 @@ impl Fx {
                 adapters: &adapters,
                 backend: &pick,
                 open_lock: &open_lock,
+                open_slot: &open_slot,
             };
             mx_run::run(&invocation, &mut services)
         };
@@ -606,8 +671,16 @@ fn a_clean_pass_makes_its_calls_in_the_order_of_the_bash_and_exits_zero() {
             "date -Is",
             // The overdue check asks for a user session right after the header (magent#335).
             "systemctl env",
-            "flock",
+            // The deadline the profile lock and the host slot share, read before the lock.
+            "date +%s",
+            "flock 9",
             "maintainer run-lease",
+            // The host slot after the lease, then the disk floor of the state directory, the
+            // podman storage and the temporary directory (magent#361).
+            "flock 8",
+            "df",
+            "df",
+            "df",
             "gh auth switch",
             "gh api user",
             "gh auth token",
@@ -759,7 +832,9 @@ fn a_skip_asks_the_timer_for_its_delay_and_runs_when_the_age_is_inside_it() {
             "--timestamp=unix",
             "maintainer@fx-review.timer",
             "-p",
-            "RandomizedDelayUSec"
+            "RandomizedDelayUSec",
+            "-p",
+            "AccuracyUSec"
         ])[..]
     );
     let fx = Fx::new("gate-delay-outside");
@@ -832,7 +907,7 @@ fn a_skip_writes_checked_and_leaves_last_alone_and_the_second_gate_does_the_same
     fx.last_ran("review", 72_000);
     let stamp = fx.state.join("state/last-review.json");
     fx.world.on_call(
-        "flock",
+        "flock 9",
         Box::new(move || {
             let now = std::time::UNIX_EPOCH + Duration::from_secs(u64::try_from(EPOCH).unwrap());
             std::fs::File::options().write(true).open(&stamp).unwrap().set_modified(now).unwrap();
@@ -879,7 +954,7 @@ fn the_gate_is_read_again_after_the_lock_and_a_stamp_promoted_meanwhile_skips() 
     // The run ahead of this one promotes the stamp while this one waits for flock.
     let stamp = fx.state.join("state/last-review.json");
     fx.world.on_call(
-        "flock",
+        "flock 9",
         Box::new(move || {
             let now = std::time::UNIX_EPOCH + Duration::from_secs(u64::try_from(EPOCH).unwrap());
             std::fs::File::options().write(true).open(&stamp).unwrap().set_modified(now).unwrap();
@@ -1043,7 +1118,9 @@ fn a_tries_setting_that_is_not_a_number_is_refused_plan_decision_p2a_x1() {
     // It refuses next to the cadence minimum, before the lock, the lease and gh.
     let keys = fx.keys();
     assert!(
-        !keys.iter().any(|k| k == "flock" || k.starts_with("maintainer") || k.starts_with("gh")),
+        !keys
+            .iter()
+            .any(|k| k.starts_with("flock") || k.starts_with("maintainer") || k.starts_with("gh")),
         "{keys:?}"
     );
 }
@@ -1266,12 +1343,12 @@ fn a_failing_lease_write_is_logged_twice_and_never_stops_the_run() {
 fn a_held_lock_exits_75_with_a_low_urgency_toast_and_a_recorded_marker() {
     let _turn = serial();
     let fx = Fx::new("held");
-    fx.world.fix("flock", reply(1, ""));
+    fx.world.fix("flock 9", reply(1, ""));
     let out = fx.run(&["fx", "review"]);
     let msg = "another run held the lock for over 3600s, so this one never started";
     assert_eq!(out.rc, 75);
     assert_eq!(out.stderr, format!("{msg}\n"));
-    assert_eq!(fx.calls_of("flock")[0].argv, strings(&["flock", "-w", "3600", "9"]));
+    assert_eq!(fx.calls_of("flock 9")[0].argv, strings(&["flock", "-w", "3600", "9"]));
     let toast = fx.calls_of("notify-send").remove(0);
     assert_eq!(toast.argv[1..5], strings(&["-u", "low", "-a", "maintainer"])[..]);
     assert_eq!(toast.argv[5], "maintainer · fx review · will retry");
@@ -1283,7 +1360,7 @@ fn a_held_lock_exits_75_with_a_low_urgency_toast_and_a_recorded_marker() {
 fn flock_failures_other_than_contention_exit_1() {
     let _turn = serial();
     let fx = Fx::new("flock-other");
-    fx.world.fix("flock", reply(2, ""));
+    fx.world.fix("flock 9", reply(2, ""));
     let out = fx.run(&["fx", "review"]);
     assert_eq!(out.rc, 1);
     assert!(
@@ -1294,7 +1371,7 @@ fn flock_failures_other_than_contention_exit_1() {
         out.stderr
     );
     let fx = Fx::new("flock-64");
-    fx.world.fix("flock", reply(64, ""));
+    fx.world.fix("flock 9", reply(64, ""));
     let out = fx.run(&["fx", "review"]);
     assert_eq!(out.rc, 1);
     assert!(out.stderr.contains("flock rejected MAINTAINER_LOCK_WAIT=3600"), "{}", out.stderr);
@@ -1305,10 +1382,10 @@ fn lock_wait_from_the_environment_is_passed_to_flock() {
     let _turn = serial();
     let mut fx = Fx::new("lock-wait");
     fx.set("MAINTAINER_LOCK_WAIT", "5");
-    fx.world.fix("flock", reply(1, ""));
+    fx.world.fix("flock 9", reply(1, ""));
     let out = fx.run(&["fx", "review"]);
     assert_eq!(out.stderr, "another run held the lock for over 5s, so this one never started\n");
-    assert_eq!(fx.calls_of("flock")[0].argv, strings(&["flock", "-w", "5", "9"]));
+    assert_eq!(fx.calls_of("flock 9")[0].argv, strings(&["flock", "-w", "5", "9"]));
 }
 
 // Plan decision D10: a lock file that cannot be opened is its own refusal.
@@ -1322,7 +1399,7 @@ fn a_lock_file_that_cannot_be_opened_is_its_own_refusal_plan_decision_d10() {
     assert!(out.stderr.contains("could not open the run lock"), "{}", out.stderr);
     assert!(out.stderr.contains("Is a directory"), "{}", out.stderr);
     assert!(!out.stderr.contains("held the lock"), "{}", out.stderr);
-    assert!(fx.calls_of("flock").is_empty(), "flock was asked for a lock that never opened");
+    assert!(fx.calls_of("flock 9").is_empty(), "flock was asked for a lock that never opened");
 }
 
 #[test]
@@ -1342,7 +1419,9 @@ fn a_preview_takes_no_lock_asks_nothing_of_gh_and_leaves_no_file() {
     assert!(!fx.logs().exists());
     let keys = fx.keys();
     assert!(
-        !keys.iter().any(|k| k.starts_with("gh") || k.starts_with("maintainer") || k == "flock"),
+        !keys
+            .iter()
+            .any(|k| k.starts_with("gh") || k.starts_with("maintainer") || k.starts_with("flock")),
         "{keys:?}"
     );
     let left: Vec<_> = std::fs::read_dir(fx.root.join("tmp")).unwrap().collect();
@@ -1742,25 +1821,87 @@ fn a_transient_failure_does_not_call_the_alert_hook() {
     let _turn = serial();
     let mut fx = Fx::new("hook-transient");
     fx.set("MAINTAINER_ALERT_CMD", "echo hook");
-    fx.world.fix("flock", reply(1, ""));
+    fx.world.fix("flock 9", reply(1, ""));
     assert_eq!(fx.run(&["fx", "review"]).rc, 75);
     assert!(fx.calls_of("sh").is_empty());
 }
 
 #[test]
-fn a_helper_that_cannot_record_the_marker_adds_one_stderr_line_and_the_exit_code_stays() {
+fn a_helper_that_cannot_record_the_marker_writes_it_to_a_second_file_and_says_where() {
     let _turn = serial();
     let fx = Fx::new("marker");
     fx.world.fix("gh api user", reply(0, "someone-else\n"));
     fx.world.fix("maintainer failed", reply(1, "marker stdout\n"));
     let out = fx.run(&["fx", "review"]);
     assert_eq!(out.rc, 1);
+    // TMPDIR is the fixture's, and XDG_RUNTIME_DIR is not set.
+    let second = fx.root.join("tmp/maintainer-failed.log");
     assert!(
-        out.stderr.ends_with("run.sh: could not even record the failure marker\n"),
+        out.stderr.ends_with(&format!(
+            "run.sh: could not even record the failure marker; wrote it to {} instead\n",
+            second.display()
+        )),
         "{}",
         out.stderr
     );
     assert!(!out.stderr.contains("marker stdout"));
+    let text = std::fs::read_to_string(&second).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].starts_with(&format!("{ISO} fx/review ")), "{text}");
+    assert!(lines[0].contains("someone-else"), "{text}");
+}
+
+#[test]
+fn the_second_failure_file_is_under_the_runtime_directory_when_there_is_one() {
+    let _turn = serial();
+    let mut fx = Fx::new("marker-xdg");
+    let runtime = fx.root.join("run-user");
+    std::fs::create_dir_all(&runtime).unwrap();
+    fx.set("XDG_RUNTIME_DIR", &runtime.to_string_lossy());
+    fx.world.fix("gh api user", reply(0, "someone-else\n"));
+    fx.world.fix("maintainer failed", reply(1, ""));
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 1);
+    let second = runtime.join("maintainer-failed.log");
+    assert!(second.is_file(), "{}", out.stderr);
+    assert!(out.stderr.contains(&format!("wrote it to {} instead\n", second.display())));
+    assert!(!fx.root.join("tmp/maintainer-failed.log").exists());
+}
+
+#[test]
+fn a_second_failure_file_that_cannot_be_written_is_named_in_the_last_line() {
+    let _turn = serial();
+    let mut fx = Fx::new("marker-both");
+    // A directory where the file should be: the append fails and the marker has no home.
+    let runtime = fx.root.join("run-user");
+    std::fs::create_dir_all(runtime.join("maintainer-failed.log")).unwrap();
+    fx.set("XDG_RUNTIME_DIR", &runtime.to_string_lossy());
+    fx.world.fix("gh api user", reply(0, "someone-else\n"));
+    fx.world.fix("maintainer failed", reply(1, ""));
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 1);
+    let second = runtime.join("maintainer-failed.log");
+    // The shell names the file it could not open, with the reason, before `2>/dev/null` takes
+    // effect; its own line follows.
+    let tail = format!(
+        "{}: line 294: {}: Is a directory\nrun.sh: could not even record the failure marker, and could not write it to {} either\n",
+        fx.tree.join("lib/run.sh").display(),
+        second.display(),
+        second.display()
+    );
+    assert!(out.stderr.ends_with(&tail), "{}", out.stderr);
+}
+
+#[test]
+fn a_marker_the_helper_records_leaves_no_second_file() {
+    let _turn = serial();
+    let fx = Fx::new("marker-ok");
+    fx.world.fix("gh api user", reply(0, "someone-else\n"));
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 1);
+    assert!(!out.stderr.contains("could not even record"), "{}", out.stderr);
+    assert!(!fx.root.join("tmp/maintainer-failed.log").exists());
 }
 
 #[test]
@@ -2186,7 +2327,7 @@ fn a_minimum_with_a_trailing_blank_makes_printf_complain_as_it_does_in_the_bash(
     assert_eq!(
         out.stderr,
         format!(
-            "{}: line 142: printf:  6 : invalid number\n",
+            "{}: line 155: printf:  6 : invalid number\n",
             fx.tree.join("lib/run.sh").display()
         )
     );
@@ -3209,7 +3350,10 @@ fn without_a_user_session_nothing_is_judged_and_systemd_is_asked_nothing_more() 
     fx.last_ran("issues", 272_160);
     assert_eq!(fx.run(&["fx", "review"]).rc, 0);
     assert_eq!(fx.calls_of("systemctl env").len(), 1);
-    assert!(fx.keys().iter().all(|key| !key.starts_with("systemctl timer") && key != "date +%s"));
+    // The one clock read of the run is the lock deadline, taken before the profile lock; the
+    // overdue check, which reads the clock when it judges, never started.
+    assert!(fx.keys().iter().all(|key| !key.starts_with("systemctl timer")));
+    assert_eq!(fx.calls_of("date +%s").len(), 1);
     assert!(fx.overdue_popups().is_empty());
     assert_eq!(fx.first_report_line(), "# report");
     // No systemctl on the search path: not even the session is asked.
@@ -3227,4 +3371,878 @@ fn without_a_user_session_nothing_is_judged_and_systemd_is_asked_nothing_more() 
     assert_eq!(out.rc, 0, "{}{}", out.stdout, out.stderr);
     assert!(fx.calls_of("systemctl env").is_empty());
     assert!(fx.overdue_popups().is_empty());
+}
+
+// ----- what the machine allows a run (magent#361) ---------------------------------------------------
+//
+// The expected hashes are FNV-1a of "fx/review" and "fx/issues", computed in Python apart from the
+// program: 4277875016 and 1116655708. The offset of a catch-up is the hash modulo the spread + 1
+// and the slot a run queues on is the hash modulo the slots, plus one.
+
+const GIB_KIB: u64 = 1_048_576;
+/// 4277875016 % 4105 and 1116655708 % 4105.
+const REVIEW_OFFSET: &str = "1151";
+const ISSUES_OFFSET: &str = "1293";
+
+impl Fx {
+    /// The directory the host slots live in: no `XDG_RUNTIME_DIR`, so under the home.
+    fn slot_dir(&self) -> PathBuf {
+        self.home.join(".local/state/maintainer-host")
+    }
+
+    /// What `claude` was asked for: a run that never started its backend has none.
+    fn backend_ran(&self) -> bool {
+        !self.calls_of("claude").is_empty()
+    }
+
+    fn make_storage(&self) -> PathBuf {
+        let storage = self.home.join(".local/share/containers/storage");
+        std::fs::create_dir_all(&storage).unwrap();
+        storage
+    }
+
+    /// A host with no podman on its path. The fixture keeps a `flock` and a `systemctl` on the
+    /// path it builds, because the run needs the one and the overdue check asks for the other.
+    fn without_podman(&mut self) {
+        std::fs::remove_file(self.home.join(".local/bin/podman")).unwrap();
+        let flock = self.home.join(".local/bin/flock");
+        std::fs::write(&flock, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&flock, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        self.set("PATH", "/nonexistent-bin");
+    }
+
+    /// The messages the helper was asked to record, in order.
+    fn recorded_failures(&self) -> Vec<String> {
+        self.helper_args("failed").into_iter().map(|args| args[2].clone()).collect()
+    }
+
+    fn notified(&self, urgency: &str) -> usize {
+        self.calls_of("notify-send").iter().filter(|call| call.argv[2] == urgency).count()
+    }
+
+    /// The arguments of every `flock` call that was not the profile lock, as the bash stub logs
+    /// them: `-n 8`, `-w 3600 8`.
+    fn flock_args(&self, fd: &str) -> Vec<String> {
+        self.calls_of(&format!("flock {fd}")).iter().map(|call| call.argv[1..].join(" ")).collect()
+    }
+
+    fn df_probes(&self) -> Vec<String> {
+        self.calls_of("df").iter().map(|call| call.argv[1..].join(" ")).collect()
+    }
+}
+
+/// Records, at every call of the helper's `run-lease`, whether the descriptor of the last host slot
+/// still names its file. The first call is before the slot is taken and records nothing; the last
+/// is the one that clears the lease.
+fn watch_the_slot(fx: &Fx) -> Arc<Mutex<Vec<bool>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (record, slots) = (Arc::clone(&seen), Arc::clone(&fx.slots));
+    fx.world.on_call(
+        "maintainer run-lease",
+        Box::new(move || {
+            if let Some(slot) = slots.lock().unwrap().last().cloned() {
+                let open = std::fs::read_link(format!("/proc/self/fd/{}", slot.fd)).ok()
+                    == Some(slot.path);
+                record.lock().unwrap().push(open);
+            }
+        }),
+    );
+    seen
+}
+
+// ----- the host slot ----------------------------------------------------------------------------
+
+#[test]
+fn a_run_takes_slot_1_after_the_profile_lock_and_the_lease_and_holds_it_to_the_end() {
+    let _turn = serial();
+    let fx = Fx::new("slot-taken");
+    let seen = watch_the_slot(&fx);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 0, "{}", out.stderr);
+    assert_eq!(fx.flock_args("9"), ["-w 3600 9"]);
+    assert_eq!(fx.flock_args("8"), ["-n 8"]);
+    let slots = fx.slots.lock().unwrap().clone();
+    assert_eq!(slots.len(), 1, "{slots:?}");
+    assert_eq!(slots[0].path, fx.slot_dir().join("host-run.1.lock").canonicalize().unwrap());
+    // Two lease calls come after the slot: the one that adds the run id and the one that clears.
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen.iter().all(|open| *open), "the slot was released before a lease call: {seen:?}");
+}
+
+#[test]
+fn the_host_slot_is_held_until_the_scrub_has_finished_when_the_pass_panics() {
+    let _turn = serial();
+    let fx = Fx::new("slot-held-panic");
+    let seen = watch_the_slot(&fx);
+    fx.world.set_agent(Box::new(|_| panic!("the agent blew up")));
+    let outcome =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fx.run(&["fx", "review"])));
+    assert!(outcome.is_err());
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen.iter().all(|open| *open), "the slot was released early: {seen:?}");
+}
+
+#[test]
+fn the_host_slot_goes_under_the_runtime_directory_when_there_is_one() {
+    let _turn = serial();
+    let mut fx = Fx::new("slot-xdg");
+    let runtime = fx.root.join("run-user");
+    std::fs::create_dir_all(&runtime).unwrap();
+    fx.set("XDG_RUNTIME_DIR", &runtime.to_string_lossy());
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    let slots = fx.slots.lock().unwrap().clone();
+    assert_eq!(slots.len(), 1);
+    assert_eq!(
+        slots[0].path,
+        runtime.join("maintainer-host/host-run.1.lock").canonicalize().unwrap()
+    );
+    assert!(!fx.slot_dir().exists(), "the slot directory was made under the home as well");
+}
+
+#[test]
+fn a_busy_slot_makes_the_run_wait_for_it_with_what_is_left_of_the_lock_wait_and_then_run() {
+    let _turn = serial();
+    let fx = Fx::new("slot-wait");
+    fx.world.queue("flock 8", vec![reply(1, ""), reply(0, "")]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 0, "{}", out.stderr);
+    assert_eq!(fx.flock_args("8"), ["-n 8", "-w 3600 8"]);
+    assert!(fx.backend_ran());
+    // The slot was released before the file was opened again: the descriptor is one number.
+    let slots = fx.slots.lock().unwrap().clone();
+    assert_eq!(slots.len(), 2, "{slots:?}");
+    assert!(slots.iter().all(|slot| slot.held_before == 0), "{slots:?}");
+    assert!(
+        fx.read_log()
+            .contains("host slots busy (HOST_MAX_RUNS=1): waiting for a host slot, up to 3600s\n"),
+        "{}",
+        fx.read_log()
+    );
+}
+
+#[test]
+fn a_slot_busy_for_the_whole_lock_wait_ends_in_75_with_a_transient_record_and_no_backend() {
+    let _turn = serial();
+    let fx = Fx::new("slot-timeout");
+    fx.world.fix("flock 8", reply(1, ""));
+    let out = fx.run(&["fx", "review"]);
+    let msg = "another run held the host slot for over 3600s (HOST_MAX_RUNS=1), so this one never started";
+    assert_eq!(out.rc, 75);
+    assert_eq!(out.stderr, format!("{msg}\n"));
+    assert_eq!(fx.flock_args("8"), ["-n 8", "-w 3600 8"]);
+    assert!(!fx.backend_ran());
+    assert!(fx.calls_of("gh api user").is_empty(), "GitHub was asked while the run had no slot");
+    assert!(fx.helper_args("start").is_empty());
+    assert_eq!(fx.recorded_failures(), [msg]);
+    assert_eq!((fx.notified("low"), fx.notified("critical")), (1, 0));
+    let toast = fx.calls_of("notify-send").remove(0);
+    assert_eq!(toast.argv[5], "maintainer · fx review · will retry");
+}
+
+#[test]
+fn with_two_slots_a_busy_first_one_sends_the_run_to_the_second() {
+    let _turn = serial();
+    let fx = Fx::new("slot-second");
+    fx.profile_add("HOST_MAX_RUNS=2");
+    fx.world.queue("flock 8", vec![reply(1, "")]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 0, "{}", out.stderr);
+    assert_eq!(fx.flock_args("8"), ["-n 8", "-n 8"]);
+    let names: Vec<String> = fx
+        .slots
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|slot| slot.path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["host-run.1.lock", "host-run.2.lock"]);
+    assert!(fx.slots.lock().unwrap().iter().all(|slot| slot.held_before == 0));
+}
+
+#[test]
+fn when_every_slot_is_busy_the_run_queues_on_the_slot_its_name_hashes_to() {
+    let _turn = serial();
+    let fx = Fx::new("slot-all-busy");
+    fx.profile_add("HOST_MAX_RUNS=3");
+    fx.world.queue("flock 8", vec![reply(1, ""), reply(1, ""), reply(1, ""), reply(0, "")]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 0, "{}", out.stderr);
+    assert_eq!(fx.flock_args("8"), ["-n 8", "-n 8", "-n 8", "-w 3600 8"]);
+    // 4277875016 % 3 + 1.
+    let last = fx.slots.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last.path, fx.slot_dir().join("host-run.3.lock").canonicalize().unwrap());
+    // The other task hashes elsewhere: 1116655708 % 3 + 1 = 2.
+    let fx = Fx::new("slot-all-busy-issues");
+    fx.profile_add("HOST_MAX_RUNS=3");
+    fx.world.queue("flock 8", vec![reply(1, ""), reply(1, ""), reply(1, ""), reply(0, "")]);
+    assert_eq!(fx.run(&["fx", "issues"]).rc, 0);
+    let last = fx.slots.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last.path, fx.slot_dir().join("host-run.2.lock").canonicalize().unwrap());
+}
+
+#[test]
+fn the_wait_for_the_slot_spends_what_is_left_of_the_lock_wait_after_the_profile_lock() {
+    let _turn = serial();
+    let fx = Fx::new("slot-budget");
+    // The deadline is read before the profile lock, the remaining time after the slot is busy:
+    // 1000 s went by in between.
+    fx.world.queue(
+        "date +%s",
+        vec![reply(0, &format!("{EPOCH}\n")), reply(0, &format!("{}\n", EPOCH + 1000))],
+    );
+    fx.world.queue("flock 8", vec![reply(1, ""), reply(0, "")]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 0, "{}", out.stderr);
+    assert_eq!(fx.flock_args("8"), ["-n 8", "-w 2600 8"]);
+    assert!(fx.read_log().contains("waiting for a host slot, up to 2600s\n"));
+}
+
+#[test]
+fn a_lock_wait_already_spent_on_the_profile_lock_leaves_no_wait_for_the_slot() {
+    let _turn = serial();
+    let fx = Fx::new("slot-spent");
+    fx.world.queue(
+        "date +%s",
+        vec![reply(0, &format!("{EPOCH}\n")), reply(0, &format!("{}\n", EPOCH + 4000))],
+    );
+    fx.world.fix("flock 8", reply(1, ""));
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 75);
+    assert_eq!(fx.flock_args("8"), ["-n 8"], "a wait was asked for with no time left");
+    assert!(out.stderr.contains("another run held the host slot for over 3600s"));
+    assert!(fx.read_log().contains("waiting for a host slot, up to 0s\n"));
+    assert!(!fx.backend_ran());
+}
+
+#[test]
+fn a_host_max_runs_that_is_not_a_whole_number_of_at_least_one_refuses_before_anything_locks() {
+    let _turn = serial();
+    for bad in ["0", "x", "1.5", "-1", "01", ""] {
+        let fx = Fx::new("slot-bad-count");
+        fx.profile_add(&format!("HOST_MAX_RUNS={bad}"));
+        let out = fx.run(&["fx", "review"]);
+        assert_eq!(out.rc, 1, "{bad:?}: {}", out.stderr);
+        assert!(
+            out.stderr.contains(&format!(
+                "HOST_MAX_RUNS='{bad}' is not a whole number of at least 1; set it in profile.env"
+            )),
+            "{bad:?}: {}",
+            out.stderr
+        );
+        assert!(!fx.backend_ran());
+        assert!(fx.calls_of("flock 9").is_empty() && fx.calls_of("flock 8").is_empty(), "{bad:?}");
+        assert!(!fx.state.join("run.lock").exists(), "{bad:?}: the run lock was opened");
+        assert_eq!(fx.recorded_failures().len(), 1, "{bad:?}");
+        assert_eq!(fx.notified("critical"), 1, "{bad:?}");
+    }
+}
+
+#[test]
+fn a_bad_host_limit_is_refused_before_the_check_for_flock() {
+    let _turn = serial();
+    // The control: with nothing wrong with the limits, a host without flock on its path says so.
+    let mut control = Fx::new("limit-flock-control");
+    control.set("PATH", "/nonexistent-bin");
+    let out = control.run(&["fx", "review"]);
+    assert_eq!(out.rc, 1, "{}", out.stderr);
+    assert!(out.stderr.contains("flock is required to run"), "{}", out.stderr);
+    // The same host with a limit that is not a number: the limit is the first thing refused.
+    let mut fx = Fx::new("limit-before-flock");
+    fx.profile_add("HOST_MAX_RUNS=x");
+    fx.set("PATH", "/nonexistent-bin");
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 1, "{}", out.stderr);
+    assert!(out.stderr.contains("HOST_MAX_RUNS='x' is not a whole number"), "{}", out.stderr);
+    assert!(!out.stderr.contains("flock is required"), "{}", out.stderr);
+}
+
+#[test]
+fn a_preview_takes_no_slot_and_makes_no_slot_directory() {
+    let _turn = serial();
+    let fx = Fx::new("slot-preview");
+    fx.world.fix("flock 8", reply(1, ""));
+    let out = fx.run(&["--show-prompt", "fx", "review"]);
+    assert_eq!(out.rc, 0, "{}", out.stderr);
+    assert!(fx.calls_of("flock 8").is_empty() && fx.calls_of("df").is_empty());
+    assert!(fx.slots.lock().unwrap().is_empty());
+    assert!(!fx.slot_dir().exists());
+}
+
+#[test]
+fn a_preview_does_not_check_the_host_limits() {
+    let _turn = serial();
+    let fx = Fx::new("slot-preview-bad");
+    fx.profile_add("HOST_MAX_RUNS=x");
+    fx.profile_add("MIN_FREE_GIB=x");
+    fx.profile_add("CATCHUP_SPREAD_SECONDS=x");
+    let out = fx.run(&["--show-prompt", "fx", "review"]);
+    assert_eq!(out.rc, 0, "{}", out.stderr);
+}
+
+#[test]
+fn a_run_the_second_gate_skips_takes_no_slot() {
+    let _turn = serial();
+    let fx = Fx::new("slot-after-gate");
+    fx.last_ran("review", 72_000);
+    let stamp = fx.state.join("state/last-review.json");
+    fx.world.on_call(
+        "flock 9",
+        Box::new(move || {
+            let now = std::time::UNIX_EPOCH + Duration::from_secs(u64::try_from(EPOCH).unwrap());
+            std::fs::File::options().write(true).open(&stamp).unwrap().set_modified(now).unwrap();
+        }),
+    );
+    let out = fx.run(&["fx", "review"]);
+    assert!(out.stdout.contains("after waiting for the lock"), "{}", out.stdout);
+    assert!(fx.calls_of("flock 8").is_empty());
+    assert!(fx.slots.lock().unwrap().is_empty());
+    assert!(fx.calls_of("df").is_empty());
+}
+
+#[test]
+fn a_slot_file_that_cannot_be_opened_refuses_the_run_and_names_the_file_and_the_reason() {
+    let _turn = serial();
+    let mut fx = Fx::new("slot-open-fails");
+    fx.slot_fails = Some(LockOpenError::Open("Is a directory".to_string()));
+    let out = fx.run(&["fx", "review"]);
+    let file = fx.slot_dir().join("host-run.1.lock");
+    assert_eq!(out.rc, 1);
+    assert!(
+        out.stderr.contains(&format!("{}: Is a directory\n", file.display())),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains(&format!(
+            "cannot open {} for the host slot; refusing to run\n",
+            file.display()
+        )),
+        "{}",
+        out.stderr
+    );
+    assert!(fx.calls_of("flock 8").is_empty(), "flock was asked for a slot that never opened");
+    assert!(!fx.backend_ran());
+}
+
+// Plan decision P361-fd8: a descriptor 8 the run did not open is a refusal where the bash replaces it.
+#[test]
+fn a_descriptor_8_that_is_already_open_refuses_the_run_plan_decision_p361_fd8() {
+    let _turn = serial();
+    let mut fx = Fx::new("slot-fd8-taken");
+    fx.slot_fails = Some(LockOpenError::FdTaken(8));
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 1);
+    assert!(
+        out.stderr.contains("file descriptor 8 is already open in this process"),
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("for the host slot; refusing to run"));
+    assert!(!fx.backend_ran());
+}
+
+#[test]
+fn a_slot_directory_that_cannot_be_made_refuses_the_run() {
+    let _turn = serial();
+    let mut fx = Fx::new("slot-mkdir-fails");
+    // A file where the runtime directory should be.
+    let blocker = fx.root.join("not-a-dir");
+    std::fs::write(&blocker, "x").unwrap();
+    fx.set("XDG_RUNTIME_DIR", &blocker.to_string_lossy());
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 1);
+    assert!(
+        out.stderr.contains(&format!(
+            "cannot create {}/maintainer-host for the host slots; refusing to run\n",
+            blocker.display()
+        )),
+        "{}",
+        out.stderr
+    );
+    assert!(fx.slots.lock().unwrap().is_empty());
+    assert!(!fx.backend_ran());
+}
+
+// ----- the cadence gate in seconds, with the timer's jitter ---------------------------------------------
+
+const JITTER: &str = "RandomizedDelayUSec=5min\nAccuracyUSec=1min\n";
+
+fn two_hour_gate(tag: &str, age: i64, jitter: Option<&str>) -> (Fx, Out) {
+    let fx = Fx::new(tag);
+    fx.profile_add("MIN_HOURS_review=2");
+    if let Some(text) = jitter {
+        fx.world.fix("systemctl delay", reply(0, text));
+    }
+    fx.last_ran("review", age);
+    let out = fx.run(&["fx", "review"]);
+    (fx, out)
+}
+
+const SKIP_1_OF_2: &str =
+    "skipped: review last ran 1h ago, minimum is 2h (MAINTAINER_FORCE=1 overrides)\n";
+
+#[test]
+fn a_two_hour_minimum_runs_at_1h56_inside_the_timers_delay_and_accuracy() {
+    let _turn = serial();
+    let (fx, out) = two_hour_gate("gate-2h-1h56", 6960, Some(JITTER));
+    assert_eq!((out.rc, out.stdout.as_str()), (0, ""), "{}", out.stderr);
+    assert_eq!(fx.helper_args("start").len(), 1);
+}
+
+#[test]
+fn a_two_hour_minimum_skips_at_1h40() {
+    let _turn = serial();
+    let (fx, out) = two_hour_gate("gate-2h-1h40", 6000, Some(JITTER));
+    assert_eq!((out.rc, out.stdout.as_str()), (0, SKIP_1_OF_2));
+    assert!(fx.helper_args("start").is_empty());
+}
+
+#[test]
+fn the_gate_runs_at_the_minimum_less_the_delay_and_the_accuracy_and_skips_one_second_short_of_that()
+{
+    let _turn = serial();
+    let (fx, out) = two_hour_gate("gate-6840", 6840, Some(JITTER));
+    assert_eq!((out.rc, out.stdout.as_str()), (0, ""));
+    assert_eq!(fx.helper_args("start").len(), 1);
+    let (fx, out) = two_hour_gate("gate-6839", 6839, Some(JITTER));
+    assert_eq!((out.rc, out.stdout.as_str()), (0, SKIP_1_OF_2));
+    assert!(fx.helper_args("start").is_empty());
+}
+
+#[test]
+fn a_timer_that_cannot_be_read_has_no_jitter_so_the_gate_holds_at_the_full_minimum() {
+    let _turn = serial();
+    let (fx, out) = two_hour_gate("gate-unreadable", 6960, None);
+    assert_eq!((out.rc, out.stdout.as_str()), (0, SKIP_1_OF_2));
+    assert!(fx.helper_args("start").is_empty());
+}
+
+#[test]
+fn the_timers_accuracy_counts_on_its_own_and_an_unreadable_one_counts_as_nothing() {
+    let _turn = serial();
+    let only_accuracy = "AccuracyUSec=1min\n";
+    let (fx, out) = two_hour_gate("gate-acc-7140", 7140, Some(only_accuracy));
+    assert_eq!((out.rc, out.stdout.as_str()), (0, ""));
+    assert_eq!(fx.helper_args("start").len(), 1);
+    let (_fx, out) = two_hour_gate("gate-acc-7139", 7139, Some(only_accuracy));
+    assert_eq!(out.stdout, SKIP_1_OF_2);
+    // The delay alone, with no accuracy line: 7140 is 60 s short and the delay is 300 s.
+    let (_fx, out) = two_hour_gate("gate-delay-only", 6900, Some("RandomizedDelayUSec=5min\n"));
+    assert_eq!(out.stdout, "");
+}
+
+// ----- the catch-up spread ------------------------------------------------------------------------------
+
+fn fired_late(fx: &mut Fx, seconds: i64) {
+    fx.set("TRIGGER_TIMER_REALTIME_USEC", &((EPOCH - seconds) * 1_000_000).to_string());
+}
+
+fn sleeps(fx: &Fx) -> Vec<String> {
+    fx.calls_of("sleep").iter().map(|call| call.argv[1..].join(" ")).collect()
+}
+
+fn catchup_fx(tag: &str, spread: &str, late: Option<i64>, jitter: Option<&str>) -> Fx {
+    let mut fx = Fx::new(tag);
+    fx.profile_add(&format!("CATCHUP_SPREAD_SECONDS={spread}"));
+    if let Some(text) = jitter {
+        fx.world.fix("systemctl delay", reply(0, text));
+    }
+    if let Some(late) = late {
+        fired_late(&mut fx, late);
+    }
+    fx
+}
+
+#[test]
+fn a_timer_that_fired_an_hour_late_makes_the_run_wait_a_fixed_offset_inside_the_spread() {
+    let _turn = serial();
+    let fx = catchup_fx("spread-late", "4104", Some(3600), Some(JITTER));
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 0, "{}", out.stderr);
+    assert_eq!(sleeps(&fx), [REVIEW_OFFSET]);
+    assert!(fx.read_log().contains(&format!("catch-up: the timer fired 3600s late; waiting {REVIEW_OFFSET}s so the tasks of a resume do not start together\n")));
+    assert!(fx.backend_ran());
+    // The clock and the timer are read, the run waits, and only then are the deadline read and
+    // the profile lock asked for.
+    let keys = fx.keys();
+    let sleep = keys.iter().position(|key| key == "sleep").unwrap();
+    assert_eq!(
+        keys[sleep - 2..sleep + 3],
+        ["date +%s", "systemctl delay", "sleep", "date +%s", "flock 9"]
+    );
+}
+
+#[test]
+fn a_timer_within_its_jitter_of_the_set_time_waits_for_nothing() {
+    let _turn = serial();
+    for (late, wait) in [(50, false), (360, false), (361, true)] {
+        let fx = catchup_fx("spread-threshold", "4104", Some(late), Some(JITTER));
+        assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+        let want: Vec<&str> = if wait { vec![REVIEW_OFFSET] } else { Vec::new() };
+        assert_eq!(sleeps(&fx), want, "{late} s late");
+    }
+}
+
+#[test]
+fn a_run_no_timer_started_and_a_spread_of_zero_wait_for_nothing_and_ask_nothing() {
+    let _turn = serial();
+    let fx = catchup_fx("spread-manual", "4104", None, Some(JITTER));
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(sleeps(&fx).is_empty());
+    assert!(fx.calls_of("systemctl delay").is_empty(), "the timer was asked about a manual run");
+    let fx = catchup_fx("spread-off", "0", Some(7200), Some(JITTER));
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(sleeps(&fx).is_empty());
+    assert!(fx.calls_of("systemctl delay").is_empty(), "the timer was asked with the spread off");
+}
+
+#[test]
+fn a_trigger_time_that_is_not_digits_is_no_trigger() {
+    let _turn = serial();
+    for bad in ["", "soon", "-5", "1.5", "17e9"] {
+        let mut fx = catchup_fx("spread-bad-trigger", "4104", None, Some(JITTER));
+        fx.set("TRIGGER_TIMER_REALTIME_USEC", bad);
+        assert_eq!(fx.run(&["fx", "review"]).rc, 0, "{bad:?}");
+        assert!(sleeps(&fx).is_empty(), "{bad:?}");
+    }
+}
+
+#[test]
+fn the_offset_depends_on_the_profile_and_the_task() {
+    let _turn = serial();
+    let fx = catchup_fx("spread-issues", "4104", Some(3600), Some(JITTER));
+    assert_eq!(fx.run(&["fx", "issues"]).rc, 0);
+    assert_eq!(sleeps(&fx), [ISSUES_OFFSET]);
+    assert_ne!(REVIEW_OFFSET, ISSUES_OFFSET, "the two tasks share an offset: nothing is hashed");
+}
+
+#[test]
+fn a_timer_that_cannot_be_read_is_judged_by_systemds_default_accuracy_of_60_seconds() {
+    let _turn = serial();
+    for (late, wait) in [(60, false), (61, true)] {
+        let fx = catchup_fx("spread-unreadable", "4104", Some(late), None);
+        assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+        let want: Vec<&str> = if wait { vec![REVIEW_OFFSET] } else { Vec::new() };
+        assert_eq!(sleeps(&fx), want, "{late} s late");
+    }
+    // An accuracy the timer does state counts as stated: 0 here, so 301 s is already late.
+    let fx = catchup_fx(
+        "spread-acc-zero",
+        "4104",
+        Some(301),
+        Some("RandomizedDelayUSec=5min\nAccuracyUSec=0\n"),
+    );
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(sleeps(&fx), [REVIEW_OFFSET]);
+}
+
+#[test]
+fn a_run_the_cadence_gate_skips_does_not_wait_first() {
+    let _turn = serial();
+    let fx = catchup_fx("spread-gate-first", "4104", Some(3600), Some(JITTER));
+    fx.last_ran("review", 3600);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(
+        out.stdout,
+        "skipped: review last ran 1h ago, minimum is 6h (MAINTAINER_FORCE=1 overrides)\n"
+    );
+    assert!(sleeps(&fx).is_empty());
+}
+
+#[test]
+fn a_catchup_spread_that_is_not_a_whole_number_refuses_the_run() {
+    let _turn = serial();
+    for bad in ["x", "-1", "1.5", ""] {
+        let fx = catchup_fx("spread-bad", bad, Some(3600), Some(JITTER));
+        let out = fx.run(&["fx", "review"]);
+        assert_eq!(out.rc, 1, "{bad:?}");
+        assert!(
+            out.stderr.contains(&format!(
+                "CATCHUP_SPREAD_SECONDS='{bad}' is not a whole number of seconds; set it in profile.env"
+            )),
+            "{bad:?}: {}",
+            out.stderr
+        );
+        assert!(!fx.backend_ran() && sleeps(&fx).is_empty(), "{bad:?}");
+    }
+}
+
+// ----- the disk floor ---------------------------------------------------------------------------------
+
+fn low(avail_gib: u64, mount: &str) -> Reply {
+    reply(0, &df_text(avail_gib * GIB_KIB, mount))
+}
+
+#[test]
+fn with_room_on_all_three_paths_the_run_starts_and_df_is_asked_for_each_in_order() {
+    let _turn = serial();
+    let fx = Fx::new("disk-ample");
+    let storage = fx.make_storage();
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 0, "{}", out.stderr);
+    assert_eq!(
+        fx.df_probes(),
+        [
+            format!("-Pk -- {}", fx.state.display()),
+            format!("-Pk -- {}", storage.display()),
+            format!("-Pk -- {}", fx.root.join("tmp").display()),
+        ]
+    );
+    assert!(fx.backend_ran());
+}
+
+#[test]
+fn df_is_asked_about_the_nearest_directory_that_exists_when_the_storage_has_never_been_used() {
+    let _turn = serial();
+    let fx = Fx::new("disk-ancestor");
+    // `.local/share` does not exist in the fixture, so the storage is asked through `.local`.
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.df_probes()[1], format!("-Pk -- {}", fx.home.join(".local").display()));
+}
+
+#[test]
+fn a_state_directory_below_the_floor_stops_the_run_before_the_backend_and_names_the_mount() {
+    let _turn = serial();
+    let fx = Fx::new("disk-state-low");
+    fx.world.queue("df", vec![low(3, "/mnt/state")]);
+    let out = fx.run(&["fx", "review"]);
+    let msg = format!(
+        "disk floor: only 3.0 GiB free on /mnt/state (the state directory {}), below MIN_FREE_GIB=10; no run started",
+        fx.state.display()
+    );
+    assert_eq!(out.rc, 75);
+    assert_eq!(out.stderr, format!("{msg}\n"));
+    assert_eq!(fx.recorded_failures(), [msg]);
+    assert_eq!((fx.notified("low"), fx.notified("critical")), (1, 0));
+    assert!(!fx.backend_ran());
+    // Nothing asks GitHub or refreshes the checkout once the floor has stopped the run.
+    assert!(fx.calls_of("gh api user").is_empty() && fx.calls_of("gh auth switch").is_empty());
+    assert!(fx.helper_args("start").is_empty());
+    assert_eq!(
+        fx.df_probes().len(),
+        1,
+        "the later paths were asked after the first stopped the run"
+    );
+}
+
+#[test]
+fn the_podman_storage_and_the_temporary_directory_below_the_floor_stop_the_run() {
+    let _turn = serial();
+    let fx = Fx::new("disk-podman-low");
+    let storage = fx.make_storage();
+    fx.world.queue("df", vec![low(50, "/"), low(2, "/mnt/containers")]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 75);
+    assert!(
+        out.stderr.contains(&format!(
+            "disk floor: only 2.0 GiB free on /mnt/containers (the podman storage {}), below MIN_FREE_GIB=10; no run started",
+            storage.display()
+        )),
+        "{}",
+        out.stderr
+    );
+    assert!(!fx.backend_ran());
+    let fx = Fx::new("disk-tmp-low");
+    fx.world.queue("df", vec![low(50, "/"), low(50, "/"), low(1, "/tmp")]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 75);
+    assert!(
+        out.stderr.contains(&format!(
+            "disk floor: only 1.0 GiB free on /tmp (the temporary directory {}), below MIN_FREE_GIB=10; no run started",
+            fx.root.join("tmp").display()
+        )),
+        "{}",
+        out.stderr
+    );
+    assert!(!fx.backend_ran());
+}
+
+#[test]
+fn one_kib_below_the_floor_stops_the_run_and_exactly_the_floor_lets_it_start() {
+    let _turn = serial();
+    let fx = Fx::new("disk-below");
+    fx.world.queue("df", vec![reply(0, &df_text(10 * GIB_KIB - 1, "/mnt/state"))]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 75);
+    assert!(out.stderr.contains("disk floor: only 10.0 GiB free on /mnt/state"), "{}", out.stderr);
+    assert!(!fx.backend_ran());
+    let fx = Fx::new("disk-exact");
+    fx.world.queue("df", vec![reply(0, &df_text(10 * GIB_KIB, "/mnt/state"))]);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.backend_ran());
+}
+
+#[test]
+fn the_floor_is_the_profiles_min_free_gib() {
+    let _turn = serial();
+    let fx = Fx::new("disk-profile-floor");
+    fx.profile_add("MIN_FREE_GIB=40");
+    fx.world.queue("df", vec![low(30, "/mnt/state")]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 75);
+    assert!(
+        out.stderr.contains(&format!(
+            "disk floor: only 30.0 GiB free on /mnt/state (the state directory {}), below MIN_FREE_GIB=40",
+            fx.state.display()
+        )),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
+fn a_host_with_no_podman_has_no_podman_storage_to_check() {
+    let _turn = serial();
+    let mut fx = Fx::new("disk-no-podman");
+    fx.make_storage();
+    fx.without_podman();
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0, "{}", fx.read_log());
+    let probes = fx.df_probes();
+    assert_eq!(probes.len(), 2, "{probes:?}");
+    assert!(probes.iter().all(|probe| !probe.contains("containers/storage")), "{probes:?}");
+}
+
+#[test]
+fn the_podman_storage_is_the_graphroot_of_the_users_storage_conf_when_it_names_one() {
+    let _turn = serial();
+    let fx = Fx::new("disk-graphroot");
+    let big = fx.home.join("bigdisk/graph");
+    std::fs::create_dir_all(&big).unwrap();
+    std::fs::create_dir_all(fx.home.join(".config/containers")).unwrap();
+    std::fs::write(
+        fx.home.join(".config/containers/storage.conf"),
+        format!("[storage]\ndriver = \"overlay\"\ngraphroot = \"{}\"\n", big.display()),
+    )
+    .unwrap();
+    fx.world.queue("df", vec![low(50, "/"), low(4, "/mnt/big")]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 75);
+    assert!(
+        out.stderr.contains(&format!("on /mnt/big (the podman storage {})", big.display())),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
+fn the_storage_conf_and_the_data_directory_follow_their_environment_variables() {
+    let _turn = serial();
+    let mut fx = Fx::new("disk-conf-env");
+    let conf = fx.root.join("elsewhere.conf");
+    let graph = fx.root.join("graph-from-conf");
+    std::fs::create_dir_all(&graph).unwrap();
+    std::fs::write(&conf, format!("graphroot = \"{}\"\n", graph.display())).unwrap();
+    fx.set("CONTAINERS_STORAGE_CONF", &conf.to_string_lossy());
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.df_probes()[1], format!("-Pk -- {}", graph.display()));
+    // No conf: the data directory the environment names, then its containers/storage.
+    let mut fx = Fx::new("disk-data-env");
+    let data = fx.root.join("data");
+    std::fs::create_dir_all(data.join("containers/storage")).unwrap();
+    fx.set("XDG_DATA_HOME", &data.to_string_lossy());
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.df_probes()[1], format!("-Pk -- {}/containers/storage", data.display()));
+    // XDG_CONFIG_HOME moves the conf.
+    let mut fx = Fx::new("disk-config-env");
+    let config = fx.root.join("config");
+    let graph = fx.root.join("graph-from-config");
+    std::fs::create_dir_all(config.join("containers")).unwrap();
+    std::fs::create_dir_all(&graph).unwrap();
+    std::fs::write(
+        config.join("containers/storage.conf"),
+        format!("  graphroot=\"{}\"  \n", graph.display()),
+    )
+    .unwrap();
+    fx.set("XDG_CONFIG_HOME", &config.to_string_lossy());
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.df_probes()[1], format!("-Pk -- {}", graph.display()));
+}
+
+#[test]
+fn the_temporary_directory_is_slash_tmp_when_none_is_set() {
+    let _turn = serial();
+    let mut fx = Fx::new("disk-no-tmpdir");
+    fx.env.remove("TMPDIR");
+    // The prompt file is made by the real `mktemp`, which falls back to /tmp itself.
+    let _ = fx.run(&["fx", "review"]);
+    assert_eq!(fx.df_probes().last().cloned(), Some("-Pk -- /tmp".to_string()));
+}
+
+#[test]
+fn a_df_that_fails_refuses_the_run_since_a_guard_that_cannot_ask_must_not_pass() {
+    let _turn = serial();
+    let fx = Fx::new("disk-df-fails");
+    fx.world.queue("df", vec![reply(1, "")]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 1);
+    assert!(
+        out.stderr.contains(&format!(
+            "disk floor: cannot read the free space of {} (the state directory): df failed; refusing to run",
+            fx.state.display()
+        )),
+        "{}",
+        out.stderr
+    );
+    assert!(!fx.backend_ran());
+    assert_eq!(fx.notified("critical"), 1, "a refusal that needs a person is not a retry");
+}
+
+#[test]
+fn a_df_answer_that_is_not_a_number_refuses_the_run() {
+    let _turn = serial();
+    for garbage in [
+        "Filesystem Used\nfoo bar\n",
+        "",
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n",
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/x 1 2 -5 3% /\n",
+    ] {
+        let fx = Fx::new("disk-df-garbage");
+        // The third read is the temporary directory.
+        fx.world.queue("df", vec![low(50, "/"), low(50, "/"), reply(0, garbage)]);
+        let out = fx.run(&["fx", "review"]);
+        assert_eq!(out.rc, 1, "{garbage:?}: {}", out.stderr);
+        assert!(
+            out.stderr.contains(&format!(
+                "disk floor: cannot read the free space of {} (the temporary directory): df printed nothing usable; refusing to run",
+                fx.root.join("tmp").display()
+            )),
+            "{garbage:?}: {}",
+            out.stderr
+        );
+        assert!(!fx.backend_ran());
+    }
+}
+
+#[test]
+fn a_min_free_gib_that_is_not_a_whole_number_of_at_least_one_refuses_the_run() {
+    let _turn = serial();
+    for bad in ["x", "0", "-5", "1.5", "010", ""] {
+        let fx = Fx::new("disk-bad-floor");
+        fx.profile_add(&format!("MIN_FREE_GIB={bad}"));
+        let out = fx.run(&["fx", "review"]);
+        assert_eq!(out.rc, 1, "{bad:?}");
+        assert!(
+            out.stderr.contains(&format!(
+                "MIN_FREE_GIB='{bad}' is not a whole number of at least 1; set it in profile.env"
+            )),
+            "{bad:?}: {}",
+            out.stderr
+        );
+        assert!(!fx.backend_ran() && fx.calls_of("df").is_empty(), "{bad:?}");
+    }
+}
+
+#[test]
+fn the_floor_is_read_after_the_wait_for_the_slot_and_before_the_identity_check() {
+    let _turn = serial();
+    let fx = Fx::new("disk-order");
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    let keys = fx.keys();
+    let at = |key: &str| keys.iter().position(|k| k == key).unwrap();
+    assert!(at("flock 8") < at("df"));
+    assert!(at("df") < at("gh auth switch"));
+    assert_eq!(keys.iter().filter(|key| *key == "df").count(), 3);
 }

@@ -495,8 +495,8 @@ case_gate_inside_delay() {
     cz_expect_no_file "$CHECKED"
     [ "$(rz_helper_count "start")" -ge 1 ] || cz_note_fail "the run did not start"
     # Once for each of the two gates, before and after the lock.
-    cz_check "the gate asked the timer of review for its delay" "$(systemctl_calls 'show --timestamp=unix maintainer@fx-review.timer -p RandomizedDelayUSec')" 2
-    cz_check "the gate asked for the delay and nothing else" "$(systemctl_calls 'maintainer@fx-review.timer -p RandomizedDelayUSec -p')" 0
+    cz_check "the gate asked the timer of review for its delay and accuracy" "$(systemctl_calls 'show --timestamp=unix maintainer@fx-review.timer -p RandomizedDelayUSec -p AccuracyUSec')" 2
+    cz_check "the gate asked for the delay and the accuracy and nothing else" "$(systemctl_calls 'maintainer@fx-review.timer -p RandomizedDelayUSec -p AccuracyUSec -p')" 0
 }
 cz_case "cadence: a last success 4 minutes short of the minimum runs, because the timer fires up to 5 minutes early" case_gate_inside_delay
 

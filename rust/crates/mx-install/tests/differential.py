@@ -205,10 +205,13 @@ class Side:
 PROFILE_ENV = {
     "sysknife": ('PROFILE_NAME="sysknife"\nREPO_PATH="${MAINTAINER_REPO_PATH:-$HOME/.local/state/sysknife-maint/checkout}"\n'
                  'STATE_DIR="${MAINTAINER_STATE_DIR:-$HOME/.local/state/sysknife-maint}"\nTASKS="review issues ci audit"\n'
-                 'MIN_HOURS_review=6\nMIN_HOURS_issues=36\nMIN_HOURS_ci=60\nMIN_HOURS_audit=108\n'),
+                 'MIN_HOURS_review=6\nMIN_HOURS_issues=36\nMIN_HOURS_ci=60\nMIN_HOURS_audit=108\n'
+                 'ONCALENDAR_review="*-*-* 11:13:00;*-*-* 16:13:00;*-*-* 21:13:00"\nONCALENDAR_issues="*-*-1/2 12:31:00;*-*-1/2 17:31:00"\n'
+                 'ONCALENDAR_ci="*-*-1/3 13:41:00;*-*-1/3 18:41:00"\nONCALENDAR_audit="*-*-1/5 14:51:00;*-*-1/5 19:51:00"\n'),
     "magent": ('PROFILE_NAME="magent"\nREPO_PATH="${MAINTAINER_REPO_PATH:-$HOME/.local/state/magent-maint/checkout}"\n'
                'STATE_DIR="${MAINTAINER_STATE_DIR:-$HOME/.local/state/magent-maint}"\nTASKS="review issues"\n'
-               'MIN_HOURS_review=6\nMIN_HOURS_issues=36\n'),
+               'MIN_HOURS_review=6\nMIN_HOURS_issues=36\n'
+               'ONCALENDAR_review="*-*-* 11:17:00;*-*-* 16:17:00"\nONCALENDAR_issues="*-*-* 12:17:00;*-*-* 17:17:00"\n'),
 }
 DENY = '{"spelled_everywhere": ["cargo publish", "maintainer-merge receipt"], "credential_paths": ["~/.ssh/**"]}\n'
 TEMPLATE = {
@@ -339,6 +342,19 @@ def s_file(rel, text, mode=None, under="home"):
     return lambda side: write(getattr(side, under) / rel, text, mode)
 
 
+def s_file_in_dir_kept_mode(rel, text):
+    """A file in a directory that an earlier setup made read-only: the mode is put back after the write."""
+    def go(side):
+        path = side.home / rel
+        mode = stat.S_IMODE(path.parent.stat().st_mode) if path.parent.is_dir() else None
+        if mode is not None:
+            path.parent.chmod(0o755)
+        write(path, text)
+        if mode is not None:
+            path.parent.chmod(mode)
+    return go
+
+
 def s_case(name, text=""):
     return lambda side: write(side.case / name, text)
 
@@ -394,6 +410,17 @@ def s_mkdir(rel, mode=None, under="home"):
         p.mkdir(parents=True, exist_ok=True)
         if mode is not None:
             p.chmod(mode)
+    return go
+
+
+def s_tasks(text):
+    """Every real profile lists exactly these tasks (the template is left as it is)."""
+    def go(side):
+        for env in sorted((side.tree / "profiles").glob("*/profile.env")):
+            if env.parent.name == "_template":
+                continue
+            lines = [('TASKS="%s"' % text) if l.startswith("TASKS=") else l for l in env.read_text().split("\n")]
+            env.write_text("\n".join(lines))
     return go
 
 
@@ -454,9 +481,9 @@ def named():
     A(Case("install timers without systemctl", "install", ["--timers"], setups=[s_drop("systemctl")]))
     A(Case("install timers enable fails", "install", ["--timers"], setups=[s_case("systemctl.fail.enable", "1")]))
     A(Case("install timers reload fails", "install", ["--timers"], setups=[s_case("systemctl.fail.daemon-reload", "4")]))
-    A(Case("install timers none found", "install", ["--timers"], setups=[lambda side: [p.unlink() for p in (side.tree / "platform/linux").glob("*.timer")]]))
-    A(Case("install timer for a missing profile", "install", ["--timers"], setups=[s_tree_file("platform/linux/maintainer@gone-ci.timer", "[Timer]\n")]))
-    A(Case("install timer with no hyphen", "install", ["--timers"], setups=[s_tree_file("platform/linux/maintainer@solo.timer", "[Timer]\n")]))
+    A(Case("install timers none found", "install", ["--timers"], setups=[s_tasks("")]))
+    A(Case("install timer for a missing profile", "install", ["--timers"], setups=[s_file(".config/systemd/user/maintainer@gone-ci.timer", "[Timer]\n")]))
+    A(Case("install timer with no hyphen", "install", ["--timers"], setups=[s_file(".config/systemd/user/maintainer@solo.timer", "[Timer]\n")]))
     for u in ("Darwin", "MINGW64_NT-10.0-19045", "MSYS_NT-10.0", "CYGWIN_NT-10.0", "FreeBSD", "Linux", ""):
         A(Case("install uname %r timers" % u, "install", ["--timers"], setups=[s_uname(u)]))
         A(Case("install uname %r dry run" % u, "install", ["--dry-run"], setups=[s_uname(u)]))
@@ -551,7 +578,7 @@ def named():
     A(Case("new-profile tasks unclosed", "new-profile", NP, setups=[tpl_env('TASKS="a b\n')]))
     A(Case("new-profile tasks twice", "new-profile", NP, setups=[tpl_env('TASKS="a"\nTASKS="b c"\n')]))
     A(Case("new-profile task with slash", "new-profile", NP, setups=[tpl_env('TASKS="a/b"\n')]))
-    A(Case("new-profile timer overwritten", "new-profile", NP, setups=[s_tree_file("platform/linux/maintainer@alpha-review.timer", "old content\n")]))
+    A(Case("new-profile existing unit file left alone", "new-profile", NP, setups=[s_tree_file("platform/linux/maintainer@alpha-review.timer", "old content\n")]))
     A(Case("new-profile surviving placeholder", "new-profile", NP, setups=[s_tree_file("profiles/_template/prompts/review.md", "Hello __EXTRA__ and __SLUG__\n")]))
     A(Case("new-profile surviving placeholder underscore", "new-profile", NP, setups=[s_tree_file("profiles/_template/notes.txt", "Owner: __MY_OWNER__\n")]))
     A(Case("new-profile four underscores", "new-profile", NP, setups=[s_tree_file("profiles/_template/notes.txt", "x ____ y\n")]))
@@ -564,7 +591,7 @@ def named():
     A(Case("new-profile no template", "new-profile", NP, setups=[s_rm_tree("profiles/_template")]))
     A(Case("new-profile empty template dir", "new-profile", NP, setups=[s_rm_tree("profiles/_template"), s_mkdir("profiles/_template", None, "tree")]))
     A(Case("new-profile unwritable profiles dir", "new-profile", NP, setups=[s_chmod("profiles", 0o555, "tree")]))
-    A(Case("new-profile unwritable units dir", "new-profile", NP, setups=[s_chmod("platform/linux", 0o555, "tree")]))
+    A(Case("new-profile unwritable profile.env", "new-profile", NP, setups=[s_chmod("profiles/_template/profile.env", 0o444, "tree")]))
     A(Case("new-profile umask 077", "new-profile", NP, umask=0o077))
     # install-cron
     DEP = [s_deploy()]
@@ -767,7 +794,7 @@ def generated(rng, n):
             profiles = rng.choice([("sysknife", "magent"), ("sysknife", "magent"), ("magent",), ("sysknife",), ()])
             setups.append(s_profiles(*profiles))
             if rng.random() < 0.15:
-                setups.append(s_tree_file("platform/linux/maintainer@%s-ci.timer" % rng.choice(["gone", "magent", "my-repo"]), "[Timer]\n"))
+                setups.append(s_file_in_dir_kept_mode(".config/systemd/user/maintainer@%s-ci.timer" % rng.choice(["gone", "magent", "my-repo"]), "[Timer]\n"))
             if rng.random() < 0.1:
                 setups.append(s_tree_file("scripts/zz%d.py" % i, "print(1)\n", rng.choice([0o644, 0o755])))
             if rng.random() < 0.1:

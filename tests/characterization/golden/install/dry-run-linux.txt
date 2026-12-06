@@ -31,14 +31,12 @@
   would: cp @TREE@/platform/linux/maintainer-alert@.service @HOME@/.config/systemd/user/maintainer-alert@.service
   would: cp @TREE@/platform/linux/maintainer@.service @HOME@/.config/systemd/user/maintainer@.service
   would: cp @TREE@/platform/linux/podman-userns-warmup.service @HOME@/.config/systemd/user/podman-userns-warmup.service
-  would: cp @TREE@/platform/linux/maintainer@magent-issues.timer @HOME@/.config/systemd/user/maintainer@magent-issues.timer
-  would: cp @TREE@/platform/linux/maintainer@magent-review.timer @HOME@/.config/systemd/user/maintainer@magent-review.timer
-  would: cp @TREE@/platform/linux/maintainer@mojo-dllm-issues.timer @HOME@/.config/systemd/user/maintainer@mojo-dllm-issues.timer
-  would: cp @TREE@/platform/linux/maintainer@mojo-dllm-review.timer @HOME@/.config/systemd/user/maintainer@mojo-dllm-review.timer
-  would: cp @TREE@/platform/linux/maintainer@sysknife-audit.timer @HOME@/.config/systemd/user/maintainer@sysknife-audit.timer
-  would: cp @TREE@/platform/linux/maintainer@sysknife-ci.timer @HOME@/.config/systemd/user/maintainer@sysknife-ci.timer
-  would: cp @TREE@/platform/linux/maintainer@sysknife-issues.timer @HOME@/.config/systemd/user/maintainer@sysknife-issues.timer
-  would: cp @TREE@/platform/linux/maintainer@sysknife-review.timer @HOME@/.config/systemd/user/maintainer@sysknife-review.timer
+  would: write @HOME@/.config/systemd/user/maintainer@magent-review.timer from ONCALENDAR_review of profile magent
+  would: write @HOME@/.config/systemd/user/maintainer@magent-issues.timer from ONCALENDAR_issues of profile magent
+  would: write @HOME@/.config/systemd/user/maintainer@sysknife-review.timer from ONCALENDAR_review of profile sysknife
+  would: write @HOME@/.config/systemd/user/maintainer@sysknife-issues.timer from ONCALENDAR_issues of profile sysknife
+  would: write @HOME@/.config/systemd/user/maintainer@sysknife-ci.timer from ONCALENDAR_ci of profile sysknife
+  would: write @HOME@/.config/systemd/user/maintainer@sysknife-audit.timer from ONCALENDAR_audit of profile sysknife
   would: cp @TREE@/platform/linux/run-instance.sh @HOME@/.local/share/maintainer/run-instance.sh
   would: chmod +x @HOME@/.local/share/maintainer/run-instance.sh
   would: cp @TREE@/platform/linux/alert.sh @HOME@/.local/share/maintainer/alert.sh

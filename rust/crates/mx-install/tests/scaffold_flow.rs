@@ -77,17 +77,33 @@ fn the_output_and_the_generated_files_are_the_golden_files_of_the_bash() {
         .unwrap();
     }
     assert_eq!(norm(&sb, &dump), golden("new-profile-alpha-profile.txt"));
-    let mut units = String::new();
-    for task in ["review", "issues"] {
-        let name = format!("maintainer@alpha-{task}.timer");
-        write!(
-            units,
-            "=== {name} ===\n{}",
-            fs::read_to_string(sb.co.join("platform/linux").join(&name)).unwrap()
-        )
-        .unwrap();
-    }
-    assert_eq!(norm(&sb, &units), golden("new-profile-alpha-timers.txt"));
+    assert_eq!(
+        schedule_tail(&sb, "alpha"),
+        golden("new-profile-alpha-schedule.txt"),
+        "the block appended to profile.env"
+    );
+    assert!(
+        !sb.co
+            .join("platform/linux")
+            .read_dir()
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains("alpha")),
+        "nothing is written beside the units any more"
+    );
+}
+
+/// What follows the last line of the fixture template in the generated `profile.env`.
+fn schedule_tail(sb: &Sandbox, profile: &str) -> String {
+    let text =
+        fs::read_to_string(sb.co.join("profiles").join(profile).join("profile.env")).unwrap();
+    let marker = "MIN_HOURS_issues=36\n";
+    let at = text.find(marker).expect("the fixture line is there") + marker.len();
+    text[at..].to_string()
+}
+
+fn profile_env(sb: &Sandbox, profile: &str) -> String {
+    fs::read_to_string(sb.co.join("profiles").join(profile).join("profile.env")).unwrap()
 }
 
 #[test]
@@ -100,6 +116,7 @@ fn a_hyphenated_profile_and_a_missing_name_give_the_second_golden() {
     assert_eq!(out.code, 0, "{}", out.err);
     let text = out.out.replace(&sb.co.to_string_lossy().into_owned(), "@TREE@");
     assert_eq!(text, golden("new-profile-beta-stdout.txt"));
+    assert_eq!(schedule_tail(&sb, "beta-2"), golden("new-profile-beta-schedule.txt"));
     assert!(
         fs::read_to_string(sb.co.join("profiles/beta-2/profile.env"))
             .unwrap()
@@ -220,11 +237,11 @@ fn an_argument_sed_refuses_ends_the_run_with_1_after_the_profile_was_copied() {
             .contains("__PROFILE__"),
         "no file was rewritten"
     );
-    assert!(!sb.co.join("platform/linux/maintainer@alpha-review.timer").exists());
+    assert!(!profile_env(&sb, "alpha").contains("ONCALENDAR_"), "no schedule was appended");
 }
 
 #[test]
-fn a_placeholder_that_survives_leaves_the_profile_and_writes_no_timer() {
+fn a_placeholder_that_survives_leaves_the_profile_and_appends_no_schedule() {
     let sb = Sandbox::new("survive");
     fixture(&sb);
     fs::write(
@@ -242,12 +259,13 @@ fn a_placeholder_that_survives_leaves_the_profile_and_writes_no_timer() {
         )
     );
     assert!(sb.co.join("profiles/alpha/profile.env").is_file());
-    assert!(!sb.co.join("platform/linux/maintainer@alpha-review.timer").exists());
+    assert!(!profile_env(&sb, "alpha").contains("ONCALENDAR_"));
+    assert!(!out.out.contains("scheduled"));
     assert!(!out.out.contains("ready"));
 }
 
 #[test]
-fn timers_are_written_one_hour_apart_from_nine_and_the_sixteenth_is_24_17() {
+fn schedules_are_appended_one_hour_apart_from_nine_and_the_sixteenth_is_24_17() {
     let sb = Sandbox::new("hours");
     fixture(&sb);
     let words: Vec<String> = (b'a'..=b'p').map(|c| (c as char).to_string()).collect();
@@ -255,43 +273,109 @@ fn timers_are_written_one_hour_apart_from_nine_and_the_sixteenth_is_24_17() {
     fs::write(sb.co.join("profiles/_template/profile.env"), env).unwrap();
     let out = run(&sb, &["alpha", "a/b", "/srv/w", "al"]);
     assert_eq!(out.code, 0, "{}", out.err);
+    let text = profile_env(&sb, "alpha");
     for (at, word) in words.iter().enumerate() {
-        let text =
-            fs::read_to_string(sb.co.join(format!("platform/linux/maintainer@alpha-{word}.timer")))
-                .unwrap();
+        let hour = 9 + at;
         assert!(
-            text.contains(&format!("OnCalendar=*-*-* {:02}:17:00\n", 9 + at)),
+            text.contains(&format!("\nONCALENDAR_{word}=\"*-*-* {hour:02}:17:00\"\n")),
             "{word}: {text}"
+        );
+        assert!(
+            out.out.contains(&format!(
+                "  scheduled {word} at {hour:02}:17 (ONCALENDAR_{word} in profiles/alpha/profile.env)\n"
+            )),
+            "{word}: {}",
+            out.out
         );
     }
     assert!(
-        out.out.contains("  wrote maintainer@alpha-a.timer\n  wrote maintainer@alpha-b.timer\n")
+        text.contains("\nONCALENDAR_p=\"*-*-* 24:17:00\"\n"),
+        "an invalid time, kept as the bash has it"
     );
+    assert!(out.out.find("scheduled a at").unwrap() < out.out.find("scheduled b at").unwrap());
 }
 
 #[test]
-fn a_template_with_no_tasks_line_writes_no_timer_and_succeeds() {
+fn a_template_with_no_tasks_line_appends_nothing_and_succeeds() {
     let sb = Sandbox::new("notasks");
     fixture(&sb);
     fs::write(sb.co.join("profiles/_template/profile.env"), "PROFILE_NAME=\"__PROFILE__\"\n")
         .unwrap();
     let out = run(&sb, &["alpha", "a/b", "/srv/w", "al"]);
     assert_eq!(out.code, 0);
-    assert!(!out.out.contains("wrote "));
+    assert!(!out.out.contains("scheduled "));
     assert!(out.out.contains("profiles/alpha/ is ready."));
+    assert_eq!(profile_env(&sb, "alpha"), "PROFILE_NAME=\"alpha\"\n");
 }
 
 #[test]
-fn an_existing_timer_of_the_same_name_is_overwritten_without_a_word() {
-    let sb = Sandbox::new("overwrite");
+fn a_template_that_ends_without_a_newline_gets_the_block_on_its_own_lines() {
+    let sb = Sandbox::new("nonewline");
     fixture(&sb);
-    fs::write(sb.co.join("platform/linux/maintainer@alpha-review.timer"), "old content\n").unwrap();
-    run(&sb, &["alpha", "a/b", "/srv/w", "al"]);
+    let template = sb.co.join("profiles/_template/profile.env");
+    let text = fs::read_to_string(&template).unwrap();
+    fs::write(&template, text.trim_end_matches('\n')).unwrap();
+    let out = run(&sb, &["alpha", "a/b", "/srv/w", "al"]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    let text = profile_env(&sb, "alpha");
     assert!(
-        fs::read_to_string(sb.co.join("platform/linux/maintainer@alpha-review.timer"))
-            .unwrap()
-            .starts_with("[Unit]\nDescription=maintainer: alpha review (timer)\n")
+        text.contains("MIN_HOURS_issues=36\n# When each task fires: systemd OnCalendar specs"),
+        "{text}"
     );
+    assert!(text.ends_with("ONCALENDAR_issues=\"*-*-* 10:17:00\"\n"));
+}
+
+#[test]
+fn no_unit_file_is_written_and_one_that_is_already_there_is_left_alone() {
+    let sb = Sandbox::new("nounit");
+    fixture(&sb);
+    let existing = sb.co.join("platform/linux/maintainer@alpha-review.timer");
+    fs::write(&existing, "old content\n").unwrap();
+    let before = sb.listing(&sb.co.join("platform"));
+    let out = run(&sb, &["alpha", "a/b", "/srv/w", "al"]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    assert_eq!(fs::read_to_string(&existing).unwrap(), "old content\n");
+    assert_eq!(sb.listing(&sb.co.join("platform")), before);
+    assert!(!out.out.contains("wrote "));
+}
+
+#[test]
+fn a_profile_env_that_cannot_be_appended_to_ends_with_1_on_line_85_after_the_scheduled_lines() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new("appendfail");
+    fixture(&sb);
+    fs::set_permissions(
+        sb.co.join("profiles/_template/profile.env"),
+        fs::Permissions::from_mode(0o444),
+    )
+    .unwrap();
+    let out = run(&sb, &["alpha", "a/b", "/srv/w", "al"]);
+    // A user that file modes bind sees the refusal; root writes anywhere.
+    if out.code == 0 {
+        assert_eq!(
+            rustix::process::geteuid().as_raw(),
+            0,
+            "a read-only file took an append from a user it binds"
+        );
+        return;
+    }
+    assert_eq!(out.code, 1);
+    assert_eq!(
+        out.err,
+        format!(
+            "{}/new-profile.sh: line 85: {}/profiles/alpha/profile.env: Permission denied\n",
+            sb.co.display(),
+            sb.co.display()
+        )
+    );
+    assert!(out.out.contains(
+        "  scheduled review at 09:17 (ONCALENDAR_review in profiles/alpha/profile.env)\n"
+    ));
+    assert!(out.out.contains(
+        "  scheduled issues at 10:17 (ONCALENDAR_issues in profiles/alpha/profile.env)\n"
+    ));
+    assert!(!out.out.contains("ready"));
+    assert!(!profile_env(&sb, "alpha").contains("ONCALENDAR_"));
 }
 
 #[test]

@@ -24,19 +24,30 @@ make_stub loginctl 'echo yes'
 SYSTEMCTL_LOG="$stub_dir/systemctl.log"; : > "$SYSTEMCTL_LOG"
 PATH="$stub_dir:$PATH" HOME="$th" SYSTEMCTL_LOG="$SYSTEMCTL_LOG" "$root/install.sh" --timers >/dev/null 2>&1
 enabled=$(grep -c 'enable --now maintainer@' "$SYSTEMCTL_LOG" 2>/dev/null || echo 0)
-units_in_repo=$(find "$root/platform/linux" -name '*.timer' | wc -l)
+# The timers are written from the profiles (ONCALENDAR_<task>), so the number to expect is the
+# number of tasks the profiles list, counted here from TASKS and not from the lines that make
+# the timers.
+units_in_repo=0
+for pe in "$root"/profiles/*/profile.env; do
+    case "$pe" in */_template/*) continue ;; esac
+    units_in_repo=$((units_in_repo + $(sed -n 's/^TASKS="\(.*\)"/\1/p' "$pe" | wc -w)))
+done
 if [ "$enabled" = "$units_in_repo" ] && [ "$enabled" -gt 0 ]; then
     ok "--timers enabled all $enabled timer units"
 else
     bad "--timers enabled $enabled of $units_in_repo units"
 fi
+written=$(find "$th/.config/systemd/user" -name 'maintainer@*-*.timer' 2>/dev/null | wc -l)
+[ "$written" = "$units_in_repo" ] \
+    && ok "install wrote $written timer files, one per task of every profile" \
+    || bad "install wrote $written timer files for $units_in_repo tasks"
 grep -q "enable --now \*\.timer" "$SYSTEMCTL_LOG" && bad "--timers passed an unexpanded glob to systemctl" \
     || ok "--timers never passes a literal glob"
 [ -e "$th/.local/share/systemd/timers" ] && ok "a stamp is written before enabling (no catch-up storm)" \
     || bad "no stamp written; enabling fires every missed slot at once"
 
-# A checkout may carry timer units for profiles it does not deploy. Only the
-# deployed profile's units may be enabled; the others are reported and skipped.
+# A checkout holds only the profiles it deploys, and a timer is written for a task of one of
+# them. A checkout without the sysknife profile writes and enables no sysknife timer.
 timer_src="$stub_dir/timer-src"; timer_home="$stub_dir/timer-home"
 mkdir -p "$timer_src" "$timer_home"
 cp -r "$root/." "$timer_src/"
@@ -46,10 +57,10 @@ PATH="$stub_dir:$PATH" HOME="$timer_home" SYSTEMCTL_LOG="$SYSTEMCTL_LOG" \
     "$timer_src/install.sh" --timers > "$stub_dir/timer-filter.out" 2>&1
 if ! grep -q 'enable --now maintainer@sysknife-' "$SYSTEMCTL_LOG" \
     && [ "$(grep -c 'enable --now maintainer@magent-' "$SYSTEMCTL_LOG")" = 2 ] \
-    && grep -q 'skipped maintainer@sysknife-' "$stub_dir/timer-filter.out"; then
-    ok "--timers enables only deployed profiles and reports skipped profile units"
+    && [ -z "$(find "$timer_home/.config/systemd/user" -name 'maintainer@sysknife-*' 2>/dev/null)" ]; then
+    ok "--timers writes and enables timers only for the profiles the checkout holds"
 else
-    bad "--timers enabled an undeployed profile or failed to report skipped units: $(cat "$SYSTEMCTL_LOG")"
+    bad "--timers wrote or enabled a timer of a profile the checkout lacks: $(cat "$SYSTEMCTL_LOG")"
 fi
 
 # A profile named after a hyphenated repository: the task is the text after the
@@ -59,7 +70,6 @@ mkdir -p "$hy_src" "$hy_home"
 cp -r "$root/." "$hy_src/"
 rm -rf "$hy_src/.git" "$hy_src/profiles/sysknife"
 mv "$hy_src/profiles/magent" "$hy_src/profiles/my-repo"
-cp "$hy_src/platform/linux/maintainer@magent-review.timer" "$hy_src/platform/linux/maintainer@my-repo-review.timer"
 SYSTEMCTL_LOG="$stub_dir/systemctl-hy.log"; : > "$SYSTEMCTL_LOG"
 PATH="$stub_dir:$PATH" HOME="$hy_home" SYSTEMCTL_LOG="$SYSTEMCTL_LOG" \
     "$hy_src/install.sh" --timers > "$stub_dir/timer-hy.out" 2>&1
@@ -273,8 +283,17 @@ fi
 grep -rq '__[A-Z_]*__' "$np/profiles/demo" && bad "a placeholder survived scaffolding" || ok "every placeholder is substituted"
 grep -q 'REPO_SLUG="acme/widget"' "$np/profiles/demo/profile.env" && ok "the slug lands in profile.env" || bad "the slug did not substitute"
 tasks=$(sed -n 's/^TASKS="\(.*\)"/\1/p' "$np/profiles/demo/profile.env" | wc -w)
-made=$(find "$np/platform/linux" -name 'maintainer@demo-*.timer' | wc -l)
-check "one timer per task" "$made" "$tasks"
+# A scaffold writes the schedule into the profile and no unit file: install.sh renders the
+# timers from ONCALENDAR_<task>.
+made=$(grep -c '^ONCALENDAR_' "$np/profiles/demo/profile.env")
+check "one ONCALENDAR line per task" "$made" "$tasks"
+check "no timer file is written into the checkout" \
+    "$(find "$np/platform/linux" -name 'maintainer@demo-*.timer' | wc -l)" "0"
+np_home="$stub_dir/np-home"; mkdir -p "$np_home"
+SYSTEMCTL_LOG="$stub_dir/systemctl-np.log"; : > "$SYSTEMCTL_LOG"
+PATH="$stub_dir:$PATH" HOME="$np_home" SYSTEMCTL_LOG="$SYSTEMCTL_LOG" "$np/install.sh" >/dev/null 2>&1
+check "install renders one demo timer per task" \
+    "$(find "$np_home/.config/systemd/user" -name 'maintainer@demo-*.timer' | wc -l)" "$tasks"
 ( cd "$np" && ./new-profile.sh demo acme/widget /tmp/widget acmebot ) >/dev/null 2>&1 \
     && bad "new-profile overwrote an existing profile" || ok "new-profile refuses to overwrite"
 # The closing instructions must name commands that exist. They told the adopter

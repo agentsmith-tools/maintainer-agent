@@ -4,10 +4,11 @@ use crate::args::Opts;
 use crate::env::Env;
 use crate::machine::{Machine, glob_affixes, glob_children};
 use crate::plan::{
-    COMMANDS, InstallFacts, Layout, RollbackFacts, RollbackItem, RustProgram, Timer,
-    UninstallFacts, kept_line, link_detail, timer_profile,
+    COMMANDS, InstallFacts, Layout, RollbackFacts, RollbackItem, RustProgram, UninstallFacts,
+    kept_line, link_detail,
 };
 use crate::refusal::Refusal;
+use crate::timers::{self, ExistingTimer, ROWS_SCRIPT, TimerRow};
 use crate::tools::{self, QUICK};
 use crate::util::{basename, concat, os, strip_trailing_newlines};
 use mx_ports::Proc;
@@ -72,6 +73,53 @@ pub fn busy_profiles(
         busy.push(crate::util::parent_name(&profile_env));
     }
     busy
+}
+
+/// One row per task of every profile of the checkout (`timer_rows` in `install.sh`): the
+/// profiles in glob order, `_template` left out, each one sourced in a child shell. A profile
+/// the shell cannot source, or that stops before it sets `TASKS`, has no row.
+pub fn timer_rows(
+    machine: &dyn Machine,
+    proc: &dyn Proc,
+    env: &Env,
+    layout: &Layout,
+) -> Vec<TimerRow> {
+    let mut rows = Vec::new();
+    for profile_env in glob_children(machine, &layout.root.join("profiles"), "profile.env") {
+        if !machine.is_file(&profile_env) {
+            continue;
+        }
+        let profile = crate::util::parent_name(&profile_env);
+        if profile == "_template" {
+            continue;
+        }
+        let spec = tools::spec(
+            env,
+            "bash",
+            &["-c", ROWS_SCRIPT, "bash", &profile_env.to_string_lossy()],
+            QUICK,
+        );
+        let ran = tools::call(proc, &spec);
+        rows.extend(timers::parse_rows(&profile, ran.stdout()));
+    }
+    rows
+}
+
+/// The timers in the units directory (`$units/maintainer@*.timer`), with what their names
+/// say: the profile and task around the last hyphen, and whether the checkout holds that
+/// profile.
+fn existing_timers(machine: &dyn Machine, layout: &Layout) -> Vec<ExistingTimer> {
+    glob_affixes(machine, &layout.units, "maintainer@", ".timer")
+        .into_iter()
+        .filter(|path| machine.exists(path))
+        .map(|path| {
+            let name = basename(&path);
+            let (profile, task) = timers::split_instance(&name);
+            let env_file = layout.root.join("profiles").join(&profile).join("profile.env");
+            let ours = machine.is_file(&env_file) && profile != "_template";
+            ExistingTimer { path, name, profile, task, ours }
+        })
+        .collect()
 }
 
 /// The Rust builds: file name in the directory of `--rust-bin`, installed place, and
@@ -147,9 +195,17 @@ pub fn install_facts(
     opts: Opts,
 ) -> Result<InstallFacts, Refusal> {
     let flock_on_path = on_path(machine, env, "flock");
-    // The lock is asked only when it can matter: a missing flock refuses first, and a
-    // dry run and a forced run never look.
-    let busy = if flock_on_path && !opts.dry && !opts.force {
+    // The timers are read before the lock is asked, and a task that stops the install stops
+    // it there: the bash refuses before it looks at a lock.
+    let timer_rows =
+        if flock_on_path { timer_rows(machine, proc, env, &layout) } else { Vec::new() };
+    // The lock is asked only when it can matter: a missing flock refuses first, a refused
+    // timer refuses next, and a dry run and a forced run never look.
+    let busy = if flock_on_path
+        && timers::first_refusal(&timer_rows).is_none()
+        && !opts.dry
+        && !opts.force
+    {
         busy_profiles(machine, proc, env, &layout)
     } else {
         Vec::new()
@@ -162,18 +218,8 @@ pub fn install_facts(
     let exists = |paths: Vec<PathBuf>| -> Vec<PathBuf> {
         paths.into_iter().filter(|path| machine.exists(path)).collect()
     };
-    let mut linux_units = exists(glob_affixes(machine, &linux, "", ".service"));
-    let timer_paths = exists(glob_affixes(machine, &linux, "", ".timer"));
-    linux_units.extend(timer_paths.iter().cloned());
-    let timers = timer_paths
-        .into_iter()
-        .map(|path| {
-            let name = basename(&path);
-            let profile = timer_profile(&name);
-            let env_file = layout.root.join("profiles").join(&profile).join("profile.env");
-            Timer { profile_present: machine.is_file(&env_file), path, name, profile }
-        })
-        .collect();
+    let linux_services = exists(glob_affixes(machine, &linux, "", ".service"));
+    let existing_timers = existing_timers(machine, &layout);
     let rust_stamp = Some(layout.share.join("RUST_STAMP")).filter(|stamp| machine.is_file(stamp));
     let rust_leftovers = if rust_stamp.is_some() {
         rust_candidates(&layout, Path::new(""))
@@ -203,8 +249,9 @@ pub fn install_facts(
         rust_stamp,
         rust_leftovers,
         scripts: exists(glob_affixes(machine, &layout.root.join("scripts"), "", ".py")),
-        linux_units,
-        timers,
+        linux_services,
+        timer_rows,
+        existing_timers,
         uname: uname(proc, env),
         flock_on_path,
         busy,
@@ -232,7 +279,7 @@ fn live_timer_count(proc: &dyn Proc, env: &Env) -> usize {
 }
 
 /// `command -v systemctl && systemctl --user show-environment`.
-fn systemd_user_session(machine: &dyn Machine, proc: &dyn Proc, env: &Env) -> bool {
+pub fn systemd_user_session(machine: &dyn Machine, proc: &dyn Proc, env: &Env) -> bool {
     on_path(machine, env, "systemctl")
         && tools::call(proc, &tools::spec(env, "systemctl", &["--user", "show-environment"], QUICK))
             .succeeded()
