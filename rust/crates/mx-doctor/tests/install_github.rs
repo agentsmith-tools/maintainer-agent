@@ -22,6 +22,7 @@ fn healthy_profile(rig: &Rig) {
     rig.host.file(&format!("{p}/deny.json"), b"{}", false, 0);
     rig.host.file(&format!("{p}/settings.json"), settings_json(120).as_bytes(), false, 0);
     rig.host.file(&format!("{p}/settings-rehearsal.json"), settings_json(120).as_bytes(), false, 0);
+    rig.probe_answers(0, &format!("{PROBE_OK}\n"));
 }
 
 // --- Deployment ---------------------------------------------------------------
@@ -237,6 +238,191 @@ fn an_old_template_a_missing_deny_json_and_a_missing_wall_each_end_the_wall_chec
     rig.host.file(&format!("{}/deny.json", rig.pdir()), b"{}", false, 0);
     let (o, _) = wall_lines(&rig);
     assert!(has_fail(&o.report, "no deny wall at all", "./install.sh"));
+}
+
+// --- the wall probe ---------------------------------------------------------------
+
+fn probe_calls(rig: &Rig) -> Vec<String> {
+    rig.proc.tool_calls().into_iter().filter(|call| call.contains("wall_probe.py")).collect()
+}
+
+#[test]
+fn a_passing_probe_prints_its_own_line_as_ok_and_runs_on_the_installed_profile_and_home() {
+    let rig = Rig::new(&[]);
+    healthy_profile(&rig);
+    let (o, r) = wall_lines(&rig);
+    assert!(r.is_ok());
+    assert!(has_ok(&o.report, PROBE_OK), "{}", dump(&o.report));
+    assert_eq!(
+        probe_calls(&rig),
+        vec![format!("python3 -B {SHARE}/scripts/wall_probe.py {} {HOME}", rig.pdir())]
+    );
+}
+
+#[test]
+fn a_probe_that_exits_1_fails_with_its_first_line_only_and_the_deny_json_fix() {
+    let rig = Rig::new(&[]);
+    healthy_profile(&rig);
+    rig.probe_answers(
+        1,
+        "wall probes: 4 of 8964 verdicts wrong; first: live wall allowed (wanted deny): gh api graphql\n\
+         table rows with a wrong verdict: 1\n  row: gh api graphql\n",
+    );
+    let (o, _) = wall_lines(&rig);
+    assert!(
+        has_fail(
+            &o.report,
+            "wall probes: 4 of 8964 verdicts wrong; first: live wall allowed (wanted deny): gh api graphql",
+            "fix deny.json in the repository, then re-run ./install.sh"
+        ),
+        "{}",
+        dump(&o.report)
+    );
+    assert!(!dump(&o.report).contains("row:"));
+}
+
+#[test]
+fn a_probe_that_exits_2_fails_with_the_reinstall_fix() {
+    let rig = Rig::new(&[]);
+    healthy_profile(&rig);
+    rig.probe_answers(2, "wall probes could not run: deny.json renders no wall\n");
+    let (o, _) = wall_lines(&rig);
+    assert!(has_fail(
+        &o.report,
+        "wall probes could not run: deny.json renders no wall",
+        "re-run ./install.sh; if it persists, compare deny.json with profiles/_template/deny.json"
+    ));
+}
+
+#[test]
+fn any_other_probe_status_fails_naming_the_status_and_the_command_to_run_by_hand() {
+    for code in [3, 99, 255] {
+        let rig = Rig::new(&[]);
+        healthy_profile(&rig);
+        rig.probe_answers(code, "boom\nsecond line\n");
+        let (o, _) = wall_lines(&rig);
+        assert!(
+            has_fail(
+                &o.report,
+                &format!("wall probes could not run (exit {code}): boom"),
+                &format!("python3 -B {SHARE}/scripts/wall_probe.py {} $HOME", rig.pdir())
+            ),
+            "{code}: {}",
+            dump(&o.report)
+        );
+    }
+}
+
+#[test]
+fn a_probe_that_writes_to_stderr_is_read_as_one_text_with_its_stdout() {
+    let rig = Rig::new(&[]);
+    healthy_profile(&rig);
+    rig.host.file(&Rig::probe_script(), b"", false, 0);
+    rig.proc.on_err(
+        &["python3", "-B", &Rig::probe_script(), &rig.pdir(), HOME],
+        3,
+        "",
+        "Traceback (most recent call last):\n  File x\n",
+    );
+    let (o, _) = wall_lines(&rig);
+    assert!(
+        has_fail(
+            &o.report,
+            "wall probes could not run (exit 3): Traceback (most recent call last):",
+            &format!("python3 -B {SHARE}/scripts/wall_probe.py {} $HOME", rig.pdir())
+        ),
+        "{}",
+        dump(&o.report)
+    );
+}
+
+#[test]
+fn a_probe_that_times_out_or_cannot_start_is_a_failure_with_status_124_or_127() {
+    let rig = Rig::new(&[]);
+    healthy_profile(&rig);
+    rig.proc.timed_out(&["python3", "-B", &Rig::probe_script(), &rig.pdir(), HOME]);
+    let (o, _) = wall_lines(&rig);
+    assert!(
+        has_fail(
+            &o.report,
+            "wall probes could not run (exit 124): ",
+            &format!("python3 -B {SHARE}/scripts/wall_probe.py {} $HOME", rig.pdir())
+        ),
+        "{}",
+        dump(&o.report)
+    );
+
+    let rig = Rig::new(&[]);
+    healthy_profile(&rig);
+    rig.proc.missing(&["python3", "-B", &Rig::probe_script(), &rig.pdir(), HOME]);
+    let (o, _) = wall_lines(&rig);
+    assert!(has_fail(
+        &o.report,
+        "wall probes could not run (exit 127): ",
+        &format!("python3 -B {SHARE}/scripts/wall_probe.py {} $HOME", rig.pdir())
+    ));
+}
+
+#[test]
+fn a_probe_with_no_output_still_reports_by_its_status() {
+    for (code, ok) in [(0, true), (1, false)] {
+        let rig = Rig::new(&[]);
+        healthy_profile(&rig);
+        rig.probe_answers(code, "");
+        let (o, _) = wall_lines(&rig);
+        if ok {
+            assert!(has_ok(&o.report, ""), "{}", dump(&o.report));
+        } else {
+            assert!(has_fail(
+                &o.report,
+                "",
+                "fix deny.json in the repository, then re-run ./install.sh"
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_deployment_without_the_probe_script_fails_and_never_runs_python() {
+    let rig = Rig::new(&[]);
+    healthy_profile(&rig);
+    rig.host.remove_tree(&Rig::probe_script());
+    let (o, _) = wall_lines(&rig);
+    assert!(has_fail(
+        &o.report,
+        "scripts/wall_probe.py is not installed; the wall cannot be probed",
+        "./install.sh"
+    ));
+    assert!(probe_calls(&rig).is_empty());
+}
+
+#[test]
+fn a_host_without_python3_fails_the_probe_and_does_not_try_to_run_it() {
+    let rig = Rig::new(&[]);
+    healthy_profile(&rig);
+    rig.proc.lack("python3");
+    let (o, _) = wall_lines(&rig);
+    assert!(has_fail(
+        &o.report,
+        "python3 is not on PATH; the wall cannot be probed",
+        "install python3"
+    ));
+    assert!(probe_calls(&rig).is_empty());
+}
+
+#[test]
+fn a_profile_with_no_deny_json_is_not_probed() {
+    let rig = Rig::new(&[]);
+    healthy_profile(&rig);
+    rig.host.remove_tree(&format!("{}/deny.json", rig.pdir()));
+    let (o, _) = wall_lines(&rig);
+    assert!(has_fail(
+        &o.report,
+        "no deny.json for 'magent'",
+        "every profile needs one; copy profiles/_template/deny.json"
+    ));
+    assert!(probe_calls(&rig).is_empty());
+    assert!(!dump(&o.report).contains("wall probes"));
 }
 
 #[test]

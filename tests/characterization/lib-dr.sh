@@ -425,7 +425,27 @@ dr_install() {
     DR_P[POST]=off
     DR_P[REQUIRED_COMMANDS]="gh git"
     dr_write_profile
+    # The doctor runs scripts/wall_probe.py on the profile. Every case answers it from a stub, as
+    # it answers gh and podman, because the real probe takes seconds and the doctor runs a
+    # hundred times in these cases. dr_real_probe puts the real scripts in place for the cases that
+    # need them; the table and the walls are probed in tests/suites/14-wall-write-routes.sh.
     printf '{}\n' > "$pdir/deny.json"
+    mkdir -p "$DR_SHARE/scripts"
+    cat > "$DR_SHARE/scripts/wall_probe.py" <<'STUBPY'
+import os, sys
+case = os.environ["CZ_CASE_DIR"]
+with open(case + "/calls/wall-probe", "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\n")
+key = case + "/ans/wall-probe"
+if not os.path.exists(key + ".rc"):
+    with open(case + "/unplanned-tools", "a") as log:
+        log.write("wall_probe.py " + " ".join(sys.argv[1:]) + "\n")
+    sys.exit(99)
+if os.path.exists(key + ".out"):
+    sys.stdout.write(open(key + ".out").read())
+sys.exit(int(open(key + ".rc").read()))
+STUBPY
+    : > "$CZ_CASE/calls/wall-probe"
     dr_settings "$pdir/settings.json" 120
     dr_settings "$pdir/settings-rehearsal.json" 120
 
@@ -453,6 +473,7 @@ dr_healthy_answers() {
     dr_ans sc-units "" 0
     dr_ans loginctl yes
     dr_ans podman-cold "" 0
+    dr_ans wall-probe "$DR_PROBE_OK" 0
 }
 # dr_iso_ago HOURS: the UTC time HOURS hours and 20 minutes ago, ISO 8601 with a
 # Z. Epoch arithmetic, because `date -d "N hours M minutes ago"` is not portable.
@@ -481,6 +502,7 @@ dr_exp_healthy() {
     dr_exp_ok "deny wall generated, 120 rules"
     dr_exp_ok "credential Read rules use the home-relative form that actually denies"
     dr_exp_ok "rehearsal wall present, 120 rules (POST=off posts nothing)"
+    dr_exp_ok "$DR_PROBE_OK"
     dr_exp_head "Backend"
     dr_exp_ok "flock on PATH"
     dr_exp_ok "backend 'claude' installed"
@@ -518,7 +540,19 @@ dr_exp_healthy() {
     dr_exp_ok "every task has completed since its last failure"
     printf '%s\n' "" "${DR_ESC}[1mDeployed code${DR_ESC}[0m"
     dr_exp_ok "deployed code is that tree's HEAD ($DR_SHORT)"
-    if [ "${1:-}" = quick ]; then dr_exp_sum 31 1 0; else dr_exp_sum 33 0 0; fi
+    if [ "${1:-}" = quick ]; then dr_exp_sum 32 1 0; else dr_exp_sum 34 0 0; fi
+}
+
+# The line the stub probe prints for a wall that passes, and the line the doctor then shows.
+DR_PROBE_OK="wall probes: 100 verdicts as wanted over 25 commands (every write route denied, every control allowed)"
+
+# dr_real_probe: the real wall_probe.py, renderer and magent profile files in the case's share,
+# so a doctor run probes a real wall.
+dr_real_probe() {
+    local pdir="$DR_SHARE/profiles/$DR_PROFILE"
+    cp "$MX_TREE/profiles/$DR_PROFILE/deny.json" "$pdir/deny.json"
+    cp "$MX_TREE/profiles/$DR_PROFILE/opencode.json" "$pdir/opencode.json"
+    cp "$MX_TREE/scripts/wall_probe.py" "$MX_TREE/scripts/render-settings.py" "$DR_SHARE/scripts/"
 }
 
 # dr_tree PARTS...: a copy of the program files in $CZ_CASE/tree, so a case can

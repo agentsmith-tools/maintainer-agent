@@ -19,21 +19,26 @@ next run does not re-litigate the same ones.
 
 ## What to change without asking
 
-- Close an issue that no longer reproduces, naming the commit that fixed it and
-  the command you ran.
-- Correct a number in a body when your recount disagrees, and say so in a
-  comment rather than editing silently.
-- Expand a partial path so a contributor can follow it.
-- Add a missing type or difficulty label.
-- Add a `Tests first` or `Getting started` section to a contributor-facing issue
-  that lacks one.
+A comment is yours to post. An edit to an issue is not: your wall denies
+`gh issue edit`, `gh issue close` and `gh label`, so the changes below go in the
+report under `Proposed edits`, one line each with the issue number, the exact
+change and the command you ran to prove it. The maintainer applies them.
+
+- Propose closing an issue that no longer reproduces, naming the commit that
+  fixed it and the command you ran.
+- Propose correcting a number in a body when your recount disagrees, and say so
+  in a comment rather than leaving it to a silent edit.
+- Propose expanding a partial path so a contributor can follow it.
+- Propose a missing type or difficulty label.
+- Propose a `Tests first` or `Getting started` section for a contributor-facing
+  issue that lacks one.
 - Decide a maintainer question that leaves an issue unstartable, in a comment.
 
 ## What to stop and report instead
 
 - Any path in a public issue that exists only under `~/.claude` or names the
-  maintenance tooling. Remove it, and say plainly in the report that a private
-  reference had leaked.
+  maintenance tooling. Propose its removal as an edit, and say plainly in the
+  report that a private reference had leaked.
 - A security-sensitive finding. `SECURITY.md` forbids a public issue; file a
   draft advisory.
 - An issue whose premise looks wrong rather than merely stale. Say so; do not

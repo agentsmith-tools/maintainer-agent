@@ -112,6 +112,27 @@ if [ -f "$pdir/settings-rehearsal.json" ]; then
 else
     yellow "no rehearsal wall; POST=off would refuse to start" "./install.sh generates it"
 fi
+# A rule that names a route denies nothing when the matcher reads it another way (a rule that
+# ends in :* takes its * literally), so the doctor does not count rules. wall_probe.py renders
+# this profile's deny.json again and asks a port of the Claude Code matcher about every GitHub
+# write route and every command a prompt calls. An allowed write route, or a refused command,
+# is red. It reads the profile's deny.json, not the bytes of the deployed settings.json.
+if [ -f "$pdir/deny.json" ]; then
+    if [ ! -f "$share/scripts/wall_probe.py" ]; then
+        red "scripts/wall_probe.py is not installed; the wall cannot be probed" "./install.sh"
+    elif ! command -v python3 >/dev/null 2>&1; then
+        red "python3 is not on PATH; the wall cannot be probed" "install python3"
+    else
+        probe=$(python3 -B "$share/scripts/wall_probe.py" "$pdir" "$HOME" 2>&1); prc=$?
+        probe=${probe%%$'\n'*}
+        case "$prc" in
+            0) green "$probe" ;;
+            1) red "$probe" "fix deny.json in the repository, then re-run ./install.sh" ;;
+            2) red "$probe" "re-run ./install.sh; if it persists, compare deny.json with profiles/_template/deny.json" ;;
+            *) red "wall probes could not run (exit $prc): $probe" "python3 -B $share/scripts/wall_probe.py $pdir \$HOME" ;;
+        esac
+    fi
+fi
 if [ -d "$share/profiles/_template" ]; then
     yellow "the scaffolding template was deployed" "harmless, but ./install.sh should have skipped it"
 fi
