@@ -134,6 +134,7 @@ version = "0.1.0"
 dependencies = [
  "mx-core",
  "mx-ports",
+ "sha2",
  "thiserror",
 ]
 
@@ -159,6 +160,7 @@ name = "mx-doctor"
 version = "0.1.0"
 dependencies = [
  "mx-core",
+ "mx-gate",
  "mx-ports",
  "mx-profile",
  "serde_json",
@@ -177,6 +179,7 @@ dependencies = [
  "mx-suite",
  "serde",
  "serde_json",
+ "signal-hook",
  "thiserror",
 ]
 

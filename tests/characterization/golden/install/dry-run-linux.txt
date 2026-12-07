@@ -11,12 +11,14 @@
   would: mkdir -p @HOME@/.local/share/maintainer/scripts
   would: cp @TREE@/scripts/check_drift.py @HOME@/.local/share/maintainer/scripts/check_drift.py
   would: cp @TREE@/scripts/classify_dependency_bump.py @HOME@/.local/share/maintainer/scripts/classify_dependency_bump.py
+  would: cp @TREE@/scripts/cost-guard.py @HOME@/.local/share/maintainer/scripts/cost-guard.py
   would: cp @TREE@/scripts/render-settings.py @HOME@/.local/share/maintainer/scripts/render-settings.py
   would: cp @TREE@/scripts/render_figures.py @HOME@/.local/share/maintainer/scripts/render_figures.py
   would: cp @TREE@/scripts/resolve_image_digest.py @HOME@/.local/share/maintainer/scripts/resolve_image_digest.py
   would: cp @TREE@/scripts/transcript.py @HOME@/.local/share/maintainer/scripts/transcript.py
   would: cp @TREE@/scripts/verify_pip_files.py @HOME@/.local/share/maintainer/scripts/verify_pip_files.py
   would: cp @TREE@/scripts/verify_pypi_release.py @HOME@/.local/share/maintainer/scripts/verify_pypi_release.py
+  would: cp @TREE@/scripts/wall_probe.py @HOME@/.local/share/maintainer/scripts/wall_probe.py
   would: rm -rf @HOME@/.local/share/maintainer/backends @HOME@/.local/share/maintainer/profiles
   would: cp -r @TREE@/lib/backends @HOME@/.local/share/maintainer/backends
   would: cp -r @TREE@/profiles @HOME@/.local/share/maintainer/profiles
@@ -30,14 +32,12 @@
   would: cp @TREE@/platform/linux/maintainer-alert@.service @HOME@/.config/systemd/user/maintainer-alert@.service
   would: cp @TREE@/platform/linux/maintainer@.service @HOME@/.config/systemd/user/maintainer@.service
   would: cp @TREE@/platform/linux/podman-userns-warmup.service @HOME@/.config/systemd/user/podman-userns-warmup.service
-  would: cp @TREE@/platform/linux/maintainer@magent-issues.timer @HOME@/.config/systemd/user/maintainer@magent-issues.timer
-  would: cp @TREE@/platform/linux/maintainer@magent-review.timer @HOME@/.config/systemd/user/maintainer@magent-review.timer
-  would: cp @TREE@/platform/linux/maintainer@mojo-dllm-issues.timer @HOME@/.config/systemd/user/maintainer@mojo-dllm-issues.timer
-  would: cp @TREE@/platform/linux/maintainer@mojo-dllm-review.timer @HOME@/.config/systemd/user/maintainer@mojo-dllm-review.timer
-  would: cp @TREE@/platform/linux/maintainer@sysknife-audit.timer @HOME@/.config/systemd/user/maintainer@sysknife-audit.timer
-  would: cp @TREE@/platform/linux/maintainer@sysknife-ci.timer @HOME@/.config/systemd/user/maintainer@sysknife-ci.timer
-  would: cp @TREE@/platform/linux/maintainer@sysknife-issues.timer @HOME@/.config/systemd/user/maintainer@sysknife-issues.timer
-  would: cp @TREE@/platform/linux/maintainer@sysknife-review.timer @HOME@/.config/systemd/user/maintainer@sysknife-review.timer
+  would: write @HOME@/.config/systemd/user/maintainer@magent-review.timer from ONCALENDAR_review of profile magent
+  would: write @HOME@/.config/systemd/user/maintainer@magent-issues.timer from ONCALENDAR_issues of profile magent
+  would: write @HOME@/.config/systemd/user/maintainer@sysknife-review.timer from ONCALENDAR_review of profile sysknife
+  would: write @HOME@/.config/systemd/user/maintainer@sysknife-issues.timer from ONCALENDAR_issues of profile sysknife
+  would: write @HOME@/.config/systemd/user/maintainer@sysknife-ci.timer from ONCALENDAR_ci of profile sysknife
+  would: write @HOME@/.config/systemd/user/maintainer@sysknife-audit.timer from ONCALENDAR_audit of profile sysknife
   would: cp @TREE@/platform/linux/run-instance.sh @HOME@/.local/share/maintainer/run-instance.sh
   would: chmod +x @HOME@/.local/share/maintainer/run-instance.sh
   would: cp @TREE@/platform/linux/alert.sh @HOME@/.local/share/maintainer/alert.sh

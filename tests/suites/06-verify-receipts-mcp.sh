@@ -68,12 +68,13 @@ pin_calls="$stub_dir/pin-calls"
 pin_sha=bf8f62083c41b3cb36f52c4100ad20ba98400ea6
 pin_scripts="$stub_dir/pinscripts"; mkdir -p "$pin_scripts"
 # A classifier that lets one pin through as declared, for the cases that prove
-# verify-deps does not depend on the classifier having caught the shape.
+# verify-deps does not depend on the classifier having caught the shape. It prints every section
+# the real one prints (`pip` too): the Rust gate refuses a verdict that omits one (decision P3C-11).
 cat > "$pin_scripts/classify_dependency_bump.py" <<'STUB'
 import json, os, sys
 sys.stdin.read()
 json.dump({"verdict": "dependency-bump", "files": {".github/workflows/ci.yml": "workflow"},
-           "changed_lines": 2, "pins": json.loads(os.environ["FAKE_PINS"]), "images": []}, sys.stdout)
+           "changed_lines": 2, "pins": json.loads(os.environ["FAKE_PINS"]), "images": [], "pip": []}, sys.stdout)
 STUB
 pin_gate() {  # $1 = patch; PG_REF, PG_TAGOBJ, PG_HEAD, PG_SHA, PG_CMP = what each endpoint answers (404 = not found)
     rm -f "$dep_state/receipts/9.json"; : > "$pin_calls"
@@ -988,7 +989,7 @@ chmod +x "$tb/claude"
 tlog="$stub_dir/think.log"
 think_for() {  # $1 = task -> the budget the backend exported
     : > "$tlog"
-    ( export PATH="$tb:$PATH" MAINTAINER_TASK="$1" PROFILE_DIR="$root/profiles/sysknife"
+    ( export PATH="$tb:$PATH" MAINTAINER_TASK="$1" PROFILE_DIR="$root/profiles/sysknife" MAINTAINER_RUN_BUDGET_USD=3
       # shellcheck disable=SC1091
       . "$root/profiles/sysknife/profile.env"
       # shellcheck disable=SC1091
@@ -1107,6 +1108,7 @@ pg_case() {  # $1 pr, $2 head, $3 expected substring, $4 label
       *'auth switch'*) exit 0;;
       *'api user'*) echo testuser;;
       *reviewDecision*) echo APPROVED;;
+      */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"$2\"}';;
       *headRefOid*) echo $2;;
       *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;

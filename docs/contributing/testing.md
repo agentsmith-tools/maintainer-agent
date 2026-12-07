@@ -326,17 +326,16 @@ Do not type a count in a document you write. Point at the command that prints it
 
 ## 7. Running the gates locally
 
-CI runs the same gates on every push and pull request, including from a fork. The jobs in `.github/workflows/ci.yml` are `the four gates` (syntax by shebang, the suite twice, the eval rules per profile, README numbers, drift, figures, action pins, relative links), `shellcheck`, `characterization`, `rust` and `the Windows installer parses`. Locally, the pre-commit hook (`.githooks/pre-commit`; enable it once with `git config core.hooksPath .githooks`) runs these steps in order and reports each failing step by name:
+CI runs the same gates on every push and pull request, including from a fork. The jobs in `.github/workflows/ci.yml` are `the four gates` (syntax by shebang, the suite twice, the eval rules per profile, README numbers, drift, figures, action pins, relative links), `shellcheck`, `characterization`, `rust` and `the Windows installer parses`. Locally, the pre-commit hook (`.githooks/pre-commit`; enable it once with `git config core.hooksPath .githooks`) runs these steps in order and reports each failing step by name A commit that only concludes a merge skips the hook, because CI runs every gate on the merged tree:
 
 | step | what it protects |
 |---|---|
 | syntax: every shell script | `bash -n` on each tracked bash script and `ast.parse` on each tracked Python script, chosen by shebang, so a bad edit never reaches the suite |
-| offline test suite | `tests/run-tests.sh` at nice 15 |
 | eval rules still present, once per profile | `evals/run-evals.sh` asserts that the rule behind each adversarial scenario still exists in that profile's prompts; it does not measure behaviour |
 | shellcheck sweep | `scripts/shellcheck-sweep.sh`, at `--severity=warning`, one linter process per script |
-| docs match the code | `python3 scripts/check_drift.py`: doc paths, environment variables, CLI verbs, config docs, repository names |
+| docs match the code | `python3 scripts/check_drift.py`: doc paths, environment variables, CLI verbs, config docs, the three spend limits that have no default, repository names |
 | figures are rendered | `python3 scripts/render_figures.py --check --no-tests` |
-| README numbers are derived | `bash scripts/check_claims.sh`, which runs the suite once more |
+| README numbers are derived | `bash scripts/check_claims.sh` at nice 15: it runs the offline suite (`tests/run-tests.sh`) once, fails with the first failing cases when it is red, and checks every figure against the count it measured |
 
 Run the cheap gates yourself while you work:
 
@@ -346,7 +345,7 @@ python3 scripts/render_figures.py --check --no-tests
 bash scripts/check_claims.sh                    # runs the whole suite
 ```
 
-A local commit runs the suite twice (the suite step and `check_claims.sh`). CI runs it three times: with an empty `HOME`, as it stands, and inside `check_claims.sh`. Expect a commit to take several minutes.
+A local commit runs the suite once, inside `check_claims.sh`. CI runs it three times: with an empty `HOME`, as it stands, and inside `check_claims.sh`. Expect a commit to take several minutes.
 
 ### The machine lock and the memory gate
 

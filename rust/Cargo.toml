@@ -31,6 +31,7 @@ signal-hook = "=0.3.18"
 # the copy without the flag. Only its `io` module is used; the `std` feature is the default.
 rustix = { version = "=1.1.6", default-features = false, features = ["std"] }
 mx-core = { path = "crates/mx-core" }
+mx-gate = { path = "crates/mx-gate" }
 mx-ports = { path = "crates/mx-ports" }
 mx-profile = { path = "crates/mx-profile" }
 mx-backends = { path = "crates/mx-backends" }

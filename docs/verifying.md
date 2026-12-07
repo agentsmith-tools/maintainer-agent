@@ -44,6 +44,61 @@ diff and checks pins and image digests instead. `verify-part` proves one suite's
 share of a diff that no single suite covers, and `merge` checks that the parts
 add up to every production path.
 
+`verify-workflows <pr> <head-sha>` is the path for a change under
+`.github/workflows/` that is only blank lines, whole-line comments and action
+pins. It reads the changed files from the API's file list, reads each file
+whole at the head, and checks each pin against its tag the way `verify-deps`
+does. As with `verify-deps`, a pin moved to any valid tag of the same action
+earns a receipt, a downgrade to an older verified tag included, because the issue
+allows it: the verb checks that the tag resolves to the SHA and that the action
+stays the same, and does not check that the version goes up. Only `.yml` and
+`.yaml` files count as workflow files. Any other file under `.github/workflows/`
+(a script, say) is not covered by this receipt and exits 3, in the verb and, as a
+path beside a workflow receipt, in `merge`. No suite runs to write the receipt,
+so `merge` takes it only for a pull request whose every changed path is a
+workflow file; a doc or any other path beside the pin bump exits 3, even when a
+suite covers it.
+
+The verb reads the files with a reader written for plain workflow YAML, not with
+a YAML library. For every changed file it fetches the file at the head, rebuilds
+the file at the base from the head and the patch (a patch that does not fit the
+head exits 1), and reads both. The two files must hold the same lines, with
+three exceptions: blank lines, whole-line comments outside a block scalar, and
+the `uses:` line of a step whose action stays the same and whose ref moves to a
+40-hex SHA that names a tag in its comment, which GitHub must resolve to that
+SHA. Every other difference leaves a line with no counterpart and refuses: a
+changed value, an added, removed or moved key, a changed `${{ }}` expression, a
+comment inside a `run: |` block (it is shell), a changed indentation. The
+lines are compared in order, so a key that moves refuses even when its text is
+the same.
+
+The reader refuses a file it cannot read as plain, on either side, even when the
+change itself is a comment. The reasons, each a row of the shared case table:
+
+- a control character, a Unicode line break or a replacement character;
+- a document marker or directive (`---`, `...`, `%`), which covers a second
+  document;
+- a line that is not a mapping entry or a sequence item, or that is indented
+  past the key of the value before it and so may go on from that value;
+- an anchor, an alias, a tag, a merge key or another YAML indicator at the start
+  of a value;
+- a quoted string or a flow collection that does not end on its line;
+- a colon and a space inside a value;
+- a key repeated in one mapping;
+- a line that does not line up with the levels above it: a dedent to a column no
+  open level holds, a level deeper than a line that holds a value or a block
+  scalar header, a line of a block scalar between its column and the column of
+  its first line, a sequence item at the column of a mapping key that has a
+  value, or a mapping key at the column of a sequence item (a sequence at the
+  column of the key before it, when that key has no value, is plain YAML and
+  stays);
+- a file with no YAML content, which includes an empty answer from GitHub.
+
+A block scalar (`|` or `>`) is read as text: its lines are compared as they
+are, and a comment line inside one counts as a changed line. The refusal names
+the file, the side (base or head), the line and the reason, and exits 3. A
+`uses:` pin bump that passes the comparison still goes through the tag check.
+
 ## A suite
 
 A profile's `verify.d/<name>.sh` is sourced by the gate and defines functions.
@@ -152,6 +207,15 @@ from inside the script, after these checks:
   neither `filename` nor `previous_filename` is in a `.github` directory (at the root
   or below another directory) or matches a glob of `APPROVE_RUNS_DENY_GLOBS`. Paths are compared in lower case in their raw and their
   normalised form. A rename away from a refused path counts as touching it.
+- The base branch passes three reads, made at this call and before the run list, so a
+  repository that fails one is refused even when no run waits. No workflow file under
+  `.github/workflows` names `pull_request_target` or `workflow_run` (a text match in any
+  letter case, so a comment trips it). Every workflow file has a top-level `permissions:`
+  block: a line that starts with `permissions:` in column 0, so a block inside a job does
+  not count. The default workflow token of the repository (`actions/permissions/workflow`)
+  is `read`. The verb refuses with exit 3, and names what it could not read, when the listing cannot
+  be read or names no workflow file, when a workflow entry is not a plain file, when a
+  workflow file cannot be read, and when the setting is neither `read` nor `write`.
 - The held runs of that head are read whole: the number read equals `total_count`.
   Only a run of that head, of event `pull_request`, from the pull request's own head
   repository is approved. The others are listed and left to the maintainer.
@@ -166,8 +230,9 @@ The verb reads paths, not contents. A pull request that changes only sources, te
 docs still has its own code run by CI once approved, and the verb does not judge that
 code. What limits it is the workflow token: the profile enables the verb only where
 no workflow uses `pull_request_target` or `workflow_run`, each declares its
-permissions, and the default token is read-only (the sysknife `profile.env` records
-what was read and when).
+permissions, and the default token is read-only. The verb checks those three facts at
+every call, `maintainer-doctor` reports them for every profile that sets
+`APPROVE_RUNS=1`, and each `profile.env` records what was read and when.
 
 ## The merge window
 
@@ -185,8 +250,11 @@ maintainer lease release --window
 
 It is stored in `leases/window.json` with the file format, the mutex, the expiry and
 the holder of a pull request lease, and `--ttl` defaults to `MERGE_WINDOW_TTL_SECONDS`
-(1800). `update` and `merge` ask for it after every other condition holds and before
-they write anything. Held by another actor, they exit 3 and name the holder, the note
+(1800). `update` asks for it after every other condition holds. `merge` asks for it
+before its last two reads, the `ready-to-merge` label of a pull request of the gate
+account's own and the required checks of path B, so that those reads sit next to the
+merge and the wait for the window does not. Both ask before they write anything.
+Held by another actor, they exit 3 and name the holder, the note
 (`update #12` or `merge #12`) and when it expires. A window nobody holds, an expired one
 or one the actor already holds is taken with the note `update #N` or `merge #N`. A window
 that cannot be read refuses with exit 1, because a window that could not be read is neither

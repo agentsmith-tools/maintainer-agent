@@ -388,6 +388,7 @@ MAINTAINER_TASK=review
 THINKING_review=31999
 SUBAGENT_MODEL_review=sonnet
 MAINTAINER_SETTINGS=/dev/null
+MAINTAINER_RUN_BUDGET_USD=3
 backend_run() { :; }
 PROBE
 if sc_case 2; then
@@ -691,6 +692,7 @@ make_stub gh "case \"\$*\" in
       *'auth switch'*) exit 0;;
       *'api user'*) echo testuser;;
       *reviewDecision*) echo APPROVED;;
+      */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"abcdef1234567890\"}';;
       *headRefOid*) echo abcdef1234567890;;
       *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;
@@ -811,6 +813,7 @@ make_stub gh "case \"\$*\" in
       *'api user'*) echo testuser;;
       *closingIssuesReferences*) echo '';;
       *reviewDecision*) echo APPROVED;;
+      */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"$mnhead\"}';;
       *headRefOid*) echo $mnhead;;
       *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;
@@ -865,6 +868,7 @@ make_stub gh "case \"\$*\" in
       *'api user'*) echo testuser;;
       *closingIssuesReferences*) echo '';;
       *reviewDecision*) echo APPROVED;;
+      */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"$lkhead\"}';;
       *headRefOid*) echo $lkhead;;
       *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;

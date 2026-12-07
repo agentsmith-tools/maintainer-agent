@@ -16,7 +16,10 @@ rz_init
 LOG="" 
 setup() { rz_setup; LOG="$RZ_LOGS/$RZ_RUNID.log"; }
 CRIT_TITLE='maintainer · fx review · FAILED'
-CLAUDE_ARGV_LIVE() { printf -- '-p --settings %s --permission-mode bypassPermissions --model %s --add-dir %s --output-format stream-json --verbose' "$RZ_PROFILE_DIR/settings.json" "${1:-opus}" "$RZ_STATE"; }
+# The cap is the ceiling the fixture profile sets (COST_RUN_MAX_USD=25): no usage record exists, so no
+# task has the five runs its own history needs, and the guard hands the ceiling over (magent#358).
+CLAUDE_ARGV_LIVE() { printf -- '-p --settings %s --permission-mode bypassPermissions --model %s --add-dir %s --max-budget-usd %s --output-format stream-json --verbose' "$RZ_PROFILE_DIR/settings.json" "${1:-opus}" "$RZ_STATE" "${2:-25.00}"; }
+CLAUDE_ARGV_TEXT() { printf -- '-p --settings %s --permission-mode bypassPermissions --model %s --add-dir %s --max-budget-usd %s' "$RZ_PROFILE_DIR/settings.json" "${1:-opus}" "$RZ_STATE" "${2:-25.00}"; }
 
 # --- claude --------------------------------------------------------------------------
 
@@ -28,7 +31,7 @@ case_claude_argv() {
     rz_expect_b_env claude PWD "$RZ_STATE/checkout"
     rz_expect_b_env claude MAINTAINER_TASK review
 }
-cz_case "claude: argv is -p, --settings, --permission-mode bypassPermissions, --model, --add-dir STATE_DIR, stream-json, --verbose" case_claude_argv
+cz_case "claude: argv is -p, --settings, --permission-mode bypassPermissions, --model, --add-dir STATE_DIR, --max-budget-usd, stream-json, --verbose" case_claude_argv
 
 case_claude_model_from_profile() {
     setup
@@ -51,23 +54,21 @@ case_claude_output_through_filter() {
 }
 cz_case "claude: the stream goes through transcript.py into the log and the .commands file, claude's stderr goes to the log" case_claude_output_through_filter
 
-case_claude_no_filter_dir() {
+case_claude_no_scripts_dir() {
     setup
+    cz_stub_tool claude
     rm -rf "$RZ_TREE/scripts"
-    printf 'plain text answer\n' > "$CZ_CASE/b/out"
-    printf 'claude stderr line\n' > "$CZ_CASE/b/err"
     rz_run fx review
-    cz_expect_rc 0
-    rz_expect_b_argv claude "-p --settings $RZ_PROFILE_DIR/settings.json --permission-mode bypassPermissions --model opus --add-dir $RZ_STATE"
-    rz_log_line "transcript.py not found at /transcript.py; this run records prose only"
-    rz_log_line "plain text answer"
-    rz_log_line "claude stderr line"
-    cz_expect_no_file "$RZ_LOGS/$RZ_RUNID.commands"
-    rz_expect_b_env claude MAINTAINER_SCRIPTS "<unset>"
+    local msg="cost guard: $RZ_TREE/scripts/cost-guard.py is missing. No model task starts without a decision. See $LOG"
+    cz_expect_rc 78
+    cz_expect_stderr "$msg"
+    rz_expect_b_not_called claude
 }
-# Pins current behaviour: with no scripts directory MAINTAINER_SCRIPTS is unset, so
-# the message names /transcript.py, a path at the filesystem root.
-cz_case "claude: with no scripts/ directory the text fallback runs and the log names /transcript.py" case_claude_no_filter_dir
+# Before magent#358 this case pinned a run with no scripts/ directory: the text fallback ran and the
+# log named /transcript.py at the filesystem root. The cost guard lives in scripts/, and a guard that
+# cannot be found refuses, so a tree without the directory starts no model task. The fallback itself
+# stays pinned by the case below.
+cz_case "claude: with no scripts/ directory the cost guard is missing and the run refuses before the backend starts" case_claude_no_scripts_dir
 
 case_claude_no_filter_file() {
     setup
@@ -75,7 +76,7 @@ case_claude_no_filter_file() {
     rz_run fx review
     cz_expect_rc 0
     rz_log_line "transcript.py not found at $RZ_TREE/scripts/transcript.py; this run records prose only"
-    rz_expect_b_argv claude "-p --settings $RZ_PROFILE_DIR/settings.json --permission-mode bypassPermissions --model opus --add-dir $RZ_STATE"
+    rz_expect_b_argv claude "$(CLAUDE_ARGV_TEXT)"
 }
 cz_case "claude: with scripts/ but no transcript.py the fallback names the missing file" case_claude_no_filter_file
 
@@ -169,6 +170,102 @@ case_claude_preview_skips_check() {
     cz_expect_file_equals "$CZ_CASE/stdout" "$CZ_CASE/want.prompt" "the preview"
 }
 cz_case "claude: a preview does not check that the backend is installed" case_claude_preview_skips_check
+
+# --- the per-run cap (magent#358) ----------------------------------------------------
+
+# rz_history TASK COST...: one usage record per cost, a day apart, the newest the day before the
+# fixture clock, so every record sits inside the 30 days the cap reads.
+rz_history() {
+    local task="$1" day=30; shift
+    local c
+    for c in "$@"; do
+        rz_usage "$(date -u -d "@$((RZ_EPOCH - day * 86400))" +%Y-%m-%d)T10-00" "$task" "$c"
+        day=$((day - 1))
+    done
+}
+
+case_cap_from_history() {
+    setup
+    # Sorted: 1 1 1 1 1 2. Rank 0.95 x 5 = 4.75, so p95 = 1 + 0.75 x (2 - 1) = 1.75, and twice that is 3.50.
+    rz_history review 1 1 1 1 1 2
+    rz_run fx review
+    cz_expect_rc 0
+    rz_expect_b_argv claude "$(CLAUDE_ARGV_LIVE opus 3.50)"
+    rz_expect_b_env claude MAINTAINER_RUN_BUDGET_USD 3.50
+}
+cz_case "claude: with five or more runs the cap is twice the 95th percentile of the task's own cost" case_cap_from_history
+
+case_cap_history_is_per_task() {
+    setup
+    # Six runs of issues that cost 20 each must not raise the cap of review, which has none of its own.
+    rz_history issues 20 20 20 20 20 20
+    rz_run fx review
+    cz_expect_rc 0
+    rz_expect_b_argv claude "$(CLAUDE_ARGV_LIVE opus 25.00)"
+}
+cz_case "claude: another task's history does not set this task's cap" case_cap_history_is_per_task
+
+case_cap_floor() {
+    setup
+    # p95 0.50, twice is 1.00, below the floor of 3.
+    rz_history review 0.5 0.5 0.5 0.5 0.5 0.5
+    rz_run fx review
+    cz_expect_rc 0
+    rz_expect_b_argv claude "$(CLAUDE_ARGV_LIVE opus 3.00)"
+}
+cz_case "claude: a cap computed below the floor of 3 dollars is 3 dollars" case_cap_floor
+
+case_cap_ceiling() {
+    setup
+    # p95 20, twice is 40, above the profile's ceiling of 25.
+    rz_history review 20 20 20 20 20 20
+    rz_run fx review
+    cz_expect_rc 0
+    rz_expect_b_argv claude "$(CLAUDE_ARGV_LIVE opus 25.00)"
+}
+cz_case "claude: a cap computed above the profile's COST_RUN_MAX_USD is that ceiling" case_cap_ceiling
+
+case_cap_text_fallback() {
+    setup
+    rm -rf "$RZ_TREE/scripts/transcript.py"
+    rz_history review 1 1 1 1 1 2
+    rz_run fx review
+    cz_expect_rc 0
+    rz_expect_b_argv claude "$(CLAUDE_ARGV_TEXT opus 3.50)"
+}
+cz_case "claude: the text fallback path carries the same cap" case_cap_text_fallback
+
+case_cap_codex_takes_none() {
+    setup
+    cz_set MAINTAINER_BACKEND codex
+    rz_run fx review
+    cz_expect_rc 0
+    rz_expect_b_argv codex "exec --sandbox workspace-write -C $RZ_STATE/checkout -m opus --skip-git-repo-check -"
+    rz_expect_b_env codex MAINTAINER_RUN_BUDGET_USD 25.00
+}
+cz_case "backends: codex has no flag for a spend cap, so its argv is unchanged and the cap is only in its environment" case_cap_codex_takes_none
+
+# A backend that is asked to run with no cap computed must refuse, never run without one. The stub
+# fails the case when it is invoked at all.
+case_cap_missing_refuses() {
+    setup
+    cz_stub_tool claude
+    rz_drive 'MAINTAINER_TASK=review; . "$RZ_TREE/lib/backends/claude.sh"; printf x > "$TMPDIR/prompt"; backend_run "$TMPDIR/prompt" opus "$TMPDIR/log" "$TMPDIR"; echo "rc=$?"'
+    cz_expect_stdout "rc=1"
+    rz_expect_file_has "$RZ_TMP/log" "MAINTAINER_RUN_BUDGET_USD"
+}
+cz_case "claude: backend_run with no MAINTAINER_RUN_BUDGET_USD refuses and never starts claude" case_cap_missing_refuses
+
+case_cap_malformed_refuses() {
+    setup
+    cz_stub_tool claude
+    local v
+    for v in "" 0 -3 abc 3.5.1 "3 4"; do
+        rz_drive 'MAINTAINER_TASK=review MAINTAINER_RUN_BUDGET_USD="'"$v"'"; . "$RZ_TREE/lib/backends/claude.sh"; printf x > "$TMPDIR/prompt"; backend_run "$TMPDIR/prompt" opus "$TMPDIR/log" "$TMPDIR"; echo "rc=$?"'
+        cz_check "backend_run with budget '$v'" "$(cat "$CZ_CASE/stdout")" "rc=1"
+    done
+}
+cz_case "claude: a cap that is empty, zero, negative or not a plain number is refused before claude starts" case_cap_malformed_refuses
 
 # --- codex ---------------------------------------------------------------------------
 
@@ -276,6 +373,15 @@ case_opencode_argv() {
     rz_expect_b_env opencode GROQ_API_KEY fixture-groq-key
 }
 cz_case "opencode: argv is run --model M --auto --format default, config from the profile" case_opencode_argv
+
+case_cap_opencode_takes_none() {
+    oc_setup
+    rz_run fx review
+    cz_expect_rc 0
+    rz_expect_b_argv opencode "run --model groq/openai/gpt-oss-120b --auto --format default"
+    rz_expect_b_env opencode MAINTAINER_RUN_BUDGET_USD 25.00
+}
+cz_case "backends: opencode has no flag for a spend cap, so its argv is unchanged and the cap is only in its environment" case_cap_opencode_takes_none
 
 case_opencode_large_context() {
     oc_setup

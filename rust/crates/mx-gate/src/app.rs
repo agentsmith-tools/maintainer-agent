@@ -128,10 +128,10 @@ fn locate(argv0: &str, exe: &Path, vars: &BTreeMap<String, String>) -> Result<Tr
     if std::fs::metadata(beside.join("profile.sh")).is_ok_and(|m| m.is_file()) {
         return Ok(Tree { bin_dir, lib_dir: beside });
     }
-    let home = vars.get("HOME").cloned().ok_or_else(|| Exit {
-        code: 1,
-        stderr: format!("{argv0}: line 18: HOME: unbound variable\n"),
-    })?;
+    let home = vars
+        .get("HOME")
+        .cloned()
+        .ok_or_else(|| Exit { code: 1, stderr: format!("{argv0}: HOME: unbound variable\n") })?;
     let share = PathBuf::from(format!("{home}/.local/share/maintainer"));
     if std::fs::metadata(share.join("profile.sh")).is_ok_and(|m| m.is_file()) {
         Ok(Tree { bin_dir, lib_dir: share })
@@ -139,7 +139,7 @@ fn locate(argv0: &str, exe: &Path, vars: &BTreeMap<String, String>) -> Result<Tr
         Err(Exit {
             code: 64,
             stderr: format!(
-                "{argv0}: line 18: {}: No such file or directory\n{argv0}: line 26: maintainer_load_profile: command not found\n",
+                "{argv0}: {}: No such file or directory\n{argv0}: maintainer_load_profile: command not found\n",
                 share.join("profile.sh").display()
             ),
         })
@@ -181,18 +181,11 @@ pub(crate) fn shell_quote(word: &str) -> String {
     out
 }
 
-/// `${N:?name}`: bash names its own file and the line of the read (bash 406, 465, 1242, 1783 and
-/// 2155), so the Rust program does the same with the line of each.
-fn missing_argument(argv0: &str, args: &[String], position: u8, name: &str) -> Exit {
-    let line = match args.first().map(String::as_str) {
-        Some("receipt") => 406,
-        Some("verify-deps") => 465,
-        Some("verify" | "verify-part") => 1242,
-        Some("merge") => 1783,
-        Some("approve-runs") => 2691,
-        _ => 2155,
-    };
-    Exit { code: 1, stderr: format!("{argv0}: line {line}: {position}: {name}\n") }
+/// `${N:?name}`: bash names its own file, the line of the read, the position and the name. This port
+/// names the program, the position and the name and leaves the line out (decision PB-7): a line number
+/// of a file that is archived says nothing, and a constant copied from it goes stale when the file moves.
+fn missing_argument(argv0: &str, position: u8, name: &str) -> Exit {
+    Exit { code: 1, stderr: format!("{argv0}: {position}: {name}\n") }
 }
 
 /// Splits the process environment into the variables whose names and values are text, and the
@@ -223,7 +216,10 @@ fn is_read_by_the_gate(name: &str) -> bool {
         || name.starts_with("UPDATE_READBACK_")
         || name.starts_with("VERIFY_")
         || name.starts_with("PREFETCH_")
-        || matches!(name, "PROD_GLOBS" | "CLAIM_LABEL" | "CLASSIFY_TIMEOUT" | "HOME" | "PATH")
+        || matches!(
+            name,
+            "PROD_GLOBS" | "RESERVED_PATHS" | "CLAIM_LABEL" | "CLASSIFY_TIMEOUT" | "HOME" | "PATH"
+        )
         // The suites and the container runtime read these (P3W-4).
         || SUITE_ENV_NAMES.contains(&name)
         || RUNTIME_ENV_NAMES.contains(&name)
@@ -363,6 +359,7 @@ fn build_config(
         queue_wait: pick("MERGE_QUEUE_WAIT_SECONDS"),
         approve_runs: pick("APPROVE_RUNS"),
         approve_deny_globs: pick("APPROVE_RUNS_DENY_GLOBS"),
+        reserved_paths: pick("RESERVED_PATHS"),
     })
 }
 
@@ -388,16 +385,11 @@ fn run_inner(
             stderr: String::from_utf8_lossy(&error.message()).into_owned(),
         }
     })?;
-    for (line, name) in [
-        (27, "MAINTAINER_SLUG"),
-        (27, "MAINTAINER_REPO"),
-        (28, "MAINTAINER_STATE"),
-        (28, "MAINTAINER_ACCOUNT"),
-    ] {
+    for name in ["MAINTAINER_SLUG", "MAINTAINER_REPO", "MAINTAINER_STATE", "MAINTAINER_ACCOUNT"] {
         if text(&profile, name).is_empty() {
             return Err(Exit {
                 code: 1,
-                stderr: format!("{argv0}: line {line}: {name}: parameter null or not set\n"),
+                stderr: format!("{argv0}: {name}: parameter null or not set\n"),
             });
         }
     }
@@ -405,9 +397,7 @@ fn run_inner(
     let post_setting = post_setting(&profile, vars)?;
     let command = parse_command(args).map_err(|error| match error {
         // `${N:?name}`: see `missing_argument`.
-        crate::CommandError::Missing { position, name } => {
-            missing_argument(argv0, args, position, name)
-        }
+        crate::CommandError::Missing { position, name } => missing_argument(argv0, position, name),
         other => Exit::from(&other),
     })?;
 
@@ -439,6 +429,19 @@ fn run_inner(
             vars.get("MAINTAINER_PROFILE").cloned().unwrap_or_default(),
         ),
     ];
+    // What a signal gives the merge window back with: a helper of its own, on the one adapter that still
+    // starts a program once the rest of the process is held (see `trap`).
+    {
+        let release_proc = RealProc::new(search_path.to_string(), child_env(vars)).for_cleanup();
+        let release_vars = vars.clone();
+        let (bin_dir, release_path, release_env) =
+            (tree.bin_dir.clone(), search_path.to_string(), helper_env.clone());
+        crate::trap::set_window_release(move || {
+            let runner = Runner::new(&release_proc, &release_vars);
+            let helper = RealHelper::new(&runner, &bin_dir, &release_path, release_env.clone());
+            drop(crate::helper::Helper::window_release(&helper));
+        });
+    }
     let helper = RealHelper::new(&runner, &tree.bin_dir, search_path, helper_env);
     let identity = RealIdentity::new(&runner);
     let stamps = RealStamps { runner: &runner, vars };
@@ -496,13 +499,26 @@ fn run_inner(
     let selector = HostSelector::new(&host);
     // A docker machine is refused by name before the sandbox is used (P3W-3), so the sandbox is
     // always made for podman; the runtime of each run is in its own spec.
-    let sandbox = RealSandbox::new(
-        Arc::new(RealProc::new(search_path, child_env(vars))),
-        Arc::new(RealPipe::new(search_path, None)),
-        Runtime::Podman,
-        runtime_env(vars),
-    )
-    .map_err(|error| Exit::die(1, &error.to_string()))?;
+    let sandbox = Arc::new(
+        RealSandbox::new(
+            Arc::new(RealProc::new(search_path, child_env(vars))),
+            Arc::new(RealPipe::new(search_path, None)),
+            Runtime::Podman,
+            runtime_env(vars),
+        )
+        .map_err(|error| Exit::die(1, &error.to_string()))?,
+    );
+    // The sandbox keeps the directories it made itself (the private git index of an extraction). A
+    // signal runs no destructor, so the trap removes them through a weak reference: the sandbox still
+    // drops, and removes them, when the run ends.
+    {
+        let weak = Arc::downgrade(&sandbox);
+        crate::trap::set_sandbox_scratch_removal(move || {
+            if let Some(sandbox) = weak.upgrade() {
+                sandbox.remove_scratch();
+            }
+        });
+    }
     let stage = RealStage::new(&sandbox, exe);
     let gate = Gate::new(
         &cfg,
@@ -519,12 +535,24 @@ fn run_inner(
             stamps: &stamps,
             selector: &selector,
             suites: &host,
-            sandbox: &sandbox,
+            sandbox: sandbox.as_ref(),
             stage: &stage,
             runtime: &runtime,
             verify: &settings,
         },
     );
+    if let Command::VerifyWorkflows { pr, sha } = &command {
+        // The tags are asked the way `verify-deps` asks them: `gh` with the credentials, through the
+        // same adapter, so a pin is checked one way.
+        let mut net_env = child_env(vars);
+        net_env.extend(
+            TOKENS.iter().filter_map(|n| vars.get(*n).map(|v| ((*n).to_string(), v.clone()))),
+        );
+        let net_proc = RealProc::new(search_path, net_env);
+        let net = crate::deps::RealNet::new(&net_proc, PathBuf::new(), PathBuf::new());
+        gate.verify_workflows(pr, sha, &net)?;
+        return Ok(0);
+    }
     let printed = gate.run(command)?;
     drop(std::io::stdout().write_all(&printed.stdout));
     drop(std::io::stderr().write_all(printed.stderr.as_bytes()));
@@ -651,18 +679,14 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_argument_names_the_program_the_bash_line_and_the_position() {
-        let line = |sub: &str| {
-            missing_argument("bin/maintainer-merge", &[sub.to_string()], 1, "pr").stderr
-        };
-        assert_eq!(line("receipt"), "bin/maintainer-merge: line 406: 1: pr\n");
-        assert_eq!(line("verify-deps"), "bin/maintainer-merge: line 465: 1: pr\n");
-        assert_eq!(line("verify"), "bin/maintainer-merge: line 1242: 1: pr\n");
-        assert_eq!(line("verify-part"), "bin/maintainer-merge: line 1242: 1: pr\n");
-        assert_eq!(line("merge"), "bin/maintainer-merge: line 1783: 1: pr\n");
-        assert_eq!(line("update"), "bin/maintainer-merge: line 2155: 1: pr\n");
-        assert_eq!(line("approve-runs"), "bin/maintainer-merge: line 2691: 1: pr\n");
-        assert_eq!(missing_argument("m", &["merge".into()], 1, "pr").code, 1);
+    fn a_missing_argument_names_the_program_and_the_position_and_no_bash_line_pb_7() {
+        let line = |position, name| missing_argument("bin/maintainer-merge", position, name).stderr;
+        assert_eq!(line(1, "pr"), "bin/maintainer-merge: 1: pr\n");
+        assert_eq!(line(2, "head sha"), "bin/maintainer-merge: 2: head sha\n");
+        assert_eq!(missing_argument("m", 1, "pr").code, 1);
+        for text in [line(1, "pr"), line(4, "sed expression")] {
+            assert!(!text.contains("line "), "{text:?}");
+        }
     }
 
     #[test]
@@ -762,6 +786,8 @@ mod run_tests {
         drop(std::fs::remove_dir_all(&dir));
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         copy_dir(&root.join("lib"), &dir.join("lib"));
+        // The layout marker `locate` looks for. The test writes it, so it needs no bash file.
+        std::fs::write(dir.join("lib/profile.sh"), "").unwrap();
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::create_dir_all(dir.join("home")).unwrap();
         let mut vars: BTreeMap<String, String> = [
@@ -874,6 +900,16 @@ mod run_tests {
     }
 
     #[test]
+    fn the_reserved_paths_of_a_profile_reach_the_gate_and_a_profile_that_names_none_has_none() {
+        let c = config(&[("RESERVED_PATHS", "bin/maintainer-merge .github/**")]);
+        assert_eq!(c.reserved_paths.as_deref(), Some("bin/maintainer-merge .github/**"));
+        assert!(
+            config(&[]).reserved_paths.is_none(),
+            "no default: a profile that names no path has none"
+        );
+    }
+
+    #[test]
     fn the_claim_label_comes_from_the_environment_and_the_readback_reads_from_the_defaults() {
         let c = config(&[("CLAIM_LABEL", "claimed")]);
         assert_eq!(c.claim_label, "claimed");
@@ -924,6 +960,7 @@ mod run_tests {
             "MAINTAINER_IN_RUN",
             "MAINTAINER_POST",
             "PROD_GLOBS",
+            "RESERVED_PATHS",
             "CLAIM_LABEL",
             "UPDATE_READBACK_READS",
             "VERIFY_MEMORY",

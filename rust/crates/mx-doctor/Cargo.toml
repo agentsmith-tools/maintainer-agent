@@ -16,6 +16,7 @@ path = "src/bin/maintainer-doctor.rs"
 
 [dependencies]
 mx-core.workspace = true
+mx-gate.workspace = true
 mx-ports.workspace = true
 mx-profile.workspace = true
 serde_json.workspace = true

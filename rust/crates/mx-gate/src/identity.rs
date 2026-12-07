@@ -34,6 +34,7 @@ pub trait IdentityPort {
 pub struct Confirmed {
     pr: PrNumber,
     account: Account,
+    login: String,
 }
 
 impl Confirmed {
@@ -46,7 +47,7 @@ impl Confirmed {
                 exit,
             }),
             WhoAmI::Login(login) if account.is(&login) => {
-                Ok(Self { pr: pr.clone(), account: account.clone() })
+                Ok(Self { pr: pr.clone(), account: account.clone(), login })
             }
             WhoAmI::Login(login) => Err(GateDecision::IdentityMismatch {
                 who: if login.is_empty() { "unknown".to_string() } else { login },
@@ -65,6 +66,14 @@ impl Confirmed {
     #[must_use]
     pub fn account(&self) -> &Account {
         &self.account
+    }
+
+    /// The login `gh api user` printed (bash `GATE_LOGIN`), as GitHub spells it. A pull request
+    /// is the gate account's own when its author is this login (issue 331), never when it only
+    /// matches the configured name.
+    #[must_use]
+    pub fn login(&self) -> &str {
+        &self.login
     }
 }
 

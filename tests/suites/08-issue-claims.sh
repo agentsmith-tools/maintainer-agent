@@ -563,6 +563,7 @@ case "\$*" in
   *'auth switch'*) exit 0;;
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
+  */reviews*) echo '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"$clsha"}';;
   *closingIssuesReferences*) echo 355;;
   *'pr view'*author*) echo newcomer;;
   # The gate asks \`maintainer holders\` before it looks at the label. These
@@ -697,6 +698,7 @@ case "\$*" in
   *'auth switch'*) exit 0;;
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
+  */reviews*) echo '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"$clsha"}';;
   *closingIssuesReferences*) echo 355;;
   *'pr view'*author*) echo ${2:-newcomer};;
   *issues/355/comments*) echo '$1';;
@@ -819,6 +821,7 @@ case "\$*" in
   *'auth switch'*) exit 0;;
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
+  */reviews*) echo '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"$clsha"}';;
   *closingIssuesReferences*) echo 355;;
   *'pr view'*author*) echo newcomer;;
   *issues/355/comments*) echo '[]';;
@@ -853,6 +856,7 @@ case "\$*" in
   *'auth switch'*) exit 0;;
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
+  */reviews*) echo '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"$clsha"}';;
   *closingIssuesReferences*) echo 355;;
   *'pr view'*author*) echo newcomer;;
   *issues/355/comments*) echo "gh: server error" >&2; exit 1;;
@@ -897,6 +901,7 @@ case "\$*" in
   *'auth switch'*) exit 0;;
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
+  */reviews*) echo '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"$clsha"}';;
   *closingIssuesReferences*) echo 355;;
   *'pr view'*author*) echo newcomer;;
   *issues/355/comments*) echo '[]';;
@@ -1024,3 +1029,86 @@ for pdj in "$root"/profiles/*/deny.json; do
         || bad "$pn lets the agent turn off its own scheduler"
 done
 
+
+echo "== assign puts the claim label on after the assignment reads back =="
+# `gh issue edit --add-label` is denied to the model in every wall, so the claim label of a
+# self-claim has to come from the verb that assigns. The label goes second: an assignment
+# GitHub dropped leaves the issue untouched, as the claim flow has always required.
+asg="$stub_dir/assign-label"; mkdir -p "$asg"
+asg_gh() {  # $1 = whether the assignment lands (yes|no), $2 = whether the label edit succeeds (yes|no)
+    rm -f "$asg"/assigned "$asg"/labelled "$asg"/calls
+    cat > "$stub_dir/gh" <<GHEOF
+#!/usr/bin/env bash
+echo "\$*" >> "$asg/calls"
+case "\$*" in
+  *'-X POST'*issues/60/assignees*) [ "$1" = yes ] && touch "$asg/assigned"; echo '{}';;
+  *'issue edit 60'*'--add-label claimed'*) [ "$2" = yes ] && touch "$asg/labelled"; [ "$2" = yes ] || { echo 'label refused' >&2; exit 1; };;
+  *issues/60*'.assignees'*) [ -f "$asg/assigned" ] && echo '["eve"]' || echo '[]';;
+  *issues/60*'.labels'*) [ -f "$asg/labelled" ] && echo '["claimed"]' || echo '[]';;
+esac
+GHEOF
+    chmod +x "$stub_dir/gh"
+}
+asg_run() {  # $1 = POST, $2 = CLAIM_LABEL
+    PATH="$stub_dir:$PATH" MAINTAINER_STATE="$asg" MAINTAINER_SLUG=o/r MAINTAINER_REPO=/tmp \
+        MAINTAINER_ACCOUNT=owner MAINTAINER_PROFILE=as MAINTAINER_POST="$1" CLAIM_LABEL="$2" \
+        python3 "$root/bin/maintainer" assign 60 eve 2>&1
+}
+asg_gh yes yes
+out="$(asg_run on claimed)"; rc=$?
+[ "$rc" = 0 ] && [ -f "$asg/assigned" ] && [ -f "$asg/labelled" ] && grep -q '#60 assigned to eve, labelled claimed' <<<"$out" \
+    && ok "an assignment that reads back is followed by the claim label, and the output says both" \
+    || bad "assign did not assign and label (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
+asg_gh yes yes
+out="$(asg_run on "")"; rc=$?
+[ "$rc" = 0 ] && [ -f "$asg/assigned" ] && [ ! -f "$asg/labelled" ] && ! grep -q 'issue edit' "$asg/calls" \
+    && ok "a profile with no claim label assigns and edits nothing else" \
+    || bad "assign touched labels in a profile that declares none (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
+asg_gh no yes
+out="$(asg_run on claimed)"; rc=$?
+[ "$rc" != 0 ] && [ ! -f "$asg/labelled" ] && ! grep -q 'issue edit' "$asg/calls" \
+    && ok "an assignment GitHub dropped leaves no label standing alone" \
+    || bad "assign labelled an issue whose assignment did not land (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
+asg_gh yes no
+out="$(asg_run on claimed)"; rc=$?
+[ "$rc" != 0 ] && grep -q "is assigned to eve, but the 'claimed' label did not apply" <<<"$out" \
+    && ok "a label that did not apply is reported with the assignment that stands, and exits non-zero" \
+    || bad "assign reported success without the label (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
+asg_gh yes yes
+out="$(asg_run off claimed)"; rc=$?
+[ "$rc" = 0 ] && grep -q 'would assign (POST=off): #60 to eve' <<<"$out" && [ ! -s "$asg/calls" ] \
+    && ok "with POST off assign names what it would do and calls gh for nothing" \
+    || bad "assign wrote or called gh at POST=off (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
+
+echo "== every profile runs the whole issue loop: spot, offer, assign, settle, release when stale =="
+# Vladimir's definition of autonomous (2026-12-07): the issues task spots new issues, assigns them to
+# the recent top contributors, and takes the issue back and reassigns it when the holder goes quiet.
+# Only sysknife did. magent's prompt said "skip the assignment step entirely" while jay23606 had six
+# merged pull requests, and mojo-dllm held issues with a `for:<handle>` label that its wall denies the
+# agent to create or remove, so a hold there could never be released. The shared verbs read CLAIM_LABEL,
+# and with it empty `claims` and `stale` print "tracks no claims" and exit 0: a green run that did nothing.
+iss_ran=0
+for wp in sysknife magent mojo-dllm; do
+    pe="$root/profiles/$wp/profile.env"; pi="$root/profiles/$wp/prompts/issues.md"
+    cl="$(sed -n 's/^CLAIM_LABEL="\(.*\)"[[:space:]]*$/\1/p' "$pe")"
+    [ -n "$cl" ] \
+        && ok "$wp: the profile names a claim label, so claims and stale have something to read" \
+        || bad "$wp: CLAIM_LABEL is empty, so claims and stale report nothing and the loop cannot run"
+    iss_ran=$((iss_ran+1))
+    for verb in 'maintainer offers' 'maintainer offer ' 'maintainer assign' 'maintainer settle' \
+                'maintainer stale' 'maintainer release' 'maintainer file-issue'; do
+        grep -qF -- "$verb" "$pi" \
+            && ok "$wp: the issues prompt tells the run to use \`$verb\`" \
+            || bad "$wp: the issues prompt never names \`$verb\`, so that step of the loop is left to the model's improvisation"
+        iss_ran=$((iss_ran+1))
+    done
+    for stale_text in 'Skip the assignment step' 'for:<handle>' 'never remove the label yourself'; do
+        { grep -qF -- "$stale_text" "$pi" || grep -qF -- "$stale_text" "$root/profiles/$wp/prompts/review.md"; } \
+            && bad "$wp: a prompt still says \"$stale_text\", which switches the loop off" \
+            || ok "$wp: no prompt says \"$stale_text\""
+        iss_ran=$((iss_ran+1))
+    done
+done
+[ "$iss_ran" = 33 ] \
+    && ok "the issue-loop table ran all 33 of its cases (3 profiles x 11)" \
+    || bad "the issue-loop table ran $iss_ran cases, not 33"

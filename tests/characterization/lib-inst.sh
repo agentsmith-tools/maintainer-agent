@@ -320,6 +320,9 @@ ci_mode() { stat -c %a "$1" 2>/dev/null || echo missing; }
 # ones, so goldens do not move when a real profile's prompts or deny list change.
 #   sysknife  4 tasks, STATE_DIR under $HOME/.local/state/sysknife-maint
 #   magent    2 tasks, STATE_DIR under $HOME/.local/state/magent-maint
+# Both carry an ONCALENDAR_<task> line per task, with the schedules the static timer files
+# held before install.sh wrote the timers from the profiles (magent#361), because install.sh
+# refuses a task that has none.
 #   _template placeholders in profile.env, deny.json and prompts/review.md;
 #             notes.txt has none.
 ci_fixture_profiles() {
@@ -336,6 +339,10 @@ MIN_HOURS_review=6
 MIN_HOURS_issues=36
 MIN_HOURS_ci=60
 MIN_HOURS_audit=108
+ONCALENDAR_review="*-*-* 11:13:00;*-*-* 16:13:00;*-*-* 21:13:00"
+ONCALENDAR_issues="*-*-1/2 12:31:00;*-*-1/2 17:31:00"
+ONCALENDAR_ci="*-*-1/3 13:41:00;*-*-1/3 18:41:00"
+ONCALENDAR_audit="*-*-1/5 14:51:00;*-*-1/5 19:51:00"
 ENV
     cat > "$p/magent/profile.env" <<'ENV'
 PROFILE_NAME="magent"
@@ -344,6 +351,8 @@ STATE_DIR="${MAINTAINER_STATE_DIR:-$HOME/.local/state/magent-maint}"
 TASKS="review issues"
 MIN_HOURS_review=6
 MIN_HOURS_issues=36
+ONCALENDAR_review="*-*-* 11:17:00;*-*-* 16:17:00"
+ONCALENDAR_issues="*-*-* 12:17:00;*-*-* 17:17:00"
 ENV
     printf 'sysknife prompt\n' > "$p/sysknife/prompts/review.md"
     cat > "$p/_template/profile.env" <<'ENV'

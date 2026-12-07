@@ -3,10 +3,10 @@
 use mx_install::args::Opts;
 use mx_install::plan::{
     Cmd, Decision, InstallFacts, Layout, OnFail, Plan, RollbackFacts, RollbackItem, RustProgram,
-    Step, Timer, UninstallFacts, decide_install, decide_rollback, decide_uninstall, kept_line,
-    timer_profile,
+    Step, UninstallFacts, decide_install, decide_rollback, decide_uninstall, kept_line,
 };
 use mx_install::refusal::Refusal;
+use mx_install::timers::{ExistingTimer, TimerRow, split_instance};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
@@ -14,13 +14,24 @@ fn layout() -> Layout {
     Layout::new(PathBuf::from("/co"), OsStr::new("/h"))
 }
 
-fn timer(name: &str, present: bool) -> Timer {
+fn row(profile: &str, task: &str, specs: &str) -> TimerRow {
+    TimerRow {
+        profile: OsString::from(profile),
+        task: task.as_bytes().to_vec(),
+        specs: specs.as_bytes().to_vec(),
+    }
+}
+
+/// A timer file in the units directory; `ours` says whether the checkout holds its profile.
+fn existing(name: &str, ours: bool) -> ExistingTimer {
     let name = OsString::from(name);
-    Timer {
-        path: PathBuf::from("/co/platform/linux").join(&name),
-        profile: timer_profile(&name),
+    let (profile, task) = split_instance(&name);
+    ExistingTimer {
+        path: PathBuf::from("/h/.config/systemd/user").join(&name),
         name,
-        profile_present: present,
+        profile,
+        task,
+        ours,
     }
 }
 
@@ -32,11 +43,9 @@ fn facts() -> InstallFacts {
         busy: Vec::new(),
         uname: "Linux".into(),
         scripts: vec![PathBuf::from("/co/scripts/a.py"), PathBuf::from("/co/scripts/b.py")],
-        linux_units: vec![
-            PathBuf::from("/co/platform/linux/maintainer@.service"),
-            PathBuf::from("/co/platform/linux/maintainer@sk-ci.timer"),
-        ],
-        timers: vec![timer("maintainer@sk-ci.timer", true)],
+        linux_services: vec![PathBuf::from("/co/platform/linux/maintainer@.service")],
+        timer_rows: vec![row("sk", "ci", "*-*-* 13:41:00")],
+        existing_timers: Vec::new(),
         rust: Vec::new(),
         rust_stamp: None,
         rust_leftovers: Vec::new(),
@@ -207,11 +216,15 @@ fn no_script_in_the_checkout_leaves_the_pattern_as_the_file_name() {
 }
 
 #[test]
-fn linux_copies_the_units_then_the_two_scripts_and_says_so() {
+fn linux_copies_the_service_writes_the_timers_then_copies_the_two_scripts_and_says_so() {
     let lines = texts(&proceed(decide_install(&facts())));
     let units: Vec<&String> =
         lines.iter().filter(|l| l.contains("/.config/systemd/user/")).collect();
-    assert_eq!(units.len(), 2);
+    assert_eq!(units.len(), 1, "only the service is copied: a timer is written, not copied");
+    let service = position(&lines, "cp /co/platform/linux/maintainer@.service");
+    let timer = lines.iter().position(|l| l == "WriteTimer").unwrap();
+    let scripts = position(&lines, "cp /co/platform/linux/run-instance.sh");
+    assert!(service < timer && timer < scripts);
     assert!(
         lines.contains(
             &"run cp /co/platform/linux/run-instance.sh /h/.local/share/maintainer/run-instance.sh"
@@ -279,24 +292,92 @@ fn timers_reload_first_then_stamp_before_each_enable_and_say_so() {
 }
 
 #[test]
-fn a_timer_whose_profile_is_not_in_the_checkout_is_skipped_and_none_enabled_ends_in_a_refusal_step()
-{
+fn a_checkout_with_no_task_to_schedule_ends_in_a_refusal_step_after_the_reload() {
     let mut f = facts();
     f.opts.timers = true;
-    f.timers = vec![timer("maintainer@gone-ci.timer", false)];
+    f.timer_rows.clear();
     let plan = proceed(decide_install(&f));
     let lines = texts(&plan);
-    assert!(lines.contains(
-        &"say skipped maintainer@gone-ci.timer (profile gone is not deployed)".to_string()
-    ));
+    assert!(lines.contains(&"run systemctl --user daemon-reload".to_string()));
+    assert!(!lines.iter().any(|l| l.contains("enable --now")));
     assert!(plan.steps.contains(&Step::NoTimersEnabled));
 }
 
 #[test]
-fn the_profile_of_a_timer_is_cut_at_its_last_hyphen() {
-    assert_eq!(timer_profile(OsStr::new("maintainer@my-repo-review.timer")), "my-repo");
-    assert_eq!(timer_profile(OsStr::new("maintainer@solo.timer")), "solo.timer");
-    assert_eq!(timer_profile(OsStr::new("other-x.timer")), "other");
+fn every_row_is_written_and_enabled_in_row_order_across_profiles() {
+    let mut f = facts();
+    f.opts.timers = true;
+    f.timer_rows = vec![row("a", "x", "s"), row("a", "y", "s"), row("b-c", "z", "s")];
+    let lines = texts(&proceed(decide_install(&f)));
+    assert_eq!(lines.iter().filter(|l| *l == "WriteTimer").count(), 3);
+    let enabled: Vec<&String> =
+        lines.iter().filter(|l| l.starts_with("run systemctl --user enable")).collect();
+    assert_eq!(
+        enabled,
+        vec![
+            "run systemctl --user enable --now maintainer@a-x.timer",
+            "run systemctl --user enable --now maintainer@a-y.timer",
+            "run systemctl --user enable --now maintainer@b-c-z.timer",
+        ]
+    );
+}
+
+#[test]
+fn a_task_a_timer_cannot_carry_and_a_task_with_no_schedule_refuse_with_64_before_any_step() {
+    let mut f = facts();
+    f.timer_rows = vec![row("sk", "ci-fast", "!")];
+    let r = refusal(decide_install(&f));
+    assert_eq!(r, Refusal::TimerTaskName { profile: "sk".into(), task: "ci-fast".into() });
+    assert_eq!(r.exit_code(), 64);
+    f.timer_rows = vec![row("sk", "ci", "")];
+    let r = refusal(decide_install(&f));
+    assert_eq!(r, Refusal::TimerNoSchedule { profile: "sk".into(), task: "ci".into() });
+    assert_eq!(r.exit_code(), 64);
+}
+
+#[test]
+fn the_timer_refusals_come_after_a_missing_flock_and_before_a_busy_run() {
+    let mut f = facts();
+    f.timer_rows = vec![row("sk", "ci", "")];
+    f.busy = vec![OsString::from("sk")];
+    assert!(matches!(refusal(decide_install(&f)), Refusal::TimerNoSchedule { .. }));
+    f.flock_on_path = false;
+    assert_eq!(refusal(decide_install(&f)), Refusal::FlockMissing);
+    f.flock_on_path = true;
+    f.timer_rows = vec![row("sk", "ci", "x")];
+    assert!(matches!(refusal(decide_install(&f)), Refusal::RunInFlight { .. }));
+    f.opts.dry = true;
+    assert!(matches!(decide_install(&f), Decision::Proceed(_)), "a dry run never asks the lock");
+}
+
+#[test]
+fn a_timer_of_a_task_no_longer_listed_is_stopped_removed_and_named_after_the_writes() {
+    let mut f = facts();
+    f.existing_timers =
+        vec![existing("maintainer@sk-ci.timer", true), existing("maintainer@sk-old.timer", true)];
+    let lines = texts(&proceed(decide_install(&f)));
+    let write = lines.iter().position(|l| l == "WriteTimer").unwrap();
+    let disable = lines.iter().position(|l| l == "DisableStale").unwrap();
+    let remove = position(&lines, "rm -f /h/.config/systemd/user/maintainer@sk-old.timer");
+    let said = position(
+        &lines,
+        "say removed maintainer@sk-old.timer (profile sk no longer lists task old)",
+    );
+    let scripts = position(&lines, "cp /co/platform/linux/run-instance.sh");
+    assert!(write < disable && disable < remove && remove < said && said < scripts);
+    assert_eq!(lines.iter().filter(|l| *l == "DisableStale").count(), 1);
+    assert!(
+        !lines.iter().any(|l| l.contains("maintainer@sk-ci.timer") && l.contains("rm -f")),
+        "a timer that is still listed stays"
+    );
+}
+
+#[test]
+fn a_timer_of_a_profile_the_checkout_does_not_hold_is_left_alone() {
+    let mut f = facts();
+    f.existing_timers = vec![existing("maintainer@elsewhere-review.timer", false)];
+    let lines = texts(&proceed(decide_install(&f)));
+    assert!(!lines.iter().any(|l| l.contains("elsewhere") || l == "DisableStale"));
 }
 
 #[test]

@@ -57,6 +57,11 @@ shape_case checkout-refresh-failed transient "refresh failed, no agent run start
 shape_case lock-held            transient   "another run held the lock for over 3600s, so" "another run held the lock for over 3600s"
 shape_case killed-silently      needs_human "Killed" "Killed"
 shape_case no-doctrine          needs_human "preamble-core.md is missing; refusing" "preamble-core.md is missing"
+shape_case host-slot-held       transient   "another run held the host slot for over 3600s (HOST_MAX_RUNS=1), so" "another run held the host slot for over 3600s"
+shape_case disk-floor           transient   "disk floor: only 3.0 GiB free on /mnt/state (the state directory /s), below MIN_FREE_GIB=10; no run started" "disk floor: only 3.0 GiB free on /mnt/state (the state directory /s), below MIN_FREE_GIB=10; no run started"
+shape_case enospc               needs_human "write error: No space left on device" "No space left on device"
+shape_case spend-limit-reached  budget      "spend limit reached: the last 24 hours cost 42.00 USD across all profiles, at or over COST_DAY_MAX_USD 40.00" "spend limit reached: the last 24 hours cost 42.00 USD across all profiles, at or over COST_DAY_MAX_USD 40.00"
+shape_case run-budget-exceeded  budget      "[usage] in=5 cache_write=0 cache_read=900 out=10 turns=3 cost~\$2.50 (error_max_budget_usd)" "error_max_budget_usd"
 
 case_cursor_refusal_named() {
     classify "cursor prompt is too large for a single argument (argument list too long); reduce the context or use another backend"
@@ -88,9 +93,9 @@ PYEOF
     )" || { cz_note_fail "could not read the shipped table"; return 0; }
     local have; have="$(printf '%s\n' $SHAPE_IDS_TESTED | sort | tr '\n' ' ' | sed 's/ $//')"
     cz_check "shape ids in the table versus shape ids tested" "$have" "$ids"
-    cz_check "number of shapes" "$(wc -w <<<"$ids" | tr -d ' ')" 22
+    cz_check "number of shapes" "$(wc -w <<<"$ids" | tr -d ' ')" 27
 }
-cz_case "classify: the shipped table holds exactly the 22 shapes these cases cover" case_every_shape_has_a_case
+cz_case "classify: the shipped table holds exactly the 27 shapes these cases cover" case_every_shape_has_a_case
 
 # --- order, last match, case ----------------------------------------------------------
 

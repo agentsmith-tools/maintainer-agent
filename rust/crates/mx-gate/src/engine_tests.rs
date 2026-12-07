@@ -66,6 +66,8 @@ fn the_merge_asks_head_state_and_review_in_that_order_and_checks_after_the_claim
             "Head",
             "MergeState",
             "ReviewDecision",
+            "Author",
+            "Reviews",
             "ClosingIssues",
             "Checks",
             "BaseRef",
@@ -322,8 +324,11 @@ fn an_unreadable_head_and_a_head_that_is_not_a_commit_id_refuse_before_the_merge
 
 #[test]
 fn only_the_exact_word_approved_lets_a_merge_through() {
+    // alice opened it, and main requires a review: a pull request of the gate account's own, and
+    // one on a base that requires none, take the other routes of issue 331 (own_tests.rs).
     for review in ["REVIEW_REQUIRED", "CHANGES_REQUESTED", "approved", ""] {
         let w = World::new();
+        w.require_reviews(1);
         w.gh.script_review_decision(Script::always(Ok(review.into())));
         is(w.merge(), &GateDecision::NotApproved { pr: pr("7"), review: review.into() });
     }
@@ -332,8 +337,53 @@ fn only_the_exact_word_approved_lets_a_merge_through() {
 #[test]
 fn a_review_read_that_failed_refuses_as_an_empty_decision_preserved() {
     let w = World::new();
+    w.require_reviews(1);
     w.gh.script_review_decision(Script::always(Err(fail("x"))));
     is(w.merge(), &GateDecision::NotApproved { pr: pr("7"), review: String::new() });
+}
+
+#[test]
+fn an_empty_decision_on_a_base_that_requires_no_review_merges_on_the_approval_at_the_head() {
+    // GitHub leaves reviewDecision empty there whoever approved (issue 331).
+    let w = World::new();
+    w.gh.script_review_decision(Script::always(Ok(String::new())));
+    w.merge().unwrap();
+    assert_eq!(w.calls_of("Merge {"), 1);
+    // The approval has to be the gate account's, and at the head.
+    for (user, at) in [("testuser", NEW_HEAD), ("alice", HEAD)] {
+        let w = World::new();
+        w.gh.script_review_decision(Script::always(Ok(String::new())));
+        w.gh.script_reviews(Script::always(Ok(vec![Review {
+            user: user.into(),
+            state: "APPROVED".into(),
+            commit_id: Some(at.into()),
+        }])));
+        assert_eq!(
+            w.merge().unwrap_err(),
+            Exit::from(&UpdateRefusal::NoStandingApproval {
+                account: "testuser".into(),
+                pr: pr("7"),
+                head_8: "01234567".into(),
+            })
+        );
+        assert_eq!(w.calls_of("Merge {"), 0);
+    }
+}
+
+#[test]
+fn an_approved_decision_still_needs_the_gate_accounts_approval_at_the_head() {
+    let w = World::new();
+    w.require_reviews(1);
+    w.approve_at(NEW_HEAD);
+    assert_eq!(
+        w.merge().unwrap_err(),
+        Exit::from(&UpdateRefusal::NoStandingApproval {
+            account: "testuser".into(),
+            pr: pr("7"),
+            head_8: "01234567".into(),
+        })
+    );
+    assert_eq!(w.calls_of("Merge {"), 0);
 }
 
 #[test]
@@ -367,6 +417,7 @@ fn an_unreadable_merge_state_refuses_as_an_empty_state_preserved() {
 fn the_review_is_judged_before_the_claims_and_the_claims_before_the_state() {
     let w = World::new();
     w.gh.script_review_decision(Script::always(Ok("REVIEW_REQUIRED".into())));
+    w.gh.script_author(Script::always(Ok("alice".into())));
     w.gh.script_merge_state(Script::always(Ok("DIRTY".into())));
     is(w.merge(), &GateDecision::NotApproved { pr: pr("7"), review: "REVIEW_REQUIRED".into() });
     let w = World::new();
@@ -388,7 +439,9 @@ fn closing_world() -> World {
 fn a_pull_request_that_closes_nothing_never_reads_its_author() {
     let w = World::new();
     w.merge().unwrap();
-    assert_eq!(w.calls_of("Author"), 0);
+    // The one read is approval_route's, which asks whose pull request it is; the claim checks
+    // add none.
+    assert_eq!(w.calls_of("Author"), 1);
     assert_eq!(
         w.helper.calls(),
         vec![
@@ -648,6 +701,7 @@ fn moved() -> World {
     w.git.script_is_ancestor(Script::always(false));
     w.git.script_merge_tree(Script::always(Some("mergedtree".into())));
     w.git.script_diff_names(Script::always(Ok(String::new())));
+    w.approve_at(NEW_HEAD);
     w
 }
 
@@ -1587,6 +1641,7 @@ fn a_merge_refused_for_another_reason_never_asks_for_the_window() {
     assert_eq!(w.helper.calls(), vec![lease()]);
     let w = World::new();
     w.gh.script_review_decision(Script::always(Ok("REVIEW_REQUIRED".into())));
+    w.gh.script_author(Script::always(Ok("alice".into())));
     assert_eq!(w.merge().unwrap_err().code, 1);
     assert_eq!(w.helper.calls(), vec![lease()]);
 }
@@ -1793,7 +1848,9 @@ fn reads(w: &World) -> usize {
 
 fn merge_call(w: &World) -> Option<(String, String, Landing)> {
     w.gh.calls().into_iter().find_map(|c| match c {
-        GhCall::Merge { pr, head, landing } => Some((pr.to_string(), head.to_string(), landing)),
+        GhCall::Merge { pr, head, landing, .. } => {
+            Some((pr.to_string(), head.to_string(), landing))
+        }
         _ => None,
     })
 }
@@ -1851,6 +1908,8 @@ fn a_queue_enqueues_without_delete_branch_pinned_to_the_head_then_reads_until_me
             "Head",
             "MergeState",
             "ReviewDecision",
+            "Author",
+            "Reviews",
             "ClosingIssues",
             "Checks",
             "BaseRef",

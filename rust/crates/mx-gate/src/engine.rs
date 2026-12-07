@@ -8,12 +8,16 @@
 //! through [`Pr::cleared`] (every witness of one pull request and one head), and
 //! [`Merger::merge`] takes nothing else.
 
+use crate::own::{
+    BaseRules, Classic, HeadBranch, Pushers, Rules, Unparsed, Verdict, changes_requested_at, judge,
+};
 use crate::{
-    Account, Action, Approved, CheckBoard, ClaimsClear, Command, CommitId, Conditions, Confirmed,
-    DiffFailure, Exit, Fresh, GateDecision, GateGit, GhFailure, GhPort, HeadArg, Helper,
-    HoldersFailure, IdentityPort, IssueNumber, Landing, LeaseFree, LockError, LockKind, LockPort,
-    MergeState, Merger, Posting, Pr, ProductionDiff, Progress, QueueSettings, Receipted, Say,
-    UpdateRefusal, WindowOpen,
+    Account, Action, Approved, Bypass, Bypassers, CheckBoard, ClaimsClear, Command, CommitId,
+    Conditions, Confirmed, DenyGlob, DiffFailure, Exit, FilesRead, Fresh, GateDecision, GateGit,
+    GhFailure, GhPort, HeadArg, Helper, HoldersFailure, IdentityPort, IssueNumber, Landing,
+    LeaseFree, LockError, LockKind, LockPort, MergeState, Merger, OwnRefusal, Posting, Pr,
+    ProductionDiff, Progress, QueueSettings, Readiness, Receipted, Route, Say, UpdateRefusal,
+    WindowOpen, check_files, pull_head, pull_head_and_changed, split_globs,
 };
 use mx_core::{Fact, NonEmpty};
 use mx_ports::{Clock, Fs};
@@ -90,6 +94,9 @@ pub struct GateConfig {
     pub approve_runs: Option<String>,
     /// `APPROVE_RUNS_DENY_GLOBS`: the paths `approve-runs` refuses, separated by commas or white space.
     pub approve_deny_globs: Option<String>,
+    /// `RESERVED_PATHS`: the paths the maintainer keeps, which path B never merges with `--admin`,
+    /// separated by commas or white space. `None` and a list that names nothing both refuse.
+    pub reserved_paths: Option<String>,
 }
 
 impl GateConfig {
@@ -175,18 +182,29 @@ struct WindowGuard<'a> {
     helper: &'a dyn Helper,
     say: &'a dyn Say,
     took: bool,
+    /// The same fact for a signal, which runs no destructor (see [`crate::trap`]). It is settled after
+    /// the release call returns, so a signal that arrives during the call still gives the window back.
+    held: Option<crate::trap::WindowHeld>,
 }
 
 impl WindowGuard<'_> {
     /// `update` landed: the actor keeps the window, and `merge` is what gives it back.
     fn keep(mut self) {
         self.took = false;
+        self.settle();
     }
 
     /// bash `window_release` after the merge: the window has done its job.
     fn give_back(mut self) {
         self.took = false;
         self.release();
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        if let Some(held) = self.held.as_mut() {
+            held.settle();
+        }
     }
 
     /// `maintainer lease release --window`. A failure is said and carried on from: the pull request
@@ -203,6 +221,7 @@ impl Drop for WindowGuard<'_> {
         if self.took {
             self.release();
         }
+        self.settle();
     }
 }
 
@@ -240,6 +259,9 @@ impl<'a> Gate<'a> {
             Command::VerifyDeps { .. } => {
                 Err(die("verify-deps runs through crate::deps::run, wired in app::run"))
             }
+            Command::VerifyWorkflows { .. } => Err(die(
+                "verify-workflows runs through Gate::verify_workflows with a net, wired in app::run",
+            )),
         }
     }
 
@@ -251,8 +273,9 @@ impl<'a> Gate<'a> {
             .map_err(|d| Exit::from(&d))
     }
 
-    /// bash `window_gate`: the merge window, asked after every other condition holds. At `POST=off`
-    /// it only checks, so a rehearsal refuses what a live call would refuse and takes nothing.
+    /// bash `window_gate`: the merge window. `update` asks for it once every condition holds;
+    /// `merge` asks before its last two reads. At `POST=off` it only checks, so a rehearsal
+    /// refuses what a live call would refuse and takes nothing.
     /// Live it takes the window in one call, with the note `update #N` or `merge #N`.
     fn window_gate(&self, pr: &crate::PrNumber, action: Action) -> R<WindowGuard<'a>> {
         let open = if self.cfg.posting == Posting::Off {
@@ -261,7 +284,9 @@ impl<'a> Gate<'a> {
             WindowOpen::from_take(pr, action, self.p.helper.window_take(&format!("{action} #{pr}")))
         }
         .map_err(|d| Exit::from(&d))?;
-        Ok(WindowGuard { helper: self.p.helper, say: self.p.say, took: open.took() })
+        let took = open.took();
+        let held = took.then(crate::trap::WindowHeld::new);
+        Ok(WindowGuard { helper: self.p.helper, say: self.p.say, took, held })
     }
 
     /// bash `queue_detect`: how the base branch of `pr` takes a merge. It fails closed. A base
@@ -392,6 +417,7 @@ impl<'a> Gate<'a> {
         match receipt.body().kind {
             Kind::Observed => {}
             Kind::Dependency => self.p.say.say(&Progress::DependencyReceiptNotice),
+            Kind::Workflow => self.p.say.say(&Progress::WorkflowReceiptNotice),
             Kind::Asserted | Kind::Other(_) => self.p.say.say(&Progress::AssertedReceiptNotice),
         }
         Pr::open(pr.clone()).replay(receipt, &path).map_err(|d| Exit::from(&d))
@@ -548,6 +574,474 @@ impl<'a> Gate<'a> {
         Ok(Printed { stdout: out.into_bytes(), stderr: String::new() })
     }
 
+    // ----- a pull request of the gate account's own (issue 331) --------------------------------
+
+    /// bash `own_ready`: not a draft, and labelled [`crate::OWN_PR_LABEL`]. `approval_route` asks
+    /// it, and `merge` asks it again just before the merge window, so a label taken off while the
+    /// checks were read stops the merge.
+    fn own_ready(&self, pr: &crate::PrNumber, action: Action) -> R<()> {
+        let refusal = match self.p.gh.own_facts(pr).ok().as_deref().and_then(Readiness::parse) {
+            Some(Readiness::Ready) => return Ok(()),
+            Some(Readiness::Draft) => OwnRefusal::Draft { action, pr: pr.clone() },
+            Some(Readiness::Unlabelled) => OwnRefusal::Unlabelled { action, pr: pr.clone() },
+            None => OwnRefusal::ReadinessUnreadable { action, pr: pr.clone() },
+        };
+        Err(Exit::from(&refusal))
+    }
+
+    /// bash `base_requirement`: what the base branch of `pr` requires, read live, by its classic
+    /// protection and by every rule GitHub applies to it.
+    fn base_requirement(&self, pr: &crate::PrNumber, action: Action) -> R<BaseRules> {
+        let refuse = |r: OwnRefusal| Exit::from(&r);
+        let base = self
+            .p
+            .gh
+            .base_ref(pr)
+            .ok()
+            .filter(|base| !base.is_empty())
+            .ok_or_else(|| refuse(OwnRefusal::BaseUnreadable { action, pr: pr.clone() }))?;
+        let classic = Classic::read(self.p.gh.branch_protection(&base)).map_err(|output| {
+            refuse(OwnRefusal::ProtectionUnreadable {
+                action,
+                pr: pr.clone(),
+                base: base.clone(),
+                output,
+            })
+        })?;
+        let rules = match self.p.gh.all_rules(&base) {
+            Ok(text) => Rules::parse(&text).ok_or(text),
+            Err(failure) => Err(failure.output),
+        }
+        .map_err(|output| {
+            refuse(OwnRefusal::RulesUnreadable {
+                action,
+                pr: pr.clone(),
+                base: base.clone(),
+                output,
+            })
+        })?;
+        Ok(BaseRules { base, classic, rules })
+    }
+
+    /// bash `reserved_clear`: path B merges with `--admin`, so nobody reviews what it merges. The
+    /// paths the profile reserves (`RESERVED_PATHS`) are never merged that way: a pull request that
+    /// changes or renames one waits for the maintainer. The changed files are read in full from
+    /// GitHub, as `approve-runs` reads them, and the head they describe must be the head being
+    /// merged. A profile that names no path refuses.
+    fn reserved_clear(
+        &self,
+        pr: &crate::PrNumber,
+        action: Action,
+        head: &CommitId,
+        base: &str,
+        required: u64,
+    ) -> R<()> {
+        let refuse = |r: OwnRefusal| Exit::from(&r);
+        let globs: Vec<DenyGlob> = self
+            .cfg
+            .reserved_paths
+            .as_deref()
+            .map(split_globs)
+            .unwrap_or_default()
+            .iter()
+            .map(|glob| DenyGlob::new(glob))
+            .collect();
+        if globs.is_empty() {
+            return Err(refuse(OwnRefusal::ReservedUnset {
+                action,
+                pr: pr.clone(),
+                required,
+                base: base.to_string(),
+            }));
+        }
+        let unreadable = || refuse(OwnRefusal::ReservedFactsUnreadable { action, pr: pr.clone() });
+        let moved = |seen: &str| {
+            refuse(OwnRefusal::ReservedHeadMoved {
+                action,
+                pr: pr.clone(),
+                head_8: first_8(head.as_str()),
+                seen_8: first_8(seen),
+            })
+        };
+        let (seen, changed) = self
+            .p
+            .gh
+            .approve_pull(pr)
+            .ok()
+            .and_then(|text| pull_head_and_changed(&text))
+            .ok_or_else(unreadable)?;
+        if seen != head.as_str() {
+            return Err(moved(&seen));
+        }
+        let files_unreadable =
+            || refuse(OwnRefusal::ReservedFilesUnreadable { action, pr: pr.clone() });
+        // GitHub also says 0 while it has not computed the diff yet: that is no diff to read.
+        if changed == 0 {
+            return Err(files_unreadable());
+        }
+        let read = match self.p.gh.approve_files(pr) {
+            Ok(text) => check_files(&text, changed, &globs),
+            Err(_) => FilesRead::Unreadable,
+        };
+        match read {
+            FilesRead::Clean { .. } => {}
+            FilesRead::Denied { renames, path, glob, all } => {
+                return Err(refuse(OwnRefusal::ReservedPath {
+                    action,
+                    pr: pr.clone(),
+                    what: if renames {
+                        format!("renames {path} away")
+                    } else {
+                        format!("changes {path}")
+                    },
+                    glob,
+                    more: if all > 1 {
+                        format!(" (reserved paths in all: {all})")
+                    } else {
+                        String::new()
+                    },
+                }));
+            }
+            FilesRead::Duplicate { name } => {
+                return Err(refuse(OwnRefusal::ReservedFilesRepeated {
+                    action,
+                    pr: pr.clone(),
+                    name,
+                }));
+            }
+            FilesRead::Incomplete { got, want } => {
+                return Err(refuse(OwnRefusal::ReservedFilesIncomplete {
+                    action,
+                    pr: pr.clone(),
+                    got,
+                    want,
+                }));
+            }
+            FilesRead::Unreadable => return Err(files_unreadable()),
+        }
+        // A push that landed while the files were read would make them describe another head.
+        let again = self
+            .p
+            .gh
+            .approve_pull(pr)
+            .ok()
+            .and_then(|text| pull_head(&text))
+            .ok_or_else(unreadable)?;
+        if again != head.as_str() {
+            return Err(moved(&again));
+        }
+        Ok(())
+    }
+
+    /// bash `approval_route`: how the approval requirement of `pr` at `head` is met. `Ok(None)` is
+    /// "no route applies" (a decision of `CHANGES_REQUESTED`, `REVIEW_REQUIRED` on somebody else's
+    /// pull request, or an empty one where the base requires a review), and the caller refuses in
+    /// the words it always used. `author` is the login the caller read already (`update`); `merge`
+    /// passes `None` and it is read here. The gate account is the login `gh api user` printed.
+    #[allow(clippy::too_many_lines, reason = "one function per bash function, in its order")]
+    fn approval_route(
+        &self,
+        pr: &crate::PrNumber,
+        action: Action,
+        decision: &str,
+        head: &CommitId,
+        author: Option<&str>,
+        identity: &Confirmed,
+    ) -> R<Option<Approved>> {
+        if !matches!(decision, "APPROVED" | "" | "REVIEW_REQUIRED") {
+            return Ok(None);
+        }
+        let author = match author {
+            Some(login) => login.to_string(),
+            None => self.p.gh.author(pr).unwrap_or_default(),
+        };
+        let refuse = |r: OwnRefusal| Exit::from(&r);
+        let pr_ = || pr.clone();
+        let head_8 = head.short().to_string();
+        let account = self.cfg.account.as_str().to_string();
+
+        // Somebody else's, or an author that could not be read: the review route. Only the gate
+        // account's approval at the head lets it through, and GitHub never lets an account approve
+        // its own pull request, so an author read wrong cannot carry one of its own through here.
+        // The login compared is the one `gh api user` gave, in any case, as GitHub compares logins.
+        if author.is_empty() || author.to_lowercase() != identity.login().to_lowercase() {
+            if decision == "REVIEW_REQUIRED" {
+                return Ok(None);
+            }
+            // A base that requires a review has GitHub's own answer, APPROVED. On one that
+            // requires none, reviewDecision stays empty whoever approved, so an empty one is read
+            // against the base. APPROVED needs the approval at the head below whatever the base
+            // requires, and reads nothing more.
+            if decision != "APPROVED" && self.base_requirement(pr, action)?.required() > 0 {
+                return Ok(None);
+            }
+            match self.approved_by_me(pr, head.as_str()) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(Exit::from(&UpdateRefusal::NoStandingApproval {
+                        account,
+                        pr: pr_(),
+                        head_8,
+                    }));
+                }
+                Err(_) => {
+                    return Err(Exit::from(&UpdateRefusal::ReviewsUnreadable {
+                        pr: pr_(),
+                        account,
+                        head_8,
+                    }));
+                }
+            }
+            // Where reviewDecision is empty, GitHub has not weighed the reviews, so a change
+            // request at the head would otherwise go unseen. APPROVED is GitHub's answer that
+            // none stands.
+            if decision.is_empty() {
+                match self
+                    .p
+                    .gh
+                    .reviews(pr)
+                    .map(|reviews| changes_requested_at(&reviews, head.as_str()))
+                {
+                    Ok(0) => {}
+                    Ok(_) => {
+                        return Err(refuse(OwnRefusal::ReviewChangesRequested {
+                            action,
+                            pr: pr_(),
+                            head_8,
+                        }));
+                    }
+                    Err(_) => {
+                        return Err(refuse(OwnRefusal::ReviewsUnreadable {
+                            action,
+                            pr: pr_(),
+                            head_8,
+                        }));
+                    }
+                }
+            }
+            return Ok(Some(Approved::routed(pr, Route::Review)));
+        }
+
+        self.own_ready(pr, action)?;
+
+        // A review at the head that asks for changes is somebody saying no.
+        match self.p.gh.reviews(pr).map(|reviews| changes_requested_at(&reviews, head.as_str())) {
+            Ok(0) => {}
+            Ok(_) => {
+                return Err(refuse(OwnRefusal::ChangesRequested { action, pr: pr_(), head_8 }));
+            }
+            Err(_) => {
+                return Err(refuse(OwnRefusal::ReviewsUnreadable { action, pr: pr_(), head_8 }));
+            }
+        }
+
+        // Every push to its branch must be the gate account's. The author and committer of a commit
+        // are text anyone can write; the actor GitHub lists for a push is the account it
+        // authenticated. A branch in a fork has no activity here, so it is nobody's to vouch for.
+        let branch = match self.p.gh.head_branch(pr).ok().as_deref().and_then(HeadBranch::parse) {
+            Some(HeadBranch::Here(branch)) => branch,
+            Some(HeadBranch::Elsewhere) => {
+                return Err(refuse(OwnRefusal::BranchElsewhere { action, pr: pr_() }));
+            }
+            None => return Err(refuse(OwnRefusal::HeadBranchUnreadable { action, pr: pr_() })),
+        };
+        let pushers = self
+            .p
+            .gh
+            .branch_activity(&branch)
+            .ok()
+            .and_then(|text| Pushers::parse(&text, identity.login(), head.as_str()));
+        match pushers {
+            Some(Pushers::Own) => {}
+            Some(Pushers::Foreign { actor, kind, after_8 }) => {
+                return Err(refuse(OwnRefusal::ForeignPush {
+                    action,
+                    pr: pr_(),
+                    actor,
+                    kind,
+                    after_8,
+                    account,
+                }));
+            }
+            None => {
+                return Err(refuse(OwnRefusal::PushesUnreadable { action, pr: pr_(), head_8 }));
+            }
+        }
+
+        let rules = self.base_requirement(pr, action)?;
+        let required = rules.required();
+        if required == 0 {
+            return Ok(Some(Approved::routed(pr, Route::NoneRequired { base: rules.base })));
+        }
+
+        // Path B. --admin skips every rule an admin may bypass, not only the review count, so a
+        // base with one of those besides the count needs the maintainer. The required checks are
+        // the exception: `merge` compares them with the head itself.
+        if let Some(skip) = rules.skip() {
+            return Err(refuse(OwnRefusal::SkippedRule {
+                action,
+                pr: pr_(),
+                name: skip.name,
+                found_in: skip.found_in,
+                base: rules.base,
+            }));
+        }
+        self.reserved_clear(pr, action, head, &rules.base, required)?;
+        // The account must be an admin, and each source that asks for reviews must exempt it: one
+        // source's exemption does not lift another's.
+        let slug = self.cfg.slug.clone();
+        let base = rules.base.clone();
+        let classic = rules.classic.count;
+        match self.p.gh.repo_admin().as_deref() {
+            Ok("true") => {}
+            Ok("false") => {
+                return Err(refuse(OwnRefusal::NotAdmin {
+                    action,
+                    pr: pr_(),
+                    base,
+                    required,
+                    classic,
+                    rules: rules.rules_count(),
+                    account,
+                    slug,
+                }));
+            }
+            _ => {
+                return Err(refuse(OwnRefusal::AdminUnreadable {
+                    action,
+                    pr: pr_(),
+                    account,
+                    slug,
+                    required,
+                    base,
+                }));
+            }
+        }
+        if classic > 0 {
+            match rules.classic.enforce {
+                Some(false) => {}
+                Some(true) => {
+                    return Err(refuse(OwnRefusal::AdminsEnforced {
+                        action,
+                        pr: pr_(),
+                        base,
+                        classic,
+                    }));
+                }
+                None => {
+                    return Err(refuse(OwnRefusal::EnforceUnreadable {
+                        action,
+                        pr: pr_(),
+                        base,
+                        classic,
+                    }));
+                }
+            }
+        }
+        let mut user_id: Option<String> = None;
+        for &(id, n) in rules.rules.pairs.iter().filter(|(_, n)| *n > 0) {
+            let bypassers = match self.p.gh.ruleset_bypass(id) {
+                Ok(text) => Bypassers::parse(&text).ok_or(text),
+                Err(failure) => Err(failure.output),
+            }
+            .map_err(|output| {
+                refuse(OwnRefusal::RulesetUnreadable {
+                    action,
+                    pr: pr_(),
+                    id,
+                    slug: slug.clone(),
+                    account: account.clone(),
+                    output,
+                })
+            })?;
+            if let Bypassers::Users(users) = &bypassers {
+                if !users.is_empty() {
+                    if user_id.is_none() {
+                        let read =
+                            self.p.gh.user_id().ok().filter(|id| {
+                                !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+                            });
+                        user_id = Some(read.ok_or_else(|| {
+                            refuse(OwnRefusal::UserIdUnreadable {
+                                action,
+                                pr: pr_(),
+                                account: account.clone(),
+                                id,
+                            })
+                        })?);
+                    }
+                    if users.iter().any(|user| Some(user) == user_id.as_ref()) {
+                        continue;
+                    }
+                }
+            } else {
+                continue;
+            }
+            return Err(refuse(OwnRefusal::RulesetNoBypass {
+                action,
+                pr: pr_(),
+                id,
+                required: n,
+                base,
+                account,
+            }));
+        }
+        let checks = rules.checks();
+        Ok(Some(Approved::routed(pr, Route::AdminBypass { base, required, checks })))
+    }
+
+    /// bash `required_at_head`: path B merges with --admin, which skips the required checks along
+    /// with the review, so each check the base requires is compared with what reported at `head`.
+    fn required_at_head(&self, pr: &crate::PrNumber, head: &CommitId, route: &Route) -> R<()> {
+        let Route::AdminBypass { base, checks, .. } = route else { return Ok(()) };
+        let refuse = |r: OwnRefusal| Exit::from(&r);
+        let pr_ = || pr.clone();
+        let head_8 = || head.short().to_string();
+        if checks.is_empty() {
+            return Err(refuse(OwnRefusal::NoRequiredCheck {
+                pr: pr_(),
+                base: base.clone(),
+                head_8: head_8(),
+            }));
+        }
+        let runs = self.p.gh.check_runs(head).map_err(|failure| {
+            refuse(OwnRefusal::CheckRunsUnreadable {
+                pr: pr_(),
+                head_8: head_8(),
+                output: failure.output,
+            })
+        })?;
+        let statuses = self.p.gh.commit_statuses(head).map_err(|failure| {
+            refuse(OwnRefusal::StatusesUnreadable {
+                pr: pr_(),
+                head_8: head_8(),
+                output: failure.output,
+            })
+        })?;
+        match judge(checks, &runs, &statuses) {
+            Ok(Verdict::Passed) => Ok(()),
+            Ok(Verdict::Missing(name)) => {
+                Err(refuse(OwnRefusal::RequiredMissing { pr: pr_(), name, head_8: head_8() }))
+            }
+            Ok(Verdict::Running(name)) => {
+                Err(refuse(OwnRefusal::RequiredRunning { pr: pr_(), name, head_8: head_8() }))
+            }
+            Ok(Verdict::Failed(name, how)) => {
+                Err(refuse(OwnRefusal::RequiredFailed { pr: pr_(), name, how, head_8: head_8() }))
+            }
+            Err(Unparsed::CheckRuns) => Err(refuse(OwnRefusal::CheckRunsUnreadable {
+                pr: pr_(),
+                head_8: head_8(),
+                output: runs,
+            })),
+            Err(Unparsed::Statuses) => Err(refuse(OwnRefusal::StatusesUnreadable {
+                pr: pr_(),
+                head_8: head_8(),
+                output: statuses,
+            })),
+        }
+    }
+
     // ----- merge ------------------------------------------------------------------------------
 
     /// The claim checks of `cmd_merge`: a pull request may not close an issue somebody else holds.
@@ -661,6 +1155,7 @@ impl<'a> Gate<'a> {
     }
 
     /// `cmd_merge`.
+    #[allow(clippy::too_many_lines, reason = "one function per bash command, in its order")]
     pub fn merge(&self, pr: &crate::PrNumber) -> R<()> {
         let lease = self.lease_gate(pr, Action::Merge)?;
         self.prod_globs()?;
@@ -679,6 +1174,7 @@ impl<'a> Gate<'a> {
 
         let receipted = self.receipt_check(pr)?;
         self.receipt_covers(pr, receipted.receipt())?;
+        self.receipt_workflows(pr, &receipted.receipt().body().kind, Action::Merge)?;
         let verified_head = receipted.receipt().head().to_string();
 
         let head_text = self
@@ -693,9 +1189,18 @@ impl<'a> Gate<'a> {
         let state = self.p.gh.merge_state(pr).unwrap_or_default();
         let review = self.p.gh.review_decision(pr).unwrap_or_default();
 
-        let approved = Approved::from_decision(pr, &review).map_err(|d| Exit::from(&d))?;
+        // Approved by the gate account at the head, or a pull request of its own on path A or B.
+        let approved = self
+            .approval_route(pr, Action::Merge, &review, &head, None, &identity)?
+            .ok_or_else(|| {
+                Exit::from(&GateDecision::NotApproved { pr: pr.clone(), review: review.clone() })
+            })?;
+        let route = approved.route().clone();
+        own_receipt_at_head(&route, pr, Action::Merge, &head, &verified_head)?;
         let (claims, closes_nothing) = self.claims(pr)?;
-        let state_clear = MergeState::parse(&state).clear(pr).map_err(|d| Exit::from(&d))?;
+        // On path B, BLOCKED is the missing review the admin bypass stands in for.
+        let state_clear =
+            MergeState::parse(&state).clear_for(&approved).map_err(|d| Exit::from(&d))?;
 
         let checks = self.p.gh.checks(pr).unwrap_or_default();
         let board = CheckBoard::from_gh_json(pr, &checks)
@@ -707,17 +1212,46 @@ impl<'a> Gate<'a> {
         // Does the base branch use a merge queue? Asked before the window, so a read that fails
         // refuses without holding it.
         let landing = self.landing(pr, Action::Merge)?;
+        // Path B found no merge queue among the rules a moment ago. If this read finds one, the
+        // rules changed in between, and --admin would merge past the queue.
+        if let (Route::AdminBypass { base, .. }, Landing::Queue) = (&route, landing) {
+            return Err(Exit::from(&OwnRefusal::SkippedRule {
+                action: Action::Merge,
+                pr: pr.clone(),
+                name: "merge_queue".to_string(),
+                found_in: "rules",
+                base: base.clone(),
+            }));
+        }
         let queue = match landing {
             Landing::Queue => Some(self.queue_settings(pr)?),
             Landing::Direct => None,
         };
-
-        // The last of the conditions: the one repository-wide lease.
+        // The one repository-wide lease. It is taken before the two reads below, so that they, and
+        // not the wait for the lease, are what sits next to the merge.
         let window = self.window_gate(pr, Action::Merge)?;
-        self.p.say.say(&Progress::AllConditionsHold {
-            pr: pr.clone(),
-            pass_n: board.pass().to_string(),
-            skip_n: board.skip().to_string(),
+        // The opt-in, read again: a label taken off since the first read stops the merge.
+        if route.is_own() {
+            self.own_ready(pr, Action::Merge)?;
+        }
+        // Path B merges with --admin, which GitHub honours past every rule an admin may bypass,
+        // the required checks among them. So the checks the base requires are the last thing read
+        // before the merge (see `required_at_head`).
+        self.required_at_head(pr, &head, &route)?;
+        let (pass_n, skip_n) = (board.pass().to_string(), board.skip().to_string());
+        self.p.say.say(&match &route {
+            Route::Review => Progress::AllConditionsHold { pr: pr.clone(), pass_n, skip_n },
+            Route::NoneRequired { base } => {
+                Progress::OwnConditionsHoldA { pr: pr.clone(), base: base.clone(), pass_n, skip_n }
+            }
+            Route::AdminBypass { base, required, .. } => Progress::OwnConditionsHoldB {
+                pr: pr.clone(),
+                base: base.clone(),
+                required: *required,
+                account: self.cfg.account.as_str().to_string(),
+                pass_n,
+                skip_n,
+            },
         });
         let conditions =
             Conditions::new(lease, identity, approved, claims, state_clear, board, fresh, head)
@@ -727,7 +1261,9 @@ impl<'a> Gate<'a> {
         let Some(merger) = Merger::new(self.cfg.posting, self.p.gh) else {
             self.p.say.say(&Progress::RehearsalMergeNotMade);
             self.p.say.say(&Progress::RehearsalMergeWindow { pr: pr.clone() });
-            if let Some(queue) = &queue {
+            if route.bypass() == Bypass::Admin {
+                self.p.say.say(&Progress::RehearsalAdmin);
+            } else if let Some(queue) = &queue {
                 self.p.say.say(&Progress::RehearsalMergeQueue {
                     pr: pr.clone(),
                     wait: queue.wait_text().to_string(),
@@ -736,6 +1272,9 @@ impl<'a> Gate<'a> {
             self.p.say.say(&Progress::RehearsalMergeHint);
             return Ok(());
         };
+        if route.bypass() == Bypass::Admin {
+            self.p.say.say(&Progress::MergingWithAdmin { pr: pr.clone() });
+        }
         merger.merge(mergeable, landing).map_err(|d| Exit::from(&d))?;
         if let Some(queue) = &queue {
             // The call above only enqueued the pull request. Read it back until it is MERGED.
@@ -787,7 +1326,7 @@ impl<'a> Gate<'a> {
     pub fn update(&self, pr: &crate::PrNumber) -> R<()> {
         self.lease_gate(pr, Action::Update)?;
         self.prod_globs()?;
-        self.identity(pr)?;
+        let identity = self.identity(pr)?;
 
         let refuse = |r: UpdateRefusal| Exit::from(&r);
         // The bash helper prints `key=value` lines until the first bad value, so the refusal
@@ -833,34 +1372,32 @@ impl<'a> Gate<'a> {
         ) {
             return Err(refuse(UpdateRefusal::Dependabots { pr: pr.clone() }));
         }
-        if facts.decision != "APPROVED" {
-            return Err(refuse(UpdateRefusal::NotApprovedForUpdate {
-                pr: pr.clone(),
-                decision: facts.decision.clone(),
-            }));
-        }
+        // Approved, by the rule `merge` applies (`approval_route`): this account approved this head,
+        // and the overall decision is APPROVED, or empty on a base that requires no review. A pull
+        // request of this account's own cannot be approved by it, so it takes path A or B.
+        let approved = self
+            .approval_route(
+                pr,
+                Action::Update,
+                &facts.decision,
+                &head,
+                Some(&facts.author),
+                &identity,
+            )?
+            .ok_or_else(|| {
+                refuse(UpdateRefusal::NotApprovedForUpdate {
+                    pr: pr.clone(),
+                    decision: facts.decision.clone(),
+                })
+            })?;
+        let route = approved.route().clone();
         let account = self.cfg.account.as_str().to_string();
-        match self.approved_by_me(pr, head.as_str()) {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(refuse(UpdateRefusal::NoStandingApproval {
-                    account,
-                    pr: pr.clone(),
-                    head_8: head.short().to_string(),
-                }));
-            }
-            Err(_) => {
-                return Err(refuse(UpdateRefusal::ReviewsUnreadable {
-                    pr: pr.clone(),
-                    account,
-                    head_8: head.short().to_string(),
-                }));
-            }
-        }
 
         let receipted = self.receipt_check(pr)?;
         self.receipt_covers(pr, receipted.receipt())?;
+        self.receipt_workflows(pr, &receipted.receipt().body().kind, Action::Update)?;
         let receipt_head = receipted.receipt().head().to_string();
+        own_receipt_at_head(&route, pr, Action::Update, &head, &receipt_head)?;
         self.receipt_fresh(pr, &head, &receipt_head)?;
 
         if facts.cross_repository && !facts.maintainer_can_modify {
@@ -868,10 +1405,21 @@ impl<'a> Gate<'a> {
         }
         // The last of the conditions: the one repository-wide lease.
         let window = self.window_gate(pr, Action::Update)?;
-        self.p.say.say(&Progress::UpdateConditionsHold {
-            pr: pr.clone(),
-            account: self.cfg.account.as_str().to_string(),
-            head_8: head.short().to_string(),
+        self.p.say.say(&match &route {
+            Route::Review => Progress::UpdateConditionsHold {
+                pr: pr.clone(),
+                account,
+                head_8: head.short().to_string(),
+            },
+            Route::NoneRequired { base } => {
+                Progress::OwnUpdateConditionsHoldA { pr: pr.clone(), base: base.clone() }
+            }
+            Route::AdminBypass { base, required, .. } => Progress::OwnUpdateConditionsHoldB {
+                pr: pr.clone(),
+                base: base.clone(),
+                required: *required,
+                account,
+            },
         });
         if self.cfg.posting == Posting::Off {
             self.p.say.say(&Progress::RehearsalUpdateNotMade);
@@ -945,7 +1493,9 @@ impl<'a> Gate<'a> {
             nstate,
         });
         self.p.say.say(&Progress::ChecksMustRerun { pr: pr.clone() });
-        if ndecision == "APPROVED" {
+        if route.is_own() {
+            self.p.say.say(&Progress::OwnNothingDismissed { pr: pr.clone() });
+        } else if ndecision == "APPROVED" {
             self.p.say.say(&Progress::ApprovalKept);
         } else {
             self.p.say.say(&Progress::ApprovalDismissed {
@@ -961,4 +1511,26 @@ impl<'a> Gate<'a> {
         self.p.say.say(&Progress::WindowKept);
         Ok(())
     }
+}
+
+/// bash `own_receipt_at_head`: a pull request of the gate account's own takes only a receipt earned at
+/// its head. The receipt of somebody else's survives a later commit that touches no production file,
+/// because the approval at the head covers that commit. Nobody approves one of the gate account's
+/// own, so nothing covers a commit added after the receipt.
+fn own_receipt_at_head(
+    route: &Route,
+    pr: &crate::PrNumber,
+    action: Action,
+    head: &CommitId,
+    verified_head: &str,
+) -> R<()> {
+    if !route.is_own() || head.as_str() == verified_head {
+        return Ok(());
+    }
+    Err(Exit::from(&OwnRefusal::ReceiptNotAtHead {
+        action,
+        pr: pr.clone(),
+        verified_8: verified_head.chars().take(8).collect(),
+        head_8: head.short().to_string(),
+    }))
 }

@@ -319,7 +319,7 @@ def verdict_json(files, pins=(), images=(), pip=(), lines=2, **more):
 
 STUB_VARIANTS = ["plain_path", "bad_path", "pins_missing_key", "images_missing_key", "pip_missing_key",
                  "files_not_object", "refused_exit_zero", "garbage", "list_top", "no_pins_key",
-                 "extra_key", "bad_action", "hostile_tag", "hostile_branch", "hostile_base_ref",
+                 "no_pip_key", "extra_key", "bad_action", "hostile_tag", "hostile_branch", "hostile_base_ref",
                  "receipts_blocked"]
 
 
@@ -353,6 +353,11 @@ def stubbed(case, rnd, variant):
     elif variant == "no_pins_key":
         case.classifier_json = json.dumps({"verdict": "dependency-bump", "files": {"Cargo.lock": "cargo-lock"},
                                            "changed_lines": 3, "images": [], "pip": []})
+        case.decision = "P3C-11"
+    elif variant == "no_pip_key":
+        # The real classifier always prints `pip`; the bash reads a missing one as an empty list.
+        case.classifier_json = json.dumps({"verdict": "dependency-bump", "files": {"Cargo.lock": "cargo-lock"},
+                                           "changed_lines": 3, "pins": [], "images": []})
         case.decision = "P3C-11"
     elif variant == "extra_key":
         case.classifier_json = verdict_json({"Cargo.lock": "cargo-lock"}, note="x")

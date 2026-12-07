@@ -32,6 +32,9 @@ else:
   P3A-6   a tool's own stderr (sed's refusal text) is not passed through in Rust.
   P3A-17  the paths a mutation changed are sorted in Rust; bash lists them in the order find walked.
   P3W-7   an empty verify.d makes bash list a literal `*` where the glob matched no suite file.
+  PB-7    bash names the line of its own file in a failed `${N:?name}` read and in a failed profile
+          load (`maintainer-merge: line 1931: 1: pr`); the Rust gate names the program, the position
+          and the name, and no line of a file that is archived (the `line N:` is dropped from stderr).
 
 Scenario decisions (the Rust recording must show the refusal):
 
@@ -125,6 +128,13 @@ def drop_unmatched_glob(field, text):
     if field != "stderr":
         return text
     return text.replace("  Suites here: * \n", "  Suites here: \n")
+
+
+@rule("PB-7", "bash names the line of its own file in an error; the Rust gate names no line")
+def drop_bash_line_number(field, text):
+    if field != "stderr":
+        return text
+    return re.sub(r"^(\S+): line [0-9]+: ", r"\1: ", text, flags=re.M)
 
 
 def stderr_has(*needles):

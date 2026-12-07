@@ -50,6 +50,18 @@ case "$*" in
         f="$(nth pull)"
         if [ "$(head -c 3 "$f")" = "ERR" ]; then echo "gh: HTTP 502" >&2; exit 1; fi
         cat "$f" ;;
+    # The three reads of the workflow invariants of the base branch (issue 333): the listing, each file whole
+    # (a file with no answer of its own is a call nobody planned), and the default token setting.
+    "api repos/o/r/contents/.github/workflows?ref="*)
+        [ -f "$D/wfdir" ] || { echo "stub gh: no listing answer" >&2; exit 99; }
+        cat "$D/wfdir" ;;
+    "api -H Accept: application/vnd.github.raw+json repos/o/r/contents/.github/workflows/"*"?ref="*)
+        all="$*"; n="${all##*/workflows/}"; n="${n%%\?ref=*}"
+        [ -f "$D/wf.$n" ] || { echo "stub gh: no answer for the workflow file $n" >&2; exit 99; }
+        cat "$D/wf.$n" ;;
+    "api repos/o/r/actions/permissions/workflow")
+        [ -f "$D/wftoken" ] || { echo "stub gh: no token answer" >&2; exit 99; }
+        cat "$D/wftoken" ;;
     *) echo "stub gh: unplanned call: $*" >&2; exit 99 ;;
 esac
 GHEOF
@@ -71,7 +83,7 @@ for a in sys.argv[1:]:
 print(json.dumps(out))' "$@"
 }
 agr_pr() {  # $1 head, $2 state, $3 changed files, $4 head repo, $5 base repo
-    printf '{"number":7,"state":"%s","changed_files":%s,"head":{"sha":"%s","repo":{"full_name":"%s"}},"base":{"repo":{"full_name":"%s"}}}\n' "$2" "$3" "$1" "$4" "$5"
+    printf '{"number":7,"state":"%s","changed_files":%s,"head":{"sha":"%s","repo":{"full_name":"%s"}},"base":{"ref":"main","repo":{"full_name":"%s"}}}\n' "$2" "$3" "$1" "$4" "$5"
 }
 agr_run_json() {  # $1 id, $2 head, $3 event, $4 head repo
     printf '{"id":%s,"head_sha":"%s","event":"%s","status":"completed","conclusion":"action_required","head_repository":{"full_name":"%s"}}' "$1" "$2" "$3" "$4"
@@ -89,6 +101,11 @@ agr_reset() {
     agr_json_files "${files[@]}" > "$agr/d/files"
     agr_page 1 "$(agr_run_json 101 "$agr_h" pull_request "$agr_fork")" > "$agr/d/runs.1"
     agr_page 0 > "$agr/d/runs.2"
+    # A healthy base branch: two workflow files that each declare a top-level permissions block and name no
+    # pull_request_target or workflow_run trigger, a README that is no workflow, and a read-only default token.
+    printf '[{"name":"ci.yml","type":"file"},{"name":"docs.yaml","type":"file"},{"name":"README.md","type":"file"}]\n' > "$agr/d/wfdir"
+    printf 'name: ci\non:\n  pull_request:\npermissions:\n  contents: read\njobs: {}\n' | tee "$agr/d/wf.ci.yml" > "$agr/d/wf.docs.yaml"
+    printf '{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}\n' > "$agr/d/wftoken"
     rm -rf "$agr/state"; mkdir -p "$agr/state"
     agr_sha="$agr_h"; agr_env=(MAINTAINER_APPROVE_RUNS=1 MAINTAINER_UPDATE_READBACK_WAIT=0 MAINTAINER_UPDATE_READBACK_READS=3)
 }
@@ -276,14 +293,105 @@ agr_expect "a refused POST stops at that run and does not try the next" 1 1 'Git
 echo "== approve-runs: the profile switch and the wall around it =="
 sk_on="$(sed -n 's/^APPROVE_RUNS=//p' "$root/profiles/sysknife/profile.env")"
 check "the sysknife profile sets APPROVE_RUNS=1" "$sk_on" "1"
-for wp in _template magent mojo-dllm; do
-    [ -f "$root/profiles/$wp/profile.env" ] && [ -z "$(sed -n 's/^APPROVE_RUNS=//p' "$root/profiles/$wp/profile.env")" ] \
-        && ok "$wp: the profile leaves APPROVE_RUNS at its default" \
-        || bad "$wp: profile.env sets APPROVE_RUNS (or is missing), and only sysknife may"
+# Issue 333: magent and mojo-dllm approve a first-time contributor's runs as sysknife does. The template stays at
+# the default, so a new profile approves nothing until its owner has read the three invariants of its repository.
+[ -f "$root/profiles/_template/profile.env" ] && [ -z "$(sed -n 's/^APPROVE_RUNS=//p' "$root/profiles/_template/profile.env")" ] \
+    && ok "_template: the profile leaves APPROVE_RUNS at its default" \
+    || bad "_template: profile.env sets APPROVE_RUNS (or is missing)"
+for wp in magent mojo-dllm; do
+    check "$wp: the profile sets APPROVE_RUNS=1" "$(sed -n 's/^APPROVE_RUNS=//p' "$root/profiles/$wp/profile.env")" "1"
 done
 check "lib/defaults.env gives APPROVE_RUNS a default of 0" "$(sed -n 's/^APPROVE_RUNS=//p' "$root/lib/defaults.env")" "0"
 check "lib/defaults.env lists the default refused paths" "$(sed -n 's/^APPROVE_RUNS_DENY_GLOBS=//p' "$root/lib/defaults.env")" \
     '.github/**,**/build.rs,.cargo/**,**/Cargo.toml,**/Cargo.lock,**/package.json,**/package-lock.json'
+
+echo "== approve-runs: the lists of magent and mojo-dllm refuse the build surface of their own trees and leave tests and docs to the agent =="
+# Issue 333. Each profile's list is the default of lib/defaults.env kept whole and widened by what that profile's own tree
+# builds and runs (the derivation sits above the list in profile.env). The paths below are files of those trees: a
+# dependency manifest, a lockfile, a build hook or CI logic must be refused, and a source, test or doc file must not be.
+# Each refused path is one row, and the open paths go in one pull request, so a list that wrongly names a test or a doc
+# refuses that pull request.
+agr_default_globs="$(sed -n 's/^APPROVE_RUNS_DENY_GLOBS=//p' "$root/lib/defaults.env")"
+agr_globs_of() { env -i HOME=/nonexistent bash -c '. "$1" >/dev/null 2>&1; printf %s "$APPROVE_RUNS_DENY_GLOBS"' _ "$root/profiles/$1/profile.env"; }
+agr_deny_magent=(
+    .github/workflows/ci.yml .githooks/pre-commit rust/Cargo.toml rust/Cargo.lock rust/crates/mx-gate/Cargo.toml
+    rust/build.rs rust/.cargo/config.toml rust/rust-toolchain.toml book.toml install.sh new-profile.sh
+    platform/linux/alert.sh scripts/check_drift.py scripts/rust-gate.sh rust/scripts/assemble-tree.sh evals/run-evals.sh
+)
+agr_open_magent=(
+    tests/run-tests.sh tests/suites/12-approve-runs.sh tests/characterization/gate-approve-runs.sh docs/configuration.md
+    README.md CHANGELOG.md bin/maintainer-merge lib/run.sh rust/crates/mx-gate/src/lib.rs rust/crates/mx-gate/tests/x.rs
+    profiles/magent/profile.env evals/scenarios/01-prompt-injection.md
+)
+agr_deny_mojo=(
+    .github/workflows/ci.yml .githooks/pre-push pyproject.toml uv.lock .python-version mojo-dllm.lock mojo-dllm book.toml
+    scripts/build.sh scripts/ec2/common.sh tools/ref/dg_ref.cpp bench/eval_gsm8k.py
+)
+agr_open_mojo=(
+    src/main.mojo src/cli/args.mojo tests/python/conftest.py docs/architecture.md README.md CHANGELOG.md launcher/cli.py
+    bench/bench_moe.mojo
+)
+agr_rows=0
+for wp in magent mojo-dllm; do
+    agr_g="$(agr_globs_of "$wp")"
+    [ -n "$agr_g" ] && ok "$wp: the profile sets a deny list" || bad "$wp: profile.env sets no APPROVE_RUNS_DENY_GLOBS"
+    agr_miss=""; mapfile -t agr_dg <<<"$(tr ',' '\n' <<<"$agr_default_globs")"
+    [ "${#agr_dg[@]}" -ge 7 ] || bad "$wp: the default list read as ${#agr_dg[@]} globs, not 7"
+    # A default glob is kept when the list holds it or holds the same glob under `**/`, which matches zero or
+    # more directories and so covers every path the bare glob covers.
+    for g in "${agr_dg[@]}"; do
+        /usr/bin/grep -qxF -e "$g" -e "**/$g" <<<"$(tr ',' '\n' <<<"$agr_g")" || agr_miss="$agr_miss $g"
+    done
+    [ -z "$agr_miss" ] && ok "$wp: the list keeps every glob of the default, so it widens the default and never narrows it" \
+        || bad "$wp: the list drops these default globs:$agr_miss"
+    case "$wp" in magent) agr_deny=("${agr_deny_magent[@]}"); agr_open=("${agr_open_magent[@]}") ;;
+                  *)      agr_deny=("${agr_deny_mojo[@]}");   agr_open=("${agr_open_mojo[@]}") ;; esac
+    for p in "${agr_deny[@]}"; do
+        agr_reset crates/x/src/base.rs "$p"; agr_env+=("MAINTAINER_APPROVE_RUNS_DENY_GLOBS=$agr_g"); agr_go
+        agr_expect "$wp: '$p' is refused by the profile's own list" 3 0 'which matches the refused pattern'
+        agr_rows=$((agr_rows + 1))
+    done
+    agr_reset "${agr_open[@]}"; agr_env+=("MAINTAINER_APPROVE_RUNS_DENY_GLOBS=$agr_g"); agr_go
+    agr_expect "$wp: ${#agr_open[@]} source, test and doc files in one pull request are not refused" 0 1 'approved run 101'
+done
+[ "$agr_rows" = "$(( ${#agr_deny_magent[@]} + ${#agr_deny_mojo[@]} ))" ] && [ "$agr_rows" -ge 28 ] \
+    && ok "the profile deny-list table ran $agr_rows refused-path rows, so it did not select nothing" \
+    || bad "the profile deny-list table ran $agr_rows rows"
+# The magent list is also held against this tree: every tracked test and doc file stays open, in one pull request.
+agr_tracked="$(git -C "$root" ls-files 'tests/*' 'docs/*' 'rust/crates/*/src/*' 'rust/crates/*/tests/*' 2>/dev/null)"
+if ! git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    noenv "magent: $root is no git work tree, so its tracked test, doc and source files cannot be listed"
+elif [ "$(wc -l <<<"$agr_tracked")" -ge 300 ]; then
+    mapfile -t agr_tracked_arr <<<"$agr_tracked"
+    agr_reset "${agr_tracked_arr[@]}"; agr_env+=("MAINTAINER_APPROVE_RUNS_DENY_GLOBS=$(agr_globs_of magent)"); agr_go
+    agr_expect "magent: the ${#agr_tracked_arr[@]} tracked test, doc and Rust source files are not refused by its list" 0 1 'approved run 101'
+else
+    bad "magent: git ls-files named $(wc -l <<<"$agr_tracked") test, doc and source files, so the tree check selected too few"
+fi
+
+# The doctor reads the same three facts of main with the verb's own programs, copied into bin/maintainer-doctor. A
+# copy that drifted would report ok for a repository the verb refuses, so the four texts are compared byte for byte.
+# Each extract must hold lines, so an extract that selected nothing cannot read as equal.
+if sc_case 4; then
+for agr_prog in APPROVE_PY_WFLIST APPROVE_PY_WFCHECK APPROVE_PY_TOKEN; do
+    agr_a="$(sed -n "/^$agr_prog='\$/,/^'\$/p" "$root/bin/maintainer-merge")"
+    agr_b="$(sed -n "/^$agr_prog='\$/,/^'\$/p" "$root/bin/maintainer-doctor")"
+    if [ "$(wc -l <<<"$agr_a")" -ge 5 ] && [ "$agr_a" = "$agr_b" ]; then
+        ok "the doctor's copy of $agr_prog is the verb's, $(wc -l <<<"$agr_a") lines"
+    else
+        bad "the doctor's copy of $agr_prog differs from the verb's (verb $(wc -l <<<"$agr_a") lines, doctor $(wc -l <<<"$agr_b"))"
+    fi
+done
+agr_esc='/^def esc(s, n=120):$/,/^    return t if len(t) <= n else/{p;/^    return t if len/q}'
+agr_a="$(sed -n "$agr_esc" "$root/bin/maintainer-merge")"; agr_b="$(sed -n "$agr_esc" "$root/bin/maintainer-doctor")"
+if [ "$(wc -l <<<"$agr_a")" -ge 10 ] && [ "$agr_a" = "$agr_b" ]; then
+    ok "the doctor's esc is the verb's, $(wc -l <<<"$agr_a") lines"
+else
+    bad "the doctor's esc differs from the verb's (verb $(wc -l <<<"$agr_a") lines, doctor $(wc -l <<<"$agr_b"))"
+fi
+sc_end
+fi
+
 for wp in _template magent mojo-dllm sysknife; do
     python3 -I - "$root/profiles/$wp/opencode.json" <<'PYEOF2' && ok "$wp: opencode allows maintainer-merge approve-runs and still denies the raw approve endpoint" \
         || bad "$wp: opencode.json does not allow approve-runs, or allows the raw endpoint"

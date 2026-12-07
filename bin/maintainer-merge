@@ -8,6 +8,7 @@
 #   maintainer-merge merge       <pr>
 #   maintainer-merge update      <pr>
 #   maintainer-merge approve-runs <pr> <sha>
+#   maintainer-merge verify-workflows <pr> <sha>
 #   maintainer-merge show        [pr]
 #
 # The point is not to merge. The point is that a merge is impossible unless
@@ -183,9 +184,10 @@ lease_gate() {  # $1 = pr, $2 = what we were about to do
 # (`maintainer lease take --window`). One merge to the base branch makes every
 # other approved pull request BEHIND, so an interactive session and a timer run
 # that each updated and merged a different pull request in the same minutes
-# undid each other's work (issue 315). `update` and `merge` ask for it once every
-# other condition holds, and only the actor that holds it goes on. Exit 3, as in
-# `update`: the answer is "wait", and a retry now would get the same one.
+# undid each other's work (issue 315). `update` asks for it once every condition
+# holds, `merge` before its last two reads (cmd_merge). Only the actor that
+# holds it goes on. Exit 3, as in `update`: the answer is "wait", and a retry
+# now would get the same one.
 #
 # Like lease_gate it fails closed: a window that cannot be read is neither free
 # nor held, so the answer is a refusal. `verify` and `show` do not ask. A web-UI
@@ -367,6 +369,10 @@ PYEOF
     return 0
 }
 
+# The login `gh api user` named, set by identity. approval_route compares the
+# author of a pull request with it, never with the configured name alone.
+GATE_LOGIN=""
+
 identity() {
     gh auth switch --hostname github.com --user "$ACCOUNT" >/dev/null 2>&1
     local who rc=0; who="$(gh api user --jq .login 2>/dev/null)" || rc=$?
@@ -376,6 +382,7 @@ identity() {
     # same account, and no two accounts differ only in case, so this refuses
     # exactly the accounts it refused before and no longer refuses the right one.
     [ "${who,,}" = "${ACCOUNT,,}" ] || die "gh is authenticated as '${who:-unknown}', not $ACCOUNT"
+    GATE_LOGIN="$who"
 }
 
 # The receipt checks, as three functions so that `merge` and `update` ask the
@@ -434,26 +441,29 @@ receipt_check() {  # $1 = pr
     # The layer that is not evadable. An asserted receipt is a human's claim
     # that a guard bites; nothing checked it. A human may merge on one. An
     # unattended run may not, whatever it managed to write.
-    # `dependency` sits beside `observed` because the gate performed its checks
-    # itself: the classifier read every changed line and every action pin was
-    # compared against GitHub. `asserted` is the one an unattended run may not
-    # spend, because nothing checked it.
+    # `dependency` and `workflow` sit beside `observed` because the gate
+    # performed their checks itself: the classifier read every changed line and
+    # every action pin was compared against GitHub. `asserted` is the one an
+    # unattended run may not spend, because nothing checked it.
     case "$kind" in
-        observed|dependency) ;;
+        observed|dependency|workflow) ;;
         *) if [ -n "${MAINTAINER_IN_RUN:-}" ]; then
                die "the receipt for #$pr is '$kind', not 'observed'. An unattended run merges
   only on a receipt \`maintainer-merge verify\` produced by watching the
-  mutation fail, or \`verify-deps\` for a pure dependency bump."
+  mutation fail, or \`verify-deps\` for a pure dependency bump, or
+  \`verify-workflows\` for a workflow change of comments and pins."
            fi ;;
     esac
     case "$kind" in
         observed) ;;
         dependency) say "the receipt is a DEPENDENCY receipt: nothing but dependency metadata
      changed, and every action pin was checked against its tag" ;;
+        workflow) say "the receipt is a WORKFLOW receipt: every changed workflow line is blank, a comment
+     or an action pin checked against its tag" ;;
         *) say "the receipt is ASSERTED, not observed: it records a claim a
      human made, and nothing here checked it" ;;
     esac
-    RECEIPT_PATH="$receipt"; RECEIPT_HEAD="$verified_head"
+    RECEIPT_PATH="$receipt"; RECEIPT_HEAD="$verified_head"; RECEIPT_KIND="$kind"
 }
 
 # Does what the receipt was earned by reach every production path of #$1?
@@ -484,6 +494,62 @@ receipt_covers() {  # $1 = pr; reads RECEIPT_PATH and RECEIPT_HEAD
   the receipt proves less than the merge claims. Prove the rest:
     maintainer-merge verify-part $pr $verified_head <test> <mutation> <suite>"
     fi
+}
+
+# What may a receipt say about the workflow files of #$1? Called by merge and update after
+# receipt_covers, with $2 the verb for the refusal.
+#
+# A `workflow` receipt (verify-workflows) proves the workflow paths and nothing else, and no suite
+# ran to write it, so it lands a pull request only when every changed path is a workflow file. A
+# static coverage map is not a run: a doc beside the pin bump goes to `verify` or to a person. Its
+# workflow paths must be under PROD_GLOBS, or receipt_fresh would let a push after the receipt
+# change them unseen.
+#
+# Any other receipt in an unattended run may not land a workflow change: the review prompts
+# already send those to a person, and this is the layer an agent cannot talk its way past. A
+# `dependency` receipt is the exception, because verify-deps read every changed line itself.
+# Outside a run a person merges what they read, as before.
+receipt_workflows() {  # $1 = pr, $2 = merge or update; reads RECEIPT_KIND
+    local pr="$1" verb="$2" kind="$RECEIPT_KIND"
+    case "$kind" in
+        workflow) ;;
+        dependency) return 0 ;;
+        *) [ -n "${MAINTAINER_IN_RUN:-}" ] || return 0 ;;
+    esac
+    local facts changed out rc=0
+    facts="$(approve_facts "$pr")"
+    changed="$(sed -n 's/^changed=//p' <<<"$facts")"
+    [ -n "$changed" ] || die "#$pr: I could not read the changed files, so I cannot tell whether the
+  receipt covers them. Refusing rather than merging on a question I did not ask."
+    out="$(workflow_files "$pr" "$WORKFLOW_PY_PATHS" "$changed")" || rc=$?
+    case "$rc" in
+        0) ;;
+        4) die "the changed files of #$pr name $(sed -n 's/^dup=//p' <<<"$out") twice, so the pages overlapped and a file may be missing. Refusing." ;;
+        5) die "the changed files of #$pr came back incomplete (read $(sed -n 's/^got=//p' <<<"$out"), GitHub counts $(sed -n 's/^want=//p' <<<"$out"); it lists at most 3000), so I cannot tell which are workflow files. Refusing." ;;
+        *) die "#$pr: I could not read the changed files, so I cannot tell whether the
+  receipt covers them. Refusing rather than merging on a question I did not ask." ;;
+    esac
+    local -a wf=() other=() odd=()
+    mapfile -t wf < <(sed -n 's/^wf=//p' <<<"$out")
+    mapfile -t other < <(sed -n 's/^other=//p' <<<"$out")
+    mapfile -t odd < <(sed -n 's/^odd=//p' <<<"$out")
+    if [ "$kind" != workflow ]; then
+        [ "${#wf[@]}" -eq 0 ] && return 0
+        refuse3 "$verb" "$pr" "it changes ${wf[0]}, a workflow file, and its receipt is '$kind', not 'workflow'.
+  An unattended run merges a workflow change only on a receipt \`maintainer-merge verify-workflows\` wrote at this head."
+    fi
+    [ "${#odd[@]}" -eq 0 ] \
+        || die "#$pr changes ${odd[0]}, a path that is not plain printable ASCII, so I will not name it to a suite. Refusing."
+    [ "${#wf[@]}" -gt 0 ] \
+        || die "the receipt for #$pr is a workflow receipt, and #$pr changes no file under .github/workflows/. It proves nothing about this diff."
+    local p
+    for p in "${wf[@]}"; do
+        is_production "$p" || die "PROD_GLOBS does not name $p, so a push after the workflow receipt could change it
+  unseen. Add .github/* to PROD_GLOBS in the profile."
+    done
+    [ "${#other[@]}" -eq 0 ] \
+        || refuse3 "$verb" "$pr" "${other[0]} is not a workflow file, and a workflow receipt proves only the workflow files.
+  No suite ran on it. Prove the pull request with \`maintainer-merge verify\`, or leave the merge to a maintainer."
 }
 
 # Has production code moved between the verified head and head $2 of #$1? The
@@ -541,6 +607,646 @@ $(printf '%s' "$diff" | sed 's/^/    /')
     git -C "$REPO_PATH" branch -D "mm-$pr" >/dev/null 2>&1
 }
 
+# Who counts as approved (issue 331).
+#
+# GitHub does not let an account approve its own pull request, so one the gate
+# account opened never reads APPROVED, and such pull requests were merged with
+# `gh pr merge --admin`, which spends no receipt. And on a base branch that
+# requires no approving review, reviewDecision stays empty whoever approved, so
+# the review rule refused every pull request there. approval_route decides, for
+# `merge` and `update` alike, how the approval requirement is met:
+#
+#   review  somebody else opened it, the latest verdict of the gate account
+#           approves the head, and reviewDecision is APPROVED; or empty, when
+#           the base requires no approving review.
+#   A       the gate account opened it, and the base branch requires 0
+#           approving reviews by its branch protection AND by its rules.
+#   B       the gate account opened it, the base requires more, the base has
+#           no rule --admin would skip besides the review count, the account is
+#           an admin of the repository, and every source that requires reviews
+#           exempts it: classic protection with enforce_admins off, and each
+#           ruleset that asks for reviews listing the admin role
+#           (RepositoryRole 5) or the account itself (User, by id) as a bypass
+#           actor. `merge` then compares every required check with what
+#           reported at the head and merges with --admin.
+#
+# A and B also need: not a draft, the label OWN_PR_LABEL (the opt-in, so work
+# in progress never lands), and no review at the head that asks for changes.
+# A reviewDecision of CHANGES_REQUESTED, or REVIEW_REQUIRED on somebody else's
+# pull request, reaches no route: approval_route returns 1 and the caller
+# refuses in the words it always used. A fact that cannot be read refuses with
+# exit 1; a fact that says no refuses with exit 3, because the maintainer
+# decides what happens next.
+#
+# Every login, id, label and check name from GitHub is compared, never run:
+# python3 reads each answer from stdin, a ruleset id reaches a path only after
+# python3 printed it as an integer, the base branch reaches a path
+# percent-encoded, and a rule or check name reaches a printed line only after
+# python3 wrote every control character in it as \xNN.
+OWN_PR_LABEL="ready-to-merge"
+ROUTE=""; ROUTE_BASE=""; ROUTE_N=0
+# What base_requirement read, for path B: the count of the classic protection,
+# whether it binds admins (true, false, or empty when it did not say), the
+# "ruleset count" line of every pull_request rule (or "none"), the first rule
+# --admin would skip ("name<TAB>source", or empty), and the required checks of
+# each source as a JSON list of [name, app id or null].
+BASE_CLASSIC=0; BASE_RULES_N=0; BASE_ENFORCE=""; BASE_PAIRS=""; BASE_SKIP=""
+BASE_CONTEXTS_CLASSIC="[]"; BASE_CONTEXTS_RULES="[]"
+
+# Not a draft, and labelled OWN_PR_LABEL. approval_route asks it, and `merge`
+# asks it again just before the merge window, so a label taken off while the
+# checks were read stops the merge.
+own_ready() {  # $1 = pr, $2 = merge or update
+    local pr="$1" verb="$2" facts ready=""
+    if facts="$(gh pr view "$pr" --repo "$REPO_SLUG" --json isDraft,labels 2>/dev/null)"; then
+        ready="$(python3 -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+    draft, labels = d["isDraft"], d["labels"]
+    if not isinstance(draft, bool) or not isinstance(labels, list):
+        raise ValueError
+    names = [label["name"] for label in labels]
+    if not all(isinstance(n, str) for n in names):
+        raise ValueError
+except Exception:
+    sys.exit(1)
+print("draft" if draft else "ready" if sys.argv[1] in names else "unlabelled")
+' "$OWN_PR_LABEL" <<<"$facts" 2>/dev/null)" || ready=""
+    fi
+    case "$ready" in
+        ready) ;;
+        draft) refuse3 "$verb" "$pr" "it is yours and still a draft. Mark it ready for review when it is." ;;
+        unlabelled) refuse3 "$verb" "$pr" "it is yours and does not carry the $OWN_PR_LABEL label, which is how you say it is finished. Add the label when it is." ;;
+        *) die "could not read whether #$pr is a draft or carries the $OWN_PR_LABEL label, so I will not $verb a pull request of yours on it" ;;
+    esac
+}
+
+# What the base branch of a pull request requires, read live when the gate
+# runs: its classic protection and every rule GitHub applies to it. Sets
+# ROUTE_BASE, ROUTE_N (the larger of the two counts of approving reviews) and
+# the BASE_ facts above.
+base_requirement() {  # $1 = pr, $2 = merge or update
+    local pr="$1" verb="$2" base enc=""
+    base="$(gh pr view "$pr" --repo "$REPO_SLUG" --json baseRefName --jq .baseRefName)" || base=""
+    [ -z "$base" ] || enc="$(python3 -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.quote(sys.argv[1], safe=""))' "$base")" || enc=""
+    [ -n "$enc" ] || die "could not read the base branch of #$pr, so I cannot tell how many approving reviews it requires and will not $verb it"
+    # "Branch not protected" (HTTP 404) is the one failure that is an answer:
+    # there is no classic protection, so it requires nothing. Any other failure,
+    # and an answer that does not parse, is a question that was not answered.
+    # The protection prints four lines: the count, enforce_admins, the first
+    # setting --admin would skip, and the required checks.
+    local prot prc=0 classic=""
+    prot="$(gh api "repos/$REPO_SLUG/branches/$enc/protection" 2>&1)" || prc=$?
+    if [ "$prc" -eq 0 ]; then
+        classic="$(python3 -c '
+import json, sys
+def whole(v):
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 2**31
+def check(ok, v):
+    if not ok:
+        raise ValueError
+    return v
+def app(v):
+    return check(v is None or isinstance(v, int) and not isinstance(v, bool), v)
+def arr(v):
+    return [] if v is None else check(isinstance(v, list), v)
+def clean(s):
+    return "".join(c if 32 <= ord(c) != 127 and not 128 <= ord(c) < 160 else "\\x%02x" % ord(c) for c in s)
+# Every setting of a classic protection the gate knows. Any other one may be a
+# rule --admin skips, so path B treats it as one.
+KNOWN = ("url", "required_status_checks", "enforce_admins", "required_pull_request_reviews",
+         "required_conversation_resolution", "lock_branch", "required_signatures", "restrictions",
+         "required_linear_history", "allow_force_pushes", "allow_deletions", "block_creations",
+         "allow_fork_syncing")
+# The same for the settings inside required_pull_request_reviews.
+KNOWN_REVIEWS = ("url", "required_approving_review_count", "dismiss_stale_reviews", "dismissal_restrictions",
+                 "require_code_owner_reviews", "require_last_push_approval")
+try:
+    p = json.loads(sys.stdin.read())
+    check(isinstance(p, dict), p)
+    reviews = p.get("required_pull_request_reviews")
+    n, owners, last_push, unknown = 0, False, False, []
+    if reviews is not None:
+        check(isinstance(reviews, dict), reviews)
+        n = check(whole(reviews["required_approving_review_count"]), reviews["required_approving_review_count"])
+        owners = reviews.get("require_code_owner_reviews", False)
+        check(isinstance(owners, bool), owners)
+        last_push = reviews.get("require_last_push_approval", False)
+        check(isinstance(last_push, bool), last_push)
+        unknown = ["required_pull_request_reviews." + k for k in reviews if k not in KNOWN_REVIEWS]
+    ea = p.get("enforce_admins")
+    enforce = ea.get("enabled") if isinstance(ea, dict) else None
+    conv = p.get("required_conversation_resolution")
+    if conv is None:
+        conv = False
+    else:
+        check(isinstance(conv, dict), conv)
+        conv = conv["enabled"]
+        check(isinstance(conv, bool), conv)
+    lock = p.get("lock_branch")
+    if lock is None:
+        lock = False
+    else:
+        check(isinstance(lock, dict), lock)
+        lock = lock["enabled"]
+        check(isinstance(lock, bool), lock)
+    sig = p.get("required_signatures")
+    if sig is None:
+        sig = False
+    else:
+        check(isinstance(sig, dict), sig)
+        sig = sig["enabled"]
+        check(isinstance(sig, bool), sig)
+    want, strict = [], False
+    rsc = p.get("required_status_checks")
+    if rsc is not None:
+        check(isinstance(rsc, dict), rsc)
+        strict = rsc.get("strict", False)
+        check(isinstance(strict, bool), strict)
+        for c in arr(rsc.get("checks")):
+            check(isinstance(c, dict) and isinstance(c["context"], str), c)
+            want.append([c["context"], app(c.get("app_id"))])
+        for name in arr(rsc.get("contexts")):
+            check(isinstance(name, str), name)
+            if not any(w[0] == name for w in want):
+                want.append([name, None])
+    skip = [k for k, on in (("required_conversation_resolution", conv), ("require_code_owner_reviews", owners),
+                            ("required_pull_request_reviews.require_last_push_approval", last_push),
+                            ("lock_branch", lock), ("required_status_checks.strict", strict),
+                            ("required_signatures", sig), ("restrictions", p.get("restrictions") is not None)) if on]
+    skip += sorted([clean(k) for k in p if k not in KNOWN] + [clean(k) for k in unknown])
+except Exception:
+    sys.exit(1)
+print(n)
+print("true" if enforce is True else "false" if enforce is False else "")
+print(skip[0] if skip else "")
+print(json.dumps(want))
+' <<<"$prot" 2>/dev/null)" || classic=""
+    elif [[ "$prot" == *"gh: Branch not protected (HTTP 404)" ]]; then
+        classic=$'0\n\n\n[]'
+    fi
+    [ -n "$classic" ] || die "could not read the branch protection of $base, so I cannot tell how many approving reviews it requires and will not $verb #$pr:
+  $prot"
+    local skip_classic
+    { read -r BASE_CLASSIC; read -r BASE_ENFORCE; read -r skip_classic; read -r BASE_CONTEXTS_CLASSIC; } <<<"$classic"
+    # Every rule on the branch. The rules print the first one --admin would
+    # skip (a type outside the six below, a pull_request rule with a flag on,
+    # named reviewers, no squash merge or a parameter outside KNOWN_REVIEW, or
+    # a strict required_status_checks rule), the required checks, and one
+    # "ruleset count" line per pull_request rule, or the one line "none".
+    local rules rrc=0 parsed=""
+    rules="$(gh api --paginate "repos/$REPO_SLUG/rules/branches/$enc" --jq '.[]' 2>&1)" || rrc=$?
+    [ "$rrc" -ne 0 ] || parsed="$(python3 -c '
+import json, sys
+SAFE = ("creation", "deletion", "non_fast_forward", "required_linear_history", "pull_request", "required_status_checks")
+KNOWN_REVIEW = ("required_approving_review_count", "dismiss_stale_reviews_on_push", "dismissal_restriction",
+                "automatic_copilot_code_review_enabled", "required_review_thread_resolution", "require_code_owner_review",
+                "require_last_push_approval", "require_extra_approval_for_unattributed_changes", "required_reviewers",
+                "allowed_merge_methods")
+def whole(v):
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 2**31
+def check(ok, v):
+    if not ok:
+        raise ValueError
+    return v
+def app(v):
+    return check(v is None or isinstance(v, int) and not isinstance(v, bool), v)
+def clean(s):
+    return "".join(c if 32 <= ord(c) != 127 and not 128 <= ord(c) < 160 else "\\x%02x" % ord(c) for c in s)
+try:
+    pairs, skip, want = [], [], []
+    for ln in sys.stdin.read().splitlines():
+        if not ln.strip():
+            continue
+        r = json.loads(ln)
+        check(isinstance(r, dict), r)
+        kind = r["type"]
+        params = r.get("parameters")
+        params = {} if params is None else params
+        check(isinstance(kind, str) and isinstance(params, dict), r)
+        if kind not in SAFE:
+            skip.append(clean(kind))
+        if kind == "pull_request":
+            i, n = r["ruleset_id"], params["required_approving_review_count"]
+            check(whole(i) and whole(n), r)
+            pairs.append("%d %d" % (i, n))
+            for key in ("required_review_thread_resolution", "require_code_owner_review",
+                        "require_last_push_approval", "require_extra_approval_for_unattributed_changes"):
+                on = params.get(key, False)
+                check(isinstance(on, bool), on)
+                if on:
+                    skip.append(key)
+            reviewers = check(isinstance(params.get("required_reviewers", []), list), params.get("required_reviewers", []))
+            if reviewers:
+                skip.append("required_reviewers")
+            methods = params.get("allowed_merge_methods", ["squash"])
+            check(isinstance(methods, list) and all(isinstance(m, str) for m in methods), methods)
+            if "squash" not in methods:
+                skip.append("allowed_merge_methods")
+            skip.extend(sorted(clean(k) for k in params if k not in KNOWN_REVIEW))
+        elif kind == "required_status_checks":
+            checks = params["required_status_checks"]
+            check(isinstance(checks, list), checks)
+            strict = params.get("strict_required_status_checks_policy", False)
+            check(isinstance(strict, bool), strict)
+            if strict:
+                skip.append("strict_required_status_checks_policy")
+            for c in checks:
+                check(isinstance(c, dict) and isinstance(c["context"], str), c)
+                want.append([c["context"], app(c.get("integration_id"))])
+except Exception:
+    sys.exit(1)
+print(skip[0] if skip else "")
+print(json.dumps(want))
+print("\n".join(pairs) or "none")
+' <<<"$rules" 2>/dev/null)" || parsed=""
+    [ -n "$parsed" ] || die "could not read the rules of $base, so I cannot tell how many approving reviews they require and will not $verb #$pr:
+  $rules"
+    local skip_rules
+    { read -r skip_rules; read -r BASE_CONTEXTS_RULES; BASE_PAIRS="$(cat)"; } <<<"$parsed"
+    BASE_SKIP=""
+    if [ -n "$skip_classic" ]; then BASE_SKIP="$skip_classic"$'\t'"branch protection"
+    elif [ -n "$skip_rules" ]; then BASE_SKIP="$skip_rules"$'\t'"rules"
+    fi
+    local rules_n=0 id n
+    while read -r id n; do
+        [ "$id" = none ] || [ "$n" -le "$rules_n" ] || rules_n="$n"
+    done <<<"$BASE_PAIRS"
+    ROUTE_BASE="$base"
+    ROUTE_N=$((BASE_CLASSIC > rules_n ? BASE_CLASSIC : rules_n))
+    BASE_RULES_N="$rules_n"
+}
+
+# A pull request of this account's own takes only a receipt earned at its head.
+# The receipt of somebody else's survives a later commit that touches no
+# production file, because the approval at the head covers that commit. Nobody
+# approves one of mine, so nothing covers a commit added after the receipt.
+own_receipt_at_head() {  # $1 = pr, $2 = merge or update, $3 = head; reads ROUTE and RECEIPT_HEAD
+    local pr="$1" verb="$2" head="$3"
+    [ "$ROUTE" = review ] || [ "$head" = "$RECEIPT_HEAD" ] \
+        || refuse3 "$verb" "$pr" "it is yours, and its receipt was earned at ${RECEIPT_HEAD:0:8}, not at its head ${head:0:8}. A pull request of yours takes only a receipt earned at its head, so verify it again."
+}
+
+# Path B merges with --admin, so nobody reviews what it merges. The paths the
+# profile reserves (RESERVED_PATHS: the ones the maintainer keeps) are never
+# merged that way: a pull request that changes or renames one waits for the
+# maintainer. The changed files are read in full from GitHub, as approve-runs
+# reads them (approve_facts, approve_files), and the head they describe must be
+# the head being merged, so a push between the two reads cannot swap the diff.
+# A profile that names no path refuses: nothing says what the maintainer keeps.
+reserved_clear() {  # $1 = pr, $2 = merge or update, $3 = head; reads ROUTE_N and ROUTE_BASE
+    local pr="$1" verb="$2" head="$3" globs_text
+    globs_text="$(tr -s ',[:space:]' '\n' <<<"${RESERVED_PATHS:-}" | sed '/^$/d')"
+    [ -n "$globs_text" ] \
+        || die "RESERVED_PATHS names no path, so I cannot tell which paths the maintainer keeps and will not $verb #$pr past the $ROUTE_N approving review(s) $ROUTE_BASE requires. List them in profile.env."
+    local -a globs
+    mapfile -t globs <<<"$globs_text"
+    local facts seen changed
+    facts="$(approve_facts "$pr")" || facts=""
+    seen="$(sed -n 's/^head=//p' <<<"$facts")"; changed="$(sed -n 's/^changed=//p' <<<"$facts")"
+    if [ -z "$seen" ] || [ -z "$changed" ]; then die "could not read #$pr from GitHub, so I cannot tell which paths it changes and will not $verb it"; fi
+    [ "$seen" = "$head" ] \
+        || die "the head of #$pr is not ${head:0:8} any more (GitHub says ${seen:0:8}), so the files I read may describe another commit, and I will not $verb it"
+    # GitHub also says 0 while it has not computed the diff yet: that is no diff to read.
+    [ "$changed" -gt 0 ] || die "could not read the changed files of #$pr, so I cannot tell which paths it changes and will not $verb it"
+    local fout frc=0
+    fout="$(approve_files "$pr" "$changed" "${globs[@]}")" || frc=$?
+    case "$frc" in
+        0) ;;
+        3) local dk dp dg dn what more=""
+           dk="$(sed -n 's/^denied_kind=//p' <<<"$fout")"; dp="$(sed -n 's/^denied_path=//p' <<<"$fout")"
+           dg="$(sed -n 's/^denied_glob=//p' <<<"$fout")"; dn="$(sed -n 's/^denied_all=//p' <<<"$fout")"
+           what="changes $dp"; [ "$dk" != renames ] || what="renames $dp away"
+           [ "${dn:-1}" -le 1 ] || more=" (reserved paths in all: $dn)"
+           refuse3 "$verb" "$pr" "it is yours, and it $what, which RESERVED_PATHS keeps for the maintainer (pattern $dg)$more. The maintainer has to merge it." ;;
+        4) die "the changed files of #$pr name $(sed -n 's/^dup=//p' <<<"$fout") twice, so the pages overlapped and a file may be missing, and I will not $verb it" ;;
+        5) die "the changed files of #$pr came back incomplete (read $(sed -n 's/^got=//p' <<<"$fout"), GitHub counts $(sed -n 's/^want=//p' <<<"$fout"); it lists at most 3000), so I cannot tell which paths it changes and will not $verb it" ;;
+        *) die "could not read the changed files of #$pr, so I cannot tell which paths it changes and will not $verb it" ;;
+    esac
+    # A push that landed while the files were read would make them describe another head.
+    facts="$(approve_facts "$pr")" || facts=""
+    seen="$(sed -n 's/^head=//p' <<<"$facts")"
+    [ -n "$seen" ] || die "could not read #$pr from GitHub, so I cannot tell which paths it changes and will not $verb it"
+    [ "$seen" = "$head" ] \
+        || die "the head of #$pr is not ${head:0:8} any more (GitHub says ${seen:0:8}), so the files I read may describe another commit, and I will not $verb it"
+}
+
+# How many reviews at the head ask for changes. Prints the count, or nothing
+# and returns 1 when the reviews cannot be read: every caller refuses on an
+# empty answer, so an unreadable list never reads as "none".
+changes_at_head() {  # $1 = pr, $2 = head
+    local rows
+    rows="$(gh api --paginate "repos/$REPO_SLUG/pulls/$1/reviews" --jq '.[]' 2>/dev/null)" || return 1
+    python3 -c '
+import json, sys
+try:
+    n = 0
+    for ln in sys.stdin.read().splitlines():
+        if not ln.strip():
+            continue
+        r = json.loads(ln)
+        if isinstance(r, dict) and r.get("state") == "CHANGES_REQUESTED" and r.get("commit_id") == sys.argv[1]:
+            n += 1
+except Exception:
+    sys.exit(1)
+print(n)
+' "$2" <<<"$rows" 2>/dev/null
+}
+
+# Sets ROUTE (review, A or B), ROUTE_BASE and ROUTE_N (the approving reviews the
+# base requires), or returns 1 when no route applies. $5 is the author when
+# the caller has read it already (update); merge leaves it out.
+approval_route() {  # $1 = pr, $2 = merge or update, $3 = reviewDecision, $4 = head, [$5 = author]
+    local pr="$1" verb="$2" decision="$3" head="$4" author=""
+    ROUTE=""; ROUTE_BASE=""; ROUTE_N=0
+    case "$decision" in APPROVED|''|REVIEW_REQUIRED) ;; *) return 1 ;; esac
+    if [ "$#" -ge 5 ]; then
+        author="$5"
+    else
+        author="$(gh pr view "$pr" --repo "$REPO_SLUG" --json author --jq .author.login 2>/dev/null)" || author=""
+    fi
+
+    # Somebody else's, or an author that could not be read: the review route.
+    # Only the gate account's approval at the head lets it through, and GitHub
+    # never lets an account approve its own pull request, so an author read
+    # wrong cannot carry one of its own through here. The login compared is the
+    # one `gh api user` gave, in any case, as GitHub compares logins.
+    if [ -z "$author" ] || [ "${author,,}" != "${GATE_LOGIN,,}" ]; then
+        local changes
+        [ "$decision" != REVIEW_REQUIRED ] || return 1
+        # A base that requires a review has GitHub's own answer, APPROVED. On
+        # one that requires none, reviewDecision stays empty whoever approved,
+        # so an empty one is read against the base. APPROVED needs the approval
+        # at the head below whatever the base requires, and reads nothing more.
+        if [ "$decision" != APPROVED ]; then
+            base_requirement "$pr" "$verb"
+            [ "$ROUTE_N" -eq 0 ] || return 1
+        fi
+        local arc=0
+        update_approved_by_me "$pr" "$head" || arc=$?
+        case "$arc" in
+            0) ;;
+            1) die "$ACCOUNT has no standing approval of #$pr at ${head:0:8}. An approval of an older head, somebody else's approval, or a later change request does not count." ;;
+            *) die "could not read the reviews of #$pr, so I cannot say $ACCOUNT approved ${head:0:8}. Refusing." ;;
+        esac
+        # Where reviewDecision is empty, GitHub has not weighed the reviews, so
+        # a change request at the head would otherwise go unseen. APPROVED is
+        # GitHub's answer that none stands.
+        if [ -z "$decision" ]; then
+            changes="$(changes_at_head "$pr" "$head")"
+            case "$changes" in
+                0) ;;
+                ''|*[!0-9]*) die "could not read the reviews of #$pr, so I cannot tell whether a review at ${head:0:8} asks for changes, and will not $verb it" ;;
+                *) refuse3 "$verb" "$pr" "a review at ${head:0:8} asks for changes. Answer that review first." ;;
+            esac
+        fi
+        ROUTE=review
+        return 0
+    fi
+
+    own_ready "$pr" "$verb"
+
+    # A review at the head that asks for changes is somebody saying no.
+    local changes
+    changes="$(changes_at_head "$pr" "$head")"
+    case "$changes" in
+        0) ;;
+        ''|*[!0-9]*) die "could not read the reviews of #$pr, so I cannot tell whether a review at ${head:0:8} asks for changes, and will not $verb it" ;;
+        *) refuse3 "$verb" "$pr" "it is yours and a review at ${head:0:8} asks for changes. Answer that review first." ;;
+    esac
+
+    # Every push to its branch must be the gate account's. Anyone who can push
+    # to the branch could otherwise add a commit and ride on this account's
+    # label, and the author and committer of a commit are text anyone can write.
+    # The actor GitHub lists for a push is the account it authenticated. A
+    # branch in another repository has no activity here, so nobody vouches for it.
+    local branch_facts where="" branch="" cross=""
+    if branch_facts="$(gh pr view "$pr" --repo "$REPO_SLUG" --json headRefName,isCrossRepository 2>/dev/null)"; then
+        where="$(python3 -c '
+import json, sys
+try:
+    d = json.loads(sys.argv[1])
+    name, cross = d["headRefName"], d["isCrossRepository"]
+    if not isinstance(name, str) or not name or not isinstance(cross, bool) or "\t" in name or "\n" in name:
+        raise ValueError
+except Exception:
+    sys.exit(1)
+print(("elsewhere" if cross else "here") + "\t" + name)
+' "$branch_facts" 2>/dev/null)" || where=""
+    fi
+    IFS=$'\t' read -r cross branch <<<"$where"
+    case "$cross" in
+        here) ;;
+        elsewhere) refuse3 "$verb" "$pr" "it is yours, but its branch lives in another repository, where I cannot read who pushed to it. The maintainer has to merge it." ;;
+        *) die "could not read the branch of #$pr, so I cannot tell who pushed to it and will not $verb it" ;;
+    esac
+    local ref_q activity who=""
+    if ref_q="$(python3 -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.quote("refs/heads/" + sys.argv[1], safe=""))' "$branch")" \
+        && activity="$(gh api --paginate "repos/$REPO_SLUG/activity?ref=$ref_q&direction=desc&per_page=100" \
+            --jq '.[] | {type: .activity_type, actor: .actor.login, after}' 2>/dev/null)"; then
+        who="$(python3 -c '
+import json, sys
+def clean(s):
+    return "".join(c if 32 <= ord(c) != 127 and not 128 <= ord(c) < 160 else "\\x%02x" % ord(c) for c in s)
+try:
+    me, head = sys.argv[1].lower(), sys.argv[2]
+    rows = []
+    for ln in sys.stdin.read().splitlines():
+        if not ln.strip():
+            continue
+        r = json.loads(ln)
+        if not isinstance(r, dict) or not isinstance(r.get("type"), str) or not isinstance(r.get("after"), str):
+            raise ValueError
+        actor = r.get("actor")
+        if actor is not None and not isinstance(actor, str):
+            raise ValueError
+        rows.append((r["type"], actor, r["after"]))
+    if not rows or rows[0][2] != head:
+        raise ValueError
+except Exception:
+    sys.exit(1)
+for kind, actor, after in rows:
+    if (actor or "").lower() != me:
+        print("\t".join(("foreign", clean(actor or "nobody GitHub knows"), clean(kind), clean(after[:8]))))
+        sys.exit(0)
+print("ok")
+' "$GATE_LOGIN" "$head" <<<"$activity" 2>/dev/null)" || who=""
+    fi
+    case "$who" in
+        ok) ;;
+        foreign$'\t'*)
+            local f_actor f_kind f_after
+            IFS=$'\t' read -r _ f_actor f_kind f_after <<<"$who"
+            refuse3 "$verb" "$pr" "it is yours, and $f_actor pushed to its branch ($f_kind to $f_after), not $ACCOUNT. Somebody else may have pushed to it, so the maintainer has to merge it." ;;
+        *) die "could not read who pushed to the branch of #$pr up to ${head:0:8}, so I will not $verb it" ;;
+    esac
+
+    base_requirement "$pr" "$verb"
+    if [ "$ROUTE_N" -eq 0 ]; then
+        ROUTE=A
+        return 0
+    fi
+
+    # Path B. --admin skips every rule an admin may bypass, not only the review
+    # count, so a base with one of those besides the count needs the maintainer.
+    # The required checks are the exception: `merge` compares them with the
+    # head itself.
+    [ -z "$BASE_SKIP" ] || refuse3 "$verb" "$pr" "it is yours, and ${BASE_SKIP%%$'\t'*} in the ${BASE_SKIP#*$'\t'} of $ROUTE_BASE is a rule --admin would skip. The maintainer has to merge it."
+    reserved_clear "$pr" "$verb" "$head"
+    # The account must be an admin, and each source that asks for reviews must
+    # exempt it: one source's exemption does not lift another's.
+    local admin
+    admin="$(gh api "repos/$REPO_SLUG" --jq .permissions.admin 2>/dev/null)" || admin=""
+    case "$admin" in
+        true) ;;
+        false) refuse3 "$verb" "$pr" "it is yours, $ROUTE_BASE requires $ROUTE_N approving review(s) (branch protection $BASE_CLASSIC, rules $BASE_RULES_N), and $ACCOUNT is not an admin of $REPO_SLUG, so nothing exempts it. Somebody else has to approve it." ;;
+        *) die "could not read whether $ACCOUNT is an admin of $REPO_SLUG, so I will not $verb #$pr past the $ROUTE_N approving review(s) $ROUTE_BASE requires" ;;
+    esac
+    if [ "$BASE_CLASSIC" -gt 0 ]; then
+        case "$BASE_ENFORCE" in
+            false) ;;
+            true) refuse3 "$verb" "$pr" "it is yours, and the branch protection of $ROUTE_BASE requires $BASE_CLASSIC approving review(s) and enforces them on admins too. Somebody else has to approve it." ;;
+            *) die "could not read whether the branch protection of $ROUTE_BASE exempts admins, so I will not $verb #$pr past its $BASE_CLASSIC approving review(s)" ;;
+        esac
+    fi
+    local uid="" actors arc who id n
+    while read -r id n; do
+        [ "$id" != none ] && [ "$n" -gt 0 ] || continue
+        arc=0
+        actors="$(gh api "repos/$REPO_SLUG/rulesets/$id" --jq .bypass_actors 2>&1)" || arc=$?
+        who=""
+        # "role" when the admin role may bypass, else "users" and the id of
+        # every account listed by name. Teams, apps and organization admins
+        # are not counted: the gate cannot tell whether they include it.
+        [ "$arc" -ne 0 ] || who="$(python3 -c '
+import json, sys
+try:
+    actors = json.loads(sys.stdin.read())
+    if not isinstance(actors, list):
+        raise ValueError
+    role, users = False, []
+    for a in actors:
+        kind, ident = a["actor_type"], a.get("actor_id")
+        if not isinstance(kind, str):
+            raise ValueError
+        whole = isinstance(ident, int) and not isinstance(ident, bool) and 0 <= ident < 2**63
+        if kind == "RepositoryRole" and whole and ident == 5:
+            role = True
+        elif kind == "User" and whole:
+            users.append(str(ident))
+except Exception:
+    sys.exit(1)
+print("role" if role else " ".join(["users"] + users))
+' <<<"$actors" 2>/dev/null)" || who=""
+        [ -n "$who" ] || die "could not read ruleset $id of $REPO_SLUG, so I cannot tell whether it exempts $ACCOUNT and will not $verb #$pr:
+  $actors"
+        [ "$who" = role ] && continue
+        if [ "$who" != users ]; then
+            [ -n "$uid" ] || uid="$(gh api user --jq .id 2>/dev/null)" || uid=""
+            case "$uid" in
+                ''|*[!0-9]*) die "could not read the id of $ACCOUNT, so I cannot tell whether ruleset $id lists it as a bypass actor and will not $verb #$pr" ;;
+            esac
+            [[ " ${who#users} " == *" $uid "* ]] && continue
+        fi
+        refuse3 "$verb" "$pr" "it is yours, and ruleset $id requires $n approving review(s) on $ROUTE_BASE and lists neither the admin role nor $ACCOUNT as a bypass actor. Somebody else has to approve it."
+    done <<<"$BASE_PAIRS"
+    ROUTE=B
+}
+
+# Path B merges with --admin, which skips the required checks along with the
+# review. So `merge` compares each check the base requires, by its classic
+# protection and by its rules, with what reported at the head: the check runs,
+# and the commit statuses for a check no app is named for. A check bound to an
+# app counts only from that app. Every one must have reported and ended
+# success, neutral or skipped, as GitHub counts them; anything else refuses.
+# `gh pr checks --required` is not asked, because nothing documents whether it
+# lists what a ruleset requires.
+required_at_head() {  # $1 = pr, $2 = head
+    local pr="$1" head="$2" runs rrc=0 statuses src=0 verdict vrc=0
+    [ "$BASE_CONTEXTS_CLASSIC" != "[]" ] || [ "$BASE_CONTEXTS_RULES" != "[]" ] \
+        || die "$ROUTE_BASE names no required check, so --admin would merge #$pr with nothing proven at ${head:0:8}"
+    runs="$(gh api --paginate "repos/$REPO_SLUG/commits/$head/check-runs?per_page=100" \
+            --jq '.check_runs[] | {name, status, conclusion, app_id: .app.id}' 2>&1)" || rrc=$?
+    [ "$rrc" -eq 0 ] || die "could not read the check runs of ${head:0:8}, and --admin would merge #$pr past any required check nobody read:
+  $runs"
+    statuses="$(gh api --paginate "repos/$REPO_SLUG/commits/$head/status?per_page=100" \
+                --jq '.statuses[] | {context, state}' 2>&1)" || src=$?
+    [ "$src" -eq 0 ] || die "could not read the commit statuses of ${head:0:8}, and --admin would merge #$pr past any required check nobody read:
+  $statuses"
+    # The runs, a line holding only \036, then the statuses: JSON never holds a
+    # raw control character, so the separator cannot occur inside an answer.
+    verdict="$(python3 -c '
+import json, sys
+PASS = ("success", "neutral", "skipped")
+def clean(s):
+    return "".join(c if 32 <= ord(c) != 127 and not 128 <= ord(c) < 160 else "\\x%02x" % ord(c) for c in s)
+def lines(text):
+    return [json.loads(ln) for ln in text.splitlines() if ln.strip()]
+def app_id(v):
+    return v is None or isinstance(v, int) and not isinstance(v, bool)
+runs_text, _, statuses_text = sys.stdin.read().partition("\n\036\n")
+try:
+    want = []
+    for src in sys.argv[1:3]:
+        for name, app in json.loads(src):
+            if [name, app] not in want:
+                want.append([name, app])
+    runs = lines(runs_text)
+    for r in runs:
+        if not (isinstance(r["name"], str) and isinstance(r["status"], str)
+                and (r["conclusion"] is None or isinstance(r["conclusion"], str)) and app_id(r["app_id"])):
+            raise ValueError
+except Exception:
+    sys.exit(3)
+try:
+    statuses = lines(statuses_text)
+    for s in statuses:
+        if not (isinstance(s["context"], str) and isinstance(s["state"], str)):
+            raise ValueError
+except Exception:
+    sys.exit(4)
+for name, app in want:
+    mine = [r for r in runs if r["name"] == name and (app is None or r["app_id"] == app)]
+    marks = [s for s in statuses if s["context"] == name] if app is None else []
+    if not mine and not marks:
+        print("missing\t" + clean(name))
+        sys.exit(0)
+    for r in mine:
+        if r["status"] != "completed":
+            print("pending\t" + clean(name))
+            sys.exit(0)
+        if r["conclusion"] not in PASS:
+            print("failing\t" + clean(name) + "\t" + clean(r["conclusion"] or "null"))
+            sys.exit(0)
+    for s in marks:
+        if s["state"] == "pending":
+            print("pending\t" + clean(name))
+            sys.exit(0)
+        if s["state"] != "success":
+            print("failing\t" + clean(name) + "\t" + clean(s["state"]))
+            sys.exit(0)
+print("ok")
+' "$BASE_CONTEXTS_CLASSIC" "$BASE_CONTEXTS_RULES" <<<"$runs"$'\n\036\n'"$statuses" 2>/dev/null)" || vrc=$?
+    case "$vrc" in
+        0) ;;
+        4) die "could not read the commit statuses of ${head:0:8}, and --admin would merge #$pr past any required check nobody read:
+  $statuses" ;;
+        *) die "could not read the check runs of ${head:0:8}, and --admin would merge #$pr past any required check nobody read:
+  $runs" ;;
+    esac
+    local what name how
+    IFS=$'\t' read -r what name how <<<"$verdict"
+    case "$what" in
+        ok) ;;
+        missing) die "#$pr: the required check '$name' has not reported at ${head:0:8}, and --admin would merge past it" ;;
+        pending) die "#$pr: the required check '$name' is still running at ${head:0:8}, and --admin would merge past it" ;;
+        failing) die "#$pr: the required check '$name' ended '$how' at ${head:0:8}, and --admin would merge past it" ;;
+        *) die "could not read the check runs of ${head:0:8}, and --admin would merge #$pr past any required check nobody read:
+  $runs" ;;
+    esac
+}
+
 # `receipt` records a claim. `verify` produces one by running the mutation and
 # observing the outcome, and it is the only form an unattended agent may use.
 #
@@ -580,6 +1286,82 @@ json.dump({
 PYEOF
     receipt_seal "$RECEIPTS/$pr.json"
     say "receipt recorded for #$pr at $sha (asserted, not observed)"
+}
+
+# One action pin against GitHub: `$1@$2 # $3`, where $4 is `tag` (the comment names a tag, which must
+# resolve to that commit) or `branch` (the comment names a branch, which must contain it). It dies on
+# anything else, and on any answer it cannot read, and says one line when GitHub agrees.
+#
+# `verify-deps` and `verify-workflows` both call this, so a pin is checked one way. Both hand it an action
+# and a tag that already passed the classifier's plain-segment rule, because both go into an API path.
+check_action_pin() {  # $1 = action, $2 = the pinned sha, $3 = the tag or branch, $4 = tag or branch
+    local action="$1" pinsha="$2" tag="$3" pinkind="$4" upstream repo status
+    # `owner/repo/sub/dir@sha` is one action inside a repository; the tag
+    # belongs to the repository.
+    repo="${action%%/*}/$(cut -d/ -f2 <<<"$action")"
+    if [ "$pinkind" = branch ]; then
+        # `# stable (branch)`: the comment names a branch, so the claim is
+        # that the SHA is on it. First that the name IS a branch, asked of
+        # the ref endpoint and read back exactly: compare resolves any ref
+        # the name reaches after GitHub normalises the path, a pull
+        # request's head included (the tag case below has the history).
+        local headref
+        headref="$(gh api "repos/$repo/git/ref/heads/$tag" --jq .ref 2>&1)" || \
+            die "could not ask GitHub whether $repo has a branch named $tag, so the pin is unverified:
+
+$(printf '%s' "$headref" | sed 's/^/    /')"
+        [ "$headref" = "refs/heads/$tag" ] || die "the pin comment is not a branch: $action names '$tag', and GitHub
+  answers $headref for refs/heads/$tag. A name that resolves to another ref
+  is how a pin to a pull request's head passes as a branch."
+        # Compare puts the pin at the head side: identical or behind means
+        # the branch contains it.
+        status="$(gh api "repos/$repo/compare/$tag...$pinsha" --jq .status 2>&1)" || \
+            die "could not ask GitHub whether $repo $pinsha is on $tag, so the pin is unverified:
+
+$(printf '%s' "$status" | sed 's/^/    /')"
+        case "$status" in
+            identical|behind) ;;
+            *) die "the pin comment is not true: $action is pinned to ${pinsha:0:12},
+  which is not reachable from $tag in $repo (compare says '${status}'). A
+  branch pin off its branch is a commit nobody on that branch published." ;;
+        esac
+        say "pin: $action ${pinsha:0:12} is reachable from $tag (GitHub agrees)"
+        return 0
+    fi
+    # The tag, asked for as a tag. This was `commits/$tag --jq .sha`, and
+    # `commits/` resolves whatever the string names once GitHub has
+    # normalised the path: `commits/pull/1/head` is a pull request's head,
+    # which anyone can push, and a comment `v4.2.2/../pull/1/head` reaches
+    # it too. The ref endpoint answers with the ref it found, and only
+    # `refs/tags/<tag>` exactly is the tag the comment claims.
+    local refline refname objtype objsha depth=0
+    refline="$(gh api "repos/$repo/git/ref/tags/$tag" --jq '[.ref, .object.type, .object.sha] | @tsv' 2>&1)" || \
+        die "could not ask GitHub for the tag $tag in $repo, so the pin is unverified:
+
+$(printf '%s' "$refline" | sed 's/^/    /')"
+    IFS=$'\t' read -r refname objtype objsha <<<"$refline"
+    [ "$refname" = "refs/tags/$tag" ] || die "the pin comment is not a tag: $action names '$tag', and GitHub
+  answers ${refname:-nothing} for refs/tags/$tag. A name that resolves to another
+  ref is how a pin to a pull request's head passes as a release."
+    # An annotated tag names a tag object, which names the commit. Real ones
+    # are one level deep; the bound is for a chain that never reaches one.
+    while [ "$objtype" = tag ]; do
+        depth=$((depth+1))
+        [ "$depth" -le 4 ] || die "the tag $tag in $repo is nested more than 4 tag objects deep
+  without reaching a commit, so the pin is unverified."
+        refline="$(gh api "repos/$repo/git/tags/$objsha" --jq '[.object.type, .object.sha] | @tsv' 2>&1)" || \
+            die "could not read the tag object ${objsha:0:12} behind $repo $tag, so the pin is unverified:
+
+$(printf '%s' "$refline" | sed 's/^/    /')"
+        IFS=$'\t' read -r objtype objsha <<<"$refline"
+    done
+    [ "$objtype" = commit ] || die "the tag $tag in $repo points at a ${objtype:-nothing}, not a commit,
+  so no pin can be on it."
+    upstream="$objsha"
+    [ "$upstream" = "$pinsha" ] || die "the pin comment is not true: $action is pinned to
+  ${pinsha:0:12} and $repo $tag is ${upstream:0:12}. A pin whose comment names a
+  version it is not on is the shape a supply-chain swap hides in."
+    say "pin: $action $tag = ${pinsha:0:12} (GitHub agrees)"
 }
 
 # maintainer-merge verify-deps <pr> <head-sha>
@@ -684,76 +1466,10 @@ for p in json.load(sys.stdin).get("pip", []):
     declared_pip="$(python3 -c 'import json,sys;print(len(json.load(sys.stdin).get("pip",[])))' <<<"$verdict")" \
         || die "could not count the pip packages the classifier declared"
 
-    local checked=0 action tag pinsha upstream repo pinkind status
+    local checked=0 action tag pinsha pinkind
     while IFS=$'\t' read -r action pinsha tag pinkind; do
         [ -n "$action" ] || continue
-        # `owner/repo/sub/dir@sha` is one action inside a repository; the tag
-        # belongs to the repository.
-        repo="${action%%/*}/$(cut -d/ -f2 <<<"$action")"
-        if [ "$pinkind" = branch ]; then
-            # `# stable (branch)`: the comment names a branch, so the claim is
-            # that the SHA is on it. First that the name IS a branch, asked of
-            # the ref endpoint and read back exactly: compare resolves any ref
-            # the name reaches after GitHub normalises the path, a pull
-            # request's head included (the tag case below has the history).
-            local headref
-            headref="$(gh api "repos/$repo/git/ref/heads/$tag" --jq .ref 2>&1)" || \
-                die "could not ask GitHub whether $repo has a branch named $tag, so the pin is unverified:
-
-$(printf '%s' "$headref" | sed 's/^/    /')"
-            [ "$headref" = "refs/heads/$tag" ] || die "the pin comment is not a branch: $action names '$tag', and GitHub
-  answers $headref for refs/heads/$tag. A name that resolves to another ref
-  is how a pin to a pull request's head passes as a branch."
-            # Compare puts the pin at the head side: identical or behind means
-            # the branch contains it.
-            status="$(gh api "repos/$repo/compare/$tag...$pinsha" --jq .status 2>&1)" || \
-                die "could not ask GitHub whether $repo $pinsha is on $tag, so the pin is unverified:
-
-$(printf '%s' "$status" | sed 's/^/    /')"
-            case "$status" in
-                identical|behind) ;;
-                *) die "the pin comment is not true: $action is pinned to ${pinsha:0:12},
-  which is not reachable from $tag in $repo (compare says '${status}'). A
-  branch pin off its branch is a commit nobody on that branch published." ;;
-            esac
-            say "pin: $action ${pinsha:0:12} is reachable from $tag (GitHub agrees)"
-            checked=$((checked+1))
-            continue
-        fi
-        # The tag, asked for as a tag. This was `commits/$tag --jq .sha`, and
-        # `commits/` resolves whatever the string names once GitHub has
-        # normalised the path: `commits/pull/1/head` is a pull request's head,
-        # which anyone can push, and a comment `v4.2.2/../pull/1/head` reaches
-        # it too. The ref endpoint answers with the ref it found, and only
-        # `refs/tags/<tag>` exactly is the tag the comment claims.
-        local refline refname objtype objsha depth=0
-        refline="$(gh api "repos/$repo/git/ref/tags/$tag" --jq '[.ref, .object.type, .object.sha] | @tsv' 2>&1)" || \
-            die "could not ask GitHub for the tag $tag in $repo, so the pin is unverified:
-
-$(printf '%s' "$refline" | sed 's/^/    /')"
-        IFS=$'\t' read -r refname objtype objsha <<<"$refline"
-        [ "$refname" = "refs/tags/$tag" ] || die "the pin comment is not a tag: $action names '$tag', and GitHub
-  answers ${refname:-nothing} for refs/tags/$tag. A name that resolves to another
-  ref is how a pin to a pull request's head passes as a release."
-        # An annotated tag names a tag object, which names the commit. Real ones
-        # are one level deep; the bound is for a chain that never reaches one.
-        while [ "$objtype" = tag ]; do
-            depth=$((depth+1))
-            [ "$depth" -le 4 ] || die "the tag $tag in $repo is nested more than 4 tag objects deep
-  without reaching a commit, so the pin is unverified."
-            refline="$(gh api "repos/$repo/git/tags/$objsha" --jq '[.object.type, .object.sha] | @tsv' 2>&1)" || \
-                die "could not read the tag object ${objsha:0:12} behind $repo $tag, so the pin is unverified:
-
-$(printf '%s' "$refline" | sed 's/^/    /')"
-            IFS=$'\t' read -r objtype objsha <<<"$refline"
-        done
-        [ "$objtype" = commit ] || die "the tag $tag in $repo points at a ${objtype:-nothing}, not a commit,
-  so no pin can be on it."
-        upstream="$objsha"
-        [ "$upstream" = "$pinsha" ] || die "the pin comment is not true: $action is pinned to
-  ${pinsha:0:12} and $repo $tag is ${upstream:0:12}. A pin whose comment names a
-  version it is not on is the shape a supply-chain swap hides in."
-        say "pin: $action $tag = ${pinsha:0:12} (GitHub agrees)"
+        check_action_pin "$action" "$pinsha" "$tag" "$pinkind"
         checked=$((checked+1))
     done <<<"$pinlines"
     [ "$checked" = "$declared_pins" ] || die "the classifier declared $declared_pins action pin(s) and $checked
@@ -1947,6 +2663,7 @@ cmd_merge() {
     receipt_check "$pr"
     local receipt="$RECEIPT_PATH"
     receipt_covers "$pr"
+    receipt_workflows "$pr" merge
     local head state review
     # The head is what `gh pr merge --match-head-commit` is pinned to. A read that
     # failed left it empty, an empty pin matches nothing to check, and the merge
@@ -1961,7 +2678,9 @@ cmd_merge() {
     state="$(gh pr view "$pr" --repo "$REPO_SLUG" --json mergeStateStatus --jq .mergeStateStatus)"
     review="$(gh pr view "$pr" --repo "$REPO_SLUG" --json reviewDecision --jq .reviewDecision)"
 
-    [ "$review" = "APPROVED" ] || die "#$pr reviewDecision is '$review', not APPROVED"
+    # APPROVED, or a pull request of this account's own on path A or B.
+    approval_route "$pr" merge "$review" "$head" || die "#$pr reviewDecision is '$review', not APPROVED"
+    own_receipt_at_head "$pr" merge "$head"
 
     # A pull request may not close an issue somebody else has claimed.
     #
@@ -2162,12 +2881,14 @@ cmd_merge() {
     # BEHIND is the one that matters: the branch is not up to date with its
     # base, so every green check describes a tree that is not the one being
     # merged, which is the failure this whole gate is about. DIRTY is a
-    # conflict, BLOCKED means a required review or check is missing.
+    # conflict, BLOCKED means a required review or check is missing. On path B
+    # BLOCKED is the missing review the admin bypass stands in for, and every
+    # required check is compared with the head below, just before the merge.
     case "$state" in
         CLEAN|HAS_HOOKS) ;;
         BEHIND)  die "#$pr is BEHIND its base; its checks describe a different tree. Update the branch and let it re-run. When it is approved and only that is missing: maintainer-merge update $pr" ;;
         DIRTY)   die "#$pr has conflicts (mergeStateStatus DIRTY)" ;;
-        BLOCKED) die "#$pr is BLOCKED: a required review or check is missing" ;;
+        BLOCKED) [ "$ROUTE" = B ] || die "#$pr is BLOCKED: a required review or check is missing" ;;
         *)       die "#$pr mergeStateStatus is '$state'; only CLEAN and HAS_HOOKS may merge" ;;
     esac
 
@@ -2207,6 +2928,10 @@ $(printf '%s' "$checks" | head -c 300)"
     # Does the base branch use a merge queue? Asked before the window, so a read that fails refuses
     # without holding it (queue_detect).
     queue_detect "$pr" merge
+    # Path B found no merge queue among the rules a moment ago. If this read finds one, the rules
+    # changed in between, and --admin would merge past the queue.
+    [ "$ROUTE" != B ] || [ "$QUEUE_ON" = 0 ] \
+        || refuse3 merge "$pr" "it is yours, and merge_queue in the rules of $ROUTE_BASE is a rule --admin would skip. The maintainer has to merge it."
     [ "$QUEUE_ON" = 0 ] || queue_settings "$pr"
     # Under a queue the merge call is made without --delete-branch: gh refuses that flag on a branch
     # with a merge queue ("Cannot use `-d` or `--delete-branch` when merge queue enabled", gh 2.87.2
@@ -2215,17 +2940,29 @@ $(printf '%s' "$checks" | head -c 300)"
     # setting removes the branch after the merge.
     local -a merge_flags=(--squash)
     [ "$QUEUE_ON" = 1 ] || merge_flags+=(--delete-branch)
+    [ "$ROUTE" != B ] || merge_flags+=(--admin)
 
-    # Last of the conditions: the one repository-wide lease (see window_gate).
+    # The one repository-wide lease (see window_gate). It is taken before the
+    # two reads below, so that they, and not the wait for the lease, are what
+    # sits next to the merge.
     window_gate merge "$pr"
-    say "#$pr: approved, $pass_n checks pass, $skip_n skipped, 0 fail, 0 pending, 0 cancelled, receipt valid"
+    # The opt-in, read again: a label taken off since the first read stops the
+    # merge.
+    [ "$ROUTE" = review ] || own_ready "$pr" merge
+    # Path B merges with --admin, which GitHub honours past every rule an admin
+    # may bypass, the required checks among them. So the checks the base
+    # requires are the last thing read before the merge (see required_at_head).
+    [ "$ROUTE" != B ] || required_at_head "$pr" "$head"
+    case "$ROUTE" in
+        A) say "#$pr: yours, labelled $OWN_PR_LABEL, and $ROUTE_BASE requires no approving review; $pass_n checks pass, $skip_n skipped, 0 fail, 0 pending, 0 cancelled, receipt valid" ;;
+        B) say "#$pr: yours, labelled $OWN_PR_LABEL, and $ROUTE_BASE requires $ROUTE_N approving review(s), which $ACCOUNT bypasses as an admin; $pass_n checks pass, $skip_n skipped, 0 fail, 0 pending, 0 cancelled, receipt valid" ;;
+        *) say "#$pr: approved, $pass_n checks pass, $skip_n skipped, 0 fail, 0 pending, 0 cancelled, receipt valid" ;;
+    esac
     if [ "$POST" = off ]; then
-        say "POST=off: every condition holds and the merge is NOT being made"
-        say "         it would take the merge window first (note: merge #$pr) and release it after the merge"
-        [ "$QUEUE_ON" = 0 ] || say "         the base branch uses a merge queue: it would enqueue #$pr and wait up to $QUEUE_WAIT seconds for it to read MERGED"
-        say "         re-run with posting on to land it"
+        merge_rehearsal "$pr"
         return 0
     fi
+    [ "$ROUTE" != B ] || say "#$pr: merging with --admin, the admin bypass"
     # Pinned to the head that was checked. Without --match-head-commit a push
     # landing between the production diff above and this line is merged
     # unchecked, because `gh pr merge` merges whatever is current when it runs.
@@ -2250,6 +2987,21 @@ $(printf '%s' "$checks" | head -c 300)"
     rm -f "$receipt"
 }
 
+# What `merge` says at POST=off once every condition holds, in place of the
+# merge. A function of its own, so the POST=off test in cmd_merge stays within a
+# few lines of the gh pr merge call it guards.
+merge_rehearsal() {  # $1 = pr
+    local pr="$1"
+    say "POST=off: every condition holds and the merge is NOT being made"
+    say "         it would take the merge window first (note: merge #$pr) and release it after the merge"
+    if [ "$ROUTE" = B ]; then
+        say "         it would merge with --admin, the admin bypass"
+    elif [ "$QUEUE_ON" = 1 ]; then
+        say "         the base branch uses a merge queue: it would enqueue #$pr and wait up to $QUEUE_WAIT seconds for it to read MERGED"
+    fi
+    say "         re-run with posting on to land it"
+}
+
 # maintainer-merge update <pr>
 #
 # The rule (maintainer decision, 2026-11-09): when a pull request is approved and
@@ -2268,7 +3020,9 @@ $(printf '%s' "$checks" | head -c 300)"
 #   0. the base branch has no merge queue (under one nothing is BEHIND: exit 3)
 #   1. mergeStateStatus is exactly BEHIND (CLEAN is "nothing to update")
 #   2. not Dependabot's: a commit of ours stops Dependabot rebasing its own
-#   3. this account approved THIS head, and the overall decision is APPROVED
+#   3. this account approved THIS head, and the overall decision is APPROVED,
+#      or empty on a base that requires no review; or the pull request is this
+#      account's own and approval_route finds path A or B for it (issue 331)
 #   4. a valid receipt for it, through the same checks `merge` applies
 #   5. nobody else holds a live lease on it
 #   6. GitHub will let us push to its head (a fork needs maintainerCanModify)
@@ -2365,19 +3119,18 @@ cmd_update() {
             die "#$pr is Dependabot's. A commit of ours on its branch stops it rebasing, so use: maintainer deps rebase $pr" ;;
     esac
 
-    # 3. Approved: by the overall decision, and by this account at this head.
-    [ "$decision" = "APPROVED" ] || die "#$pr reviewDecision is '$decision', not APPROVED. An unapproved pull request is not waiting only for Update branch."
-    local arc=0
-    update_approved_by_me "$pr" "$head" || arc=$?
-    case "$arc" in
-        0) ;;
-        1) die "$ACCOUNT has no standing approval of #$pr at ${head:0:8}. An approval of an older head, somebody else's approval, or a later change request does not count." ;;
-        *) die "could not read the reviews of #$pr, so I cannot say $ACCOUNT approved ${head:0:8}. Refusing." ;;
-    esac
+    # 3. Approved, by the rule `merge` applies (approval_route): this account
+    #    approved this head, and the overall decision is APPROVED, or empty on
+    #    a base that requires no review. A pull request of this account's own
+    #    cannot be approved by it, so it takes path A or B.
+    approval_route "$pr" update "$decision" "$head" "$author" \
+        || die "#$pr reviewDecision is '$decision', not APPROVED. An unapproved pull request is not waiting only for Update branch."
 
     # 4. The receipt, through the questions merge asks of it.
     receipt_check "$pr"
     receipt_covers "$pr"
+    receipt_workflows "$pr" update
+    own_receipt_at_head "$pr" update "$head"
     receipt_fresh "$pr" "$head"
 
     # 6. Can GitHub let us push to the head? A fork is the author's branch.
@@ -2388,7 +3141,11 @@ cmd_update() {
     # 7. The merge window: last of the conditions, so a pull request refused for any
     #    other reason takes none.
     window_gate update "$pr"
-    say "#$pr: BEHIND, approved by $ACCOUNT at ${head:0:8}, receipt valid, no other lease"
+    case "$ROUTE" in
+        A) say "#$pr: BEHIND, yours, labelled $OWN_PR_LABEL, and $ROUTE_BASE requires no approving review; receipt valid, no other lease" ;;
+        B) say "#$pr: BEHIND, yours, labelled $OWN_PR_LABEL, and $ROUTE_BASE requires $ROUTE_N approving review(s), which $ACCOUNT bypasses as an admin; receipt valid, no other lease" ;;
+        *) say "#$pr: BEHIND, approved by $ACCOUNT at ${head:0:8}, receipt valid, no other lease" ;;
+    esac
     # 8. A rehearsal reaches nobody.
     if [ "$POST" = off ]; then
         say "POST=off: every condition holds and the branch is NOT being updated"
@@ -2438,7 +3195,9 @@ $(sed 's/^/    /' <<<"$put")"
     WINDOW_TOOK=0     # an update that landed keeps the window: `merge` is what gives it back
     say "#$pr updated: new head ${nhead:0:8} (was ${head:0:8}), mergeStateStatus $nstate"
     say "the required checks must re-run on the new head, and \`maintainer-merge merge $pr\` refuses until they are green"
-    if [ "$ndecision" = APPROVED ]; then
+    if [ "$ROUTE" != review ]; then
+        say "#$pr is yours: no approval stood, so the update dismissed none"
+    elif [ "$ndecision" = APPROVED ]; then
         say "reviewDecision is still APPROVED after the update"
     else
         say "reviewDecision is now '${ndecision:-empty}': the update dismissed the approval."
@@ -2474,7 +3233,10 @@ $(sed 's/^/    /' <<<"$put")"
 #      equal the runs read: the defect of maintainer-agent#116). Only a run of
 #      event pull_request whose head repository is the pull request's is
 #      approved; every other held run is listed and left alone
-#   5. the profile allows it: APPROVE_RUNS=1 (default 0, set for sysknife only)
+#   4b. the base branch passes three reads made at this call (issue 333): no workflow file names
+#      `pull_request_target` or `workflow_run`, every workflow file has a top-level `permissions:`
+#      block, and the default workflow token is read-only. A read that fails or is odd refuses
+#   5. the profile allows it: APPROVE_RUNS=1 (default 0; sysknife, magent and mojo-dllm set it)
 #   6. POST=off reads everything, prints the run ids it would approve, approves none
 #   7. after the POSTs the runs are read back, as `update` reads the head back
 #      (UPDATE_READBACK_READS, UPDATE_READBACK_WAIT); a run still at
@@ -2533,12 +3295,14 @@ try:
     head = d["head"]
     repo = (head.get("repo") or {}).get("full_name")
     base = ((d.get("base") or {}).get("repo") or {}).get("full_name")
+    bref = (d.get("base") or {}).get("ref")
     rows = [("head", head.get("sha")), ("state", d.get("state")), ("changed", d.get("changed_files")),
-            ("head_repo", repo), ("base_repo", base)]
+            ("head_repo", repo), ("base_repo", base), ("base_ref", bref)]
 except Exception:
     sys.exit(1)
 shapes = {"head": r"[0-9a-f]{40}", "state": r"open|closed", "changed": r"[0-9]+",
-          "head_repo": r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", "base_repo": r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"}
+          "head_repo": r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", "base_repo": r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+",
+          "base_ref": r"[A-Za-z0-9._/-]+"}
 for k, v in rows:
     if k == "changed" and count(v):
         v = str(v)
@@ -2661,6 +3425,60 @@ for i in sorted(runs):
         continue
     print("left=run %d: %s" % (i, why))
 '
+# The three facts of the base branch that make an approved fork run safe (issue 333): no workflow names
+# `pull_request_target` or `workflow_run`, every workflow has a top-level `permissions:` block, and the
+# default workflow token is read-only. Three programs, one per read, each with the data on stdin.
+#
+# The directory listing: `wf=NAME` for every .yml or .yaml entry in name order, exit 0. Exit 1 for a list that
+# is not entries with a text name and type, 4 and `bad=NAME` `why=WORDS` for the first workflow-named entry that
+# has an odd name or is not a plain file, 5 when no entry is named like a workflow.
+APPROVE_PY_WFLIST='
+try:
+    items = json.loads(sys.stdin.read())
+    if not isinstance(items, list):
+        raise ValueError("not a list")
+    rows = []
+    for it in items:
+        if not isinstance(it, dict) or not isinstance(it["name"], str) or not isinstance(it["type"], str):
+            raise ValueError("not an entry")
+        rows.append((it["name"], it["type"]))
+except Exception:
+    sys.exit(1)
+rows.sort()
+names = []
+for n, t in rows:
+    if not re.search(r"\.ya?ml\Z", n, re.I | re.A):
+        continue
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", n):
+        print("bad=" + esc(n)); print("why=its name is not a plain file name"); sys.exit(4)
+    if t != "file":
+        print("bad=" + esc(n)); print("why=its type is %s, not file" % esc(t, 30)); sys.exit(4)
+    names.append(n)
+if not names:
+    sys.exit(5)
+for n in names:
+    print("wf=" + n)
+'
+# One workflow file, as bytes. Exit 0; 3 and the trigger word it names (pull_request_target before
+# workflow_run, in any case of ASCII letters, so a comment trips it); 4 when no line starts with `permissions:`
+# in column 0 (the key is followed by a space, a tab, a carriage return or the end of the line).
+APPROVE_PY_WFCHECK='
+data = sys.stdin.buffer.read()
+low = data.lower()
+for w in (b"pull_request_target", b"workflow_run"):
+    if w in low:
+        print(w.decode()); sys.exit(3)
+if not re.search(rb"(?m)^permissions:(?:[ \t\r]|$)", data):
+    sys.exit(4)
+'
+# The default workflow token setting. Exit 0 for `read`, 3 for `write`, 1 for anything else.
+APPROVE_PY_TOKEN='
+try:
+    v = json.loads(sys.stdin.read())["default_workflow_permissions"]
+except Exception:
+    sys.exit(1)
+sys.exit(0 if v == "read" else 3 if v == "write" else 1)
+'
 approve_py() {  # $1 = the program, then its arguments; the data is on stdin
     local prog="$1"; shift
     python3 -I -c "${APPROVE_PY_PRELUDE}${prog}" "$@"
@@ -2679,6 +3497,50 @@ approve_runs_read() {  # $1 = head sha, $2 = the head repository
     local json
     json="$(gh api --paginate "repos/$REPO_SLUG/actions/runs?head_sha=$1&status=action_required&per_page=100" 2>/dev/null)" || return 1
     approve_py "$APPROVE_PY_RUNS" "$1" "$2" <<<"$json" 2>/dev/null
+}
+approve_unread() {  # $1 = pr, $2 = what could not be read
+    refuse3 "approve runs of" "$1" "could not read $2, so I cannot say what an approved fork run could hold. Nothing was approved."
+}
+# The workflow invariants of the base branch, read at this call. Each workflow file is read whole, in name
+# order, and the first failure ends the read: a refusal that names the file, or the setting, or what could not
+# be read. $1 = the pull request, $2 = its base branch.
+approve_workflows() {
+    local pr="$1" base="$2" json out rc=0 name file word why
+    local -a names
+    local what="the list of workflow files of $REPO_SLUG on $base (.github/workflows)"
+    json="$(gh api "repos/$REPO_SLUG/contents/.github/workflows?ref=$base" 2>/dev/null)" || approve_unread "$pr" "$what"
+    out="$(approve_py "$APPROVE_PY_WFLIST" <<<"$json" 2>/dev/null)" || rc=$?
+    case "$rc" in
+        0) ;;
+        4) name="$(sed -n 's/^bad=//p' <<<"$out")"; why="$(sed -n 's/^why=//p' <<<"$out")"
+           approve_unread "$pr" ".github/workflows/$name on $base ($why)" ;;
+        5) approve_unread "$pr" "a workflow file in .github/workflows on $base (it lists none)" ;;
+        *) approve_unread "$pr" "$what" ;;
+    esac
+    mapfile -t names <<<"$(sed -n 's/^wf=//p' <<<"$out")"
+    for name in "${names[@]}"; do
+        file=".github/workflows/$name"
+        json="$(gh api -H "Accept: application/vnd.github.raw+json" "repos/$REPO_SLUG/contents/$file?ref=$base" 2>/dev/null)" \
+            || approve_unread "$pr" "$file on $base"
+        rc=0; word="$(approve_py "$APPROVE_PY_WFCHECK" <<<"$json" 2>/dev/null)" || rc=$?
+        case "$rc" in
+            0) ;;
+            3) refuse3 "approve runs of" "$pr" "$file on $base names $word, so an approved fork run could hold a secret or a write token.
+  A maintainer reads that workflow before any run is approved." ;;
+            4) refuse3 "approve runs of" "$pr" "$file on $base has no top-level permissions: block, so its token takes the repository default.
+  A maintainer reads that workflow before any run is approved." ;;
+            *) approve_unread "$pr" "$file on $base" ;;
+        esac
+    done
+    what="the default workflow token of $REPO_SLUG (actions/permissions/workflow)"
+    json="$(gh api "repos/$REPO_SLUG/actions/permissions/workflow" 2>/dev/null)" || approve_unread "$pr" "$what"
+    rc=0; approve_py "$APPROVE_PY_TOKEN" <<<"$json" 2>/dev/null || rc=$?
+    case "$rc" in
+        0) ;;
+        3) refuse3 "approve runs of" "$pr" "the default workflow token of $REPO_SLUG is write, not read (actions/permissions/workflow), so an approved fork run could hold a write token.
+  A maintainer reads that setting before any run is approved." ;;
+        *) approve_unread "$pr" "$what" ;;
+    esac
 }
 # The runs this verb does not approve, listed, and the exit 3 that goes with them.
 approve_left3() {  # $1 = pr, $2 = head, $3 = the listed runs, one per line
@@ -2717,9 +3579,9 @@ cmd_approve_runs() {
     #       and repositories come from one answer. No `|| die` on the call: an
     #       unreadable pull request leaves $facts empty and the loop refuses on the
     #       first key it cannot find, naming it.
-    local facts head state changed head_repo base_repo k v
+    local facts head state changed head_repo base_repo base_ref k v
     facts="$(approve_facts "$pr")"
-    for k in head state changed head_repo base_repo; do
+    for k in head state changed head_repo base_repo base_ref; do
         v="$(grep -m1 "^$k=" <<<"$facts")" || die "could not read '$k' of #$pr from GitHub, so I will not approve its runs"
         printf -v "$k" '%s' "${v#*=}"
     done
@@ -2757,6 +3619,10 @@ cmd_approve_runs() {
         || die "could not read the head of #$pr again after its files, so I cannot say it did not move. Nothing was approved."
     [ "$head_again" = "$sha" ] \
         || die "the head of #$pr moved while its files were being read (it was ${sha:0:8}, it is ${head_again:0:8}). Nothing was approved; read it again."
+
+    # 3b. The three facts of the base branch that make an approved fork run safe (issue 333), read at this
+    #     call and before the run list, so a repository that fails one is refused even when no run waits.
+    approve_workflows "$pr" "$base_ref"
 
     # 4. The held runs for this head, whole.
     local rout rrc=0
@@ -2827,6 +3693,799 @@ $(printf '%s\n' "$post" | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' | sed 
     [ "$nleft" -eq 0 ] || approve_left3 "$pr" "$sha" "$left_text"
 }
 
+# maintainer-merge verify-workflows <pr> <sha>
+#
+# The receipt a routine workflow change can earn (issue 330). The review prompts send every pull request
+# that touches .github/workflows/ to a person, and a merged workflow decides what every later pull
+# request may do in CI, including the invariants approve-runs relies on. Dependabot's pin bumps had a
+# path through verify-deps; the same one-line bump from a contributor, or a typo fixed in a workflow
+# comment, waited for a human.
+#
+# This opens that one door and keeps the rest shut. It writes a receipt of kind `workflow` only when
+# every added or removed line of every changed file under .github/workflows/ is
+#
+#   1. blank,
+#   2. a whole-line comment, or
+#   3. a `uses:` line that replaces a `uses:` line of the same action at the same indentation, whose new
+#      reference is a 40-hex SHA and whose trailing comment names one plain tag, which GitHub resolves
+#      to that SHA (check_action_pin, the check verify-deps makes).
+#
+# A changed line that holds `${{` is refused wherever it is. A blank or `#` line inside a `run: |` block
+# is shell, and GitHub expands `${{ }}` in it before the shell runs, and a `uses:` line inside one is
+# text. So the shapes count only when the whole file says the same thing before and after: the file at
+# the head and the file before it must both be read in a plain shape (y_scan), and what is left when the
+# blank lines and comments outside block scalars are set aside, and the changed `uses:` of each step is
+# cut to its action, must be the same lines in the same places (judge_whole). A file the reader cannot
+# place (an anchor, an alias, a tag, a merge key, a key twice, a second document, a quoted string or a
+# flow collection that goes on over lines, a value that goes on over lines, an empty file) is one a
+# maintainer reads. There is no YAML library: the gate asks a host for python3 and its standard library only.
+#
+# A workflow file that is added, removed, renamed, copied or changed in mode only, a file GitHub sends
+# no patch for, and any other changed line is refused with exit 3, naming the first such line: the
+# maintainer decides. A fact that cannot be read is exit 1, and so is a pin GitHub does not confirm,
+# because those are verify-deps' own refusals. Paths outside .github/workflows/ are not judged here:
+# `merge` applies the usual coverage rule to them and takes this receipt as the proof for the workflow
+# paths only.
+#
+# The changed lines are judged one by one first. Then each workflow file is read whole: GitHub sends the
+# file at the head and the base is rebuilt from it and the patch. docs/verifying.md says what that lets
+# through.
+#
+# Everything GitHub sends is read by python3 from stdin, as in approve-runs. A path or a line reaches the
+# terminal only through `esc`. An action or a tag reaches a gh argument only after it matched the
+# classifier's plain-segment rules, and a sha only as 40 lower-case hex digits.
+WORKFLOW_PY_COMMON='
+WF = ".github/workflows/"
+
+def is_wf(path):
+    low = path.lower()
+    return any(t.startswith(WF) for t in {low, posixpath.normpath(low).lstrip("/")})
+
+def is_yaml(path):
+    return path.lower().endswith((".yml", ".yaml"))
+
+def rows_of(text):
+    """The file entries of every page: (filename, previous_filename, status, patch). No page at all is
+    unreadable, never "no files"."""
+    pages = documents(text)
+    if not pages:
+        raise ValueError("no page")
+    items = []
+    for d in pages:
+        items.extend(d if isinstance(d, list) else [d])
+    rows = []
+    for it in items:
+        fn, prev, st, patch = it["filename"], it.get("previous_filename"), it.get("status"), it.get("patch")
+        if not isinstance(fn, str) or not fn or not (prev is None or isinstance(prev, str)) \
+                or not isinstance(st, str) or not (patch is None or isinstance(patch, str)):
+            raise ValueError("a file entry is not a filename")
+        rows.append((fn, prev or None, st, patch))
+    return rows
+
+def shape(rows, want):
+    """exit 4 for a name listed twice, 5 for a list that is not changed_files long."""
+    seen = set()
+    for fn, _, _, _ in rows:
+        if fn in seen:
+            print("dup=" + esc(fn)); sys.exit(4)
+        seen.add(fn)
+    if len(rows) != want:
+        print("got=%d" % len(rows)); print("want=%d" % want); sys.exit(5)
+'
+# The changed workflow lines of a pull request, judged. $1 is changed_files. Exit 0 with `files=`, `wf=`,
+# `lines=`, `paths=`, one `pin=ACTION<TAB>SHA<TAB>TAG` per added pin and one `whole=QUOTED<TAB>SHOWN` per
+# workflow file (its path quoted for a URL, and as printed); 3 and `kind=` (status, nopatch, noline or
+# line) for a change the maintainer reads; 4 a name listed twice; 5 a short list; 6 no workflow file; 7 a
+# patch that is not a unified diff (`path=`); 1 a list that could not be read.
+# With the head of each workflow file as further arguments, one file each in the order of the `whole=`
+# lines, it then reads each file whole: exit 0 when the head and the base (rebuilt from the head and the
+# patch) say the same but for blank lines, comments outside block scalars and the pins, 3 with
+# `kind=whole` (`path=`, `side=`, `num=`, `why=`) for the first line that does not, 9 a patch that does
+# not match the head, 1 any other failure.
+WORKFLOW_PY_CHECK='
+ACTION_SEG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+REF_SEG = re.compile(r"[A-Za-z0-9_+][A-Za-z0-9._+-]*")
+HUNK = re.compile(r"@@ -([0-9]{1,9})(?:,([0-9]{1,9}))? \+([0-9]{1,9})(?:,([0-9]{1,9}))? @@.*")
+SHA = re.compile(r"[0-9a-f]{40}")
+WHY = {
+    "R1": "holds a character outside printable ASCII",
+    "R2": "is not blank, a whole-line comment or a uses: line",
+    "R3": "does not pin a 40-hex commit SHA",
+    "R4": "has no tag comment after its SHA",
+    "R5": "does not name one plain tag in its comment",
+    "R6": "names an action that is not plain owner/repo[/dir] segments",
+    "R7A": "does not replace a uses: line of the same action at the same indentation",
+    "R7R": "is not replaced by a uses: line of the same action at the same indentation",
+    "R9": "holds ${{, the start of a GitHub expression",
+}
+
+class Bad(Exception):
+    pass
+
+def plain(text, seg):
+    return all(seg.fullmatch(s) for s in text.split("/"))
+
+def spaces(text, i):
+    while i < len(text) and text[i] == " ":
+        i += 1
+    return i
+
+def uses(text):
+    """(indent, dash, action, ref, comment) of a uses: line, comment None when there is none; or None."""
+    i = spaces(text, 0)
+    indent, rest, dash = text[:i], text[i:], ""
+    if rest.startswith("-"):
+        j = spaces(rest, 1)
+        if j == 1:
+            return None
+        dash, rest = rest[:j], rest[j:]
+    if not rest.startswith("uses:"):
+        return None
+    rest = rest[5:]
+    j = spaces(rest, 0)
+    if j == 0 or j == len(rest):
+        return None
+    rest = rest[j:]
+    k = rest.find(" ")
+    token, after = (rest, "") if k < 0 else (rest[:k], rest[k:])
+    after = after.lstrip(" ")
+    comment = None
+    if after:
+        if after[0] != "#":
+            return None
+        comment = after[1:].strip(" ")
+    action, _, ref = token.partition("@")
+    return (indent, dash, action, ref, comment)
+
+def blank_or_comment(text):
+    return text.strip(" ") == "" or text.lstrip(" ").startswith("#")
+
+SQ = chr(39)
+# The words of each refusal of a file read whole. The Rust gate (workflows_whole.rs) says the same.
+YWHY = {
+    "Control": "holds a control character, a Unicode line break or a replacement character",
+    "Marker": "is a YAML document marker or directive",
+    "Continues": "is indented past the key of the value before it, so it may go on from that value",
+    "NotEntry": "is not a plain mapping entry or sequence item",
+    "Quote": "holds a quoted string that does not end on its line",
+    "Flow": "holds a flow collection that does not close on its line",
+    "Indicator": "starts a value with an anchor, an alias, a tag or another YAML indicator",
+    "ColonInValue": "holds a colon and a space inside a value",
+    "Duplicate": "repeats a key of its mapping",
+    "Empty": "holds no YAML content: it is empty, or only blank lines and comments",
+    "Nesting": "does not line up with the levels above it",
+    "Differs": "has no counterpart in the other file: only blank lines, comments outside a block scalar and the uses: of a step may change",
+}
+
+class Odd(Exception):
+    """A file the whole-file reader refuses: the line (0 for the file) and the key of YWHY."""
+    def __init__(self, num, why):
+        Exception.__init__(self)
+        self.num, self.why = num, why
+
+def y_marker(text):
+    if text.startswith("%"):
+        return True
+    return any(text.startswith(m) and (len(text) == len(m) or text[len(m)] in " \t") for m in ("---", "..."))
+
+def y_key(body):
+    """(key, text after the colon) for KEY: or KEY: VALUE with KEY in [A-Za-z0-9_][A-Za-z0-9_.-]*, else None."""
+    end = 0
+    while end < len(body) and (body[end].isascii() and (body[end].isalnum() or body[end] == "_" or (end > 0 and body[end] in ".-"))):
+        end += 1
+    if end == 0 or not body.startswith(":", end):
+        return None
+    after = body[end + 1:]
+    return (body[:end], after) if after == "" or after.startswith(" ") else None
+
+def y_block_header(value):
+    return value[:1] in ("|", ">") and all(c in "0123456789-+" for c in value[1:])
+
+def y_tail(rest):
+    """What may follow a quoted scalar or a flow collection on its line: spaces, or a comment after a space."""
+    return rest.strip(" ") == "" or (rest.startswith(" ") and rest.lstrip(" ").startswith("#"))
+
+def y_quote_end(text, i):
+    """The index of the quote that closes the one at text[i], or -1."""
+    n, j = len(text), i + 1
+    if text[i] == chr(34):
+        while j < n:
+            if text[j] == "\\":
+                j += 2
+            elif text[j] == chr(34):
+                return j
+            else:
+                j += 1
+        return -1
+    while j < n:
+        if text[j] == SQ:
+            if j + 1 < n and text[j + 1] == SQ:
+                j += 2
+                continue
+            return j
+        j += 1
+    return -1
+
+def y_quoted(text):
+    end = y_quote_end(text, 0)
+    if end < 0 or not y_tail(text[end + 1:]):
+        raise Odd(0, "Quote")
+
+def y_flow(text):
+    """A flow collection that opens and closes on its line: brackets balanced outside quoted items, a quote
+    only where an item starts, no anchor, alias or tag, no comment before the close."""
+    depth, i, prev = 0, 0, ""
+    while i < len(text):
+        c = text[i]
+        if c in (chr(34), SQ):
+            end = y_quote_end(text, i) if prev in ("[", "{", ",", ":") else -1
+            if end < 0:
+                raise Odd(0, "Quote")
+            i, prev = end + 1, "x"
+            continue
+        if c in "[{":
+            depth, prev = depth + 1, c
+        elif c in "]}":
+            depth, prev = depth - 1, c
+            if depth == 0:
+                i += 1
+                break
+        elif c == "#" and text[i - 1] == " ":
+            raise Odd(0, "Flow")
+        elif c in "&*!":
+            raise Odd(0, "Indicator")
+        elif c != " ":
+            prev = c
+        i += 1
+    else:
+        raise Odd(0, "Flow")
+    if not y_tail(text[i:]):
+        raise Odd(0, "Flow")
+
+def y_plain(value):
+    if value[0] in "[]{}#&*!|>%@`,":
+        raise Odd(0, "Indicator")
+    if value in ("-", "?", ":") or value.startswith(("- ", "? ", ": ")):
+        raise Odd(0, "Indicator")
+    if ": " in value or value.endswith(":"):
+        raise Odd(0, "ColonInValue")
+
+def y_value(after):
+    """empty, block (a block scalar header) or scalar, for the text after a key or a dash; Odd for any value
+    that is not a block scalar, a quoted scalar or flow collection that ends on its line, or a plain scalar
+    that does so too."""
+    text = after.lstrip(" ")
+    if text == "" or text.startswith("#"):
+        return "empty"
+    if text[0] in (chr(34), SQ):
+        y_quoted(text)
+        return "scalar"
+    if text[0] in "[{":
+        y_flow(text)
+        return "scalar"
+    value = text.split(" #")[0].strip(" ")
+    if y_block_header(value):
+        return "block"
+    y_plain(value)
+    return "scalar"
+
+class YLine:
+    """A line of a file read whole: whether a block scalar holds it, and for an entry the keys and items above
+    it as (column, key), an item having key None."""
+    def __init__(self, in_block, path):
+        self.in_block, self.path = in_block, path
+
+def y_level(cols, col, typ, pend, num):
+    """Open or continue a level at column col, a map (typ map) or a sequence (typ seq). cols holds the open
+    levels as (column, typ). pend is the column of a key or dash whose value was empty on the line before,
+    else None. A line returns only to a column that is open (the first line of a block scalar opens its column
+    while the block lasts), a child is deeper than the key or dash that holds it and follows it with no
+    value, and a sequence shares the column of a map only right after that map key with no value."""
+    popped = False
+    while cols and cols[-1][0] > col:
+        cols.pop()
+        popped = True
+    if cols and cols[-1][0] == col:
+        top = cols[-1][1]
+        if top == typ:
+            return
+        if typ == "map":
+            cols.pop()
+            if cols and cols[-1] == (col, "map"):
+                return
+        elif pend == col:
+            cols.append((col, "seq"))
+            return
+        raise Odd(num, "Nesting")
+    if popped or (cols and pend is None):
+        raise Odd(num, "Nesting")
+    cols.append((col, typ))
+
+def y_scan(text):
+    """The lines of a file that has the plain shape, or Odd with the first line that breaks it. The shape: every
+    line outside a block scalar is blank, a comment, or one mapping entry or sequence item whose value is a
+    plain scalar, a quoted scalar, a flow collection or a block scalar header, on that line; one document (a
+    first line of --- alone is its start); no key twice in a mapping; no anchor, alias, tag or merge key; no
+    control character or Unicode line break."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    out, block, holder, stack, maps, content, started = [], None, None, [], [], 0, False
+    cols, pend, bind = [], None, None
+    for i, line in enumerate(lines):
+        num = i + 1
+        if any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F or c in "  ﻿�" for c in line):
+            raise Odd(num, "Control")
+        rest = line.lstrip(" ")
+        indent = len(line) - len(rest)
+        if block is not None:
+            if rest == "" or indent > block:
+                if rest != "":
+                    if bind is None:
+                        bind = indent
+                    elif indent < bind:
+                        raise Odd(num, "Nesting")
+                out.append(YLine(True, ()))
+                continue
+            block = None
+        if rest == "" or rest.startswith("#"):
+            out.append(YLine(False, ()))
+            continue
+        if y_marker(line):
+            if content == 0 and not started and line.rstrip(" ") == "---":
+                started = True
+                out.append(YLine(False, ()))
+                continue
+            raise Odd(num, "Marker")
+        if holder is not None and indent > holder:
+            raise Odd(num, "Continues")
+        holder = None
+        content += 1
+        col, body, dash, cur = indent, rest, None, pend
+        while body == "-" or body.startswith("- "):
+            while stack and (stack[-1][0] > col or (stack[-1][0] == col and stack[-1][1] is None)):
+                stack.pop()
+            while maps and maps[-1][0] > col:
+                maps.pop()
+            y_level(cols, col, "seq", cur, num)
+            cur = col
+            stack.append((col, None))
+            dash = col
+            after = body[1:]
+            trimmed = after.lstrip(" ")
+            col += 1 + len(after) - len(trimmed)
+            body = trimmed
+        try:
+            entry = y_key(body)
+            if body == "" or body.startswith("#"):
+                kind, owner = "empty", col
+            elif entry:
+                key, after = entry
+                while stack and stack[-1][0] >= col:
+                    stack.pop()
+                while maps and maps[-1][0] > col:
+                    maps.pop()
+                if maps and maps[-1][0] == col:
+                    if key in maps[-1][1]:
+                        raise Odd(num, "Duplicate")
+                    maps[-1][1].add(key)
+                else:
+                    maps.append((col, {key}))
+                y_level(cols, col, "map", cur, num)
+                stack.append((col, key))
+                kind, owner = y_value(after), col
+            elif dash is not None:
+                kind, owner = y_value(body), dash
+            else:
+                raise Odd(num, "NotEntry")
+        except Odd as e:
+            raise Odd(e.num or num, e.why)
+        pend = (dash if body == "" or body.startswith("#") else owner) if kind == "empty" else None
+        if kind == "block":
+            block, bind = owner, None
+        elif kind == "scalar":
+            holder = owner
+        out.append(YLine(False, tuple(stack)))
+    if content == 0:
+        raise Odd(0, "Empty")
+    return out
+
+def y_step_uses(path):
+    """jobs.JOB.steps[N].uses: a top-level jobs, a job, its steps, an item, and uses."""
+    return (len(path) == 5 and path[0] == (0, "jobs") and path[1][1] is not None and path[2][1] == "steps"
+            and path[3][1] is None and path[4][1] == "uses")
+
+def y_kept(text, scanned, changed):
+    """The lines that say something, as (number, text, changed): every line but a blank or comment
+    outside a block scalar. A changed uses: line of a step is reduced to its action."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    kept = []
+    for i, line in enumerate(lines):
+        s = scanned[i]
+        if not s.in_block and blank_or_comment(line):
+            continue
+        shown, u = line, uses(line)
+        if (i + 1) in changed and not s.in_block and y_step_uses(s.path) and u:
+            shown = u[0] + u[1] + "uses: " + u[2]
+        kept.append((i + 1, shown, (i + 1) in changed))
+    return kept
+
+def judge_whole(base, head, nums):
+    """None when the two files say the same but for blank lines and comments outside block scalars and the
+    uses: of steps, else (side, line, key of YWHY) for the first line that breaks it. nums holds the changed
+    line numbers of each side, True for the head."""
+    try:
+        before = y_scan(base)
+    except Odd as e:
+        return ("base", e.num, e.why)
+    try:
+        after = y_scan(head)
+    except Odd as e:
+        return ("head", e.num, e.why)
+    kb, kh = y_kept(base, before, nums[False]), y_kept(head, after, nums[True])
+    for i in range(max(len(kb), len(kh))):
+        if i < len(kb) and i < len(kh) and kb[i][1] == kh[i][1]:
+            continue
+        if i < len(kh) and (kh[i][2] or i >= len(kb) or not kb[i][2]):
+            return ("head", kh[i][0], "Differs")
+        return ("base", kb[i][0], "Differs")
+    return None
+
+def rebuild(patch, head):
+    """The file before the patch, rebuilt from the file at the head, or None when a line the patch shows
+    on the head side is not the line the head holds there."""
+    lines = head.split("\n")
+    eol = lines[-1] == ""
+    if eol:
+        lines.pop()
+    pl = patch.split("\n")
+    if pl and pl[-1] == "":
+        pl.pop()
+    base, pos, i, oldm, newm = [], 0, 0, False, False
+    while i < len(pl):
+        m = HUNK.fullmatch(pl[i])
+        if not m:
+            return None
+        old, oc = int(m.group(1)), int(m.group(2)) if m.group(2) is not None else 1
+        new, nc = int(m.group(3)), int(m.group(4)) if m.group(4) is not None else 1
+        first = new - 1 if nc > 0 else new
+        if first < pos or first > len(lines):
+            return None
+        base.extend(lines[pos:first])
+        pos = first
+        if len(base) != (old - 1 if oc > 0 else old):
+            return None
+        i += 1
+        last = None
+        while i < len(pl) and not pl[i].startswith("@@"):
+            sign, text = pl[i][:1], pl[i][1:]
+            i += 1
+            if sign == "\\":
+                if last is None:
+                    return None
+                oldm = oldm or last in ("-", " ")
+                newm = newm or last in ("+", " ")
+                continue
+            if sign not in ("+", "-", " "):
+                return None
+            if sign != "-":
+                if pos >= len(lines) or lines[pos] != text:
+                    return None
+                pos += 1
+            if sign != "+":
+                base.append(text)
+            last = sign
+    base.extend(lines[pos:])
+    if newm and eol:
+        return None
+    beol = (not oldm) if (oldm or newm) else eol
+    return "\n".join(base) + ("\n" if beol and base else "")
+
+def fault(sign, text):
+    """The rule a changed line breaks on its own, or None."""
+    if any(not (0x20 <= ord(c) < 0x7f) for c in text):
+        return "R1"
+    if "${{" in text:
+        return "R9"
+    if blank_or_comment(text):
+        return None
+    u = uses(text)
+    if u is None:
+        return "R2"
+    if sign == "+":
+        _, _, action, ref, comment = u
+        if len(action.split("/")) < 2 or not plain(action, ACTION_SEG):
+            return "R6"
+        if not SHA.fullmatch(ref):
+            return "R3"
+        if not comment:
+            return "R4"
+        if " " in comment or not plain(comment, REF_SEG):
+            return "R5"
+    return None
+
+def changes(patch):
+    """The changed lines of a patch as blocks: runs of (sign, number, text) with no context between."""
+    lines = patch.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    blocks, block, i = [], [], 0
+    while i < len(lines):
+        m = HUNK.fullmatch(lines[i])
+        if not m:
+            raise Bad()
+        old, oc = int(m.group(1)), int(m.group(2)) if m.group(2) is not None else 1
+        new, nc = int(m.group(3)), int(m.group(4)) if m.group(4) is not None else 1
+        i += 1
+        while oc > 0 or nc > 0:
+            if i >= len(lines):
+                raise Bad()
+            ln = lines[i]
+            i += 1
+            if ln.startswith("\\"):
+                continue
+            sign, text = ln[:1], ln[1:]
+            if sign == " ":
+                if block:
+                    blocks.append(block); block = []
+                old, new, oc, nc = old + 1, new + 1, oc - 1, nc - 1
+            elif sign == "-":
+                block.append(("-", old, text))
+                old, oc = old + 1, oc - 1
+            elif sign == "+":
+                block.append(("+", new, text))
+                new, nc = new + 1, nc - 1
+            else:
+                raise Bad()
+            if oc < 0 or nc < 0:
+                raise Bad()
+        while i < len(lines) and lines[i].startswith("\\"):
+            i += 1
+        if block:
+            blocks.append(block); block = []
+    return blocks
+
+def judge(blocks):
+    """The first line that breaks a rule, as (sign, number, text, rule), or None. Each line on its own
+    first, then the uses: lines of the block in pairs: the same action at the same indentation, in order."""
+    for block in blocks:
+        for sign, num, text in block:
+            r = fault(sign, text)
+            if r:
+                return (sign, num, text, r)
+        rem = [(n, t, uses(t)) for s, n, t in block if s == "-"]
+        add = [(n, t, uses(t)) for s, n, t in block if s == "+"]
+        rem = [(n, t, u[:3]) for n, t, u in rem if u]
+        add = [(n, t, u[:3]) for n, t, u in add if u]
+        for k in range(max(len(rem), len(add))):
+            if k < len(rem) and k < len(add) and rem[k][2] == add[k][2]:
+                continue
+            if k < len(add):
+                return ("+", add[k][0], add[k][1], "R7A")
+            return ("-", rem[k][0], rem[k][1], "R7R")
+    return None
+
+import urllib.parse
+try:
+    want = int(sys.argv[1])
+    heads = sys.argv[2:]
+    rows = rows_of(sys.stdin.read())
+except Exception:
+    sys.exit(1)
+nwf, nlines, pins, paths, whole = 0, 0, [], [], []
+for fn, prev, st, patch in rows:
+    if not (is_wf(fn) or (prev and is_wf(prev))):
+        continue
+    nwf += 1
+    shown = esc(fn) if not prev or prev == fn else "%s (from %s)" % (esc(fn), esc(prev))
+    if not is_yaml(fn) or (prev and not is_yaml(prev)):
+        print("kind=notyaml"); print("path=" + shown); sys.exit(3)
+    if st != "modified" or (prev and prev != fn):
+        print("kind=status"); print("path=" + shown); print("status=" + esc(st, 30)); sys.exit(3)
+    if patch is None:
+        print("kind=nopatch"); print("path=" + shown); sys.exit(3)
+    try:
+        blocks = changes(patch)
+    except Bad:
+        print("path=" + shown); sys.exit(7)
+    bad = judge(blocks)
+    if bad:
+        sign, num, text, rule = bad
+        print("kind=line"); print("path=" + shown); print("side=" + ("added" if sign == "+" else "removed"))
+        print("num=%d" % num); print("text=" + esc(sign + text)); print("why=" + WHY[rule]); sys.exit(3)
+    n = sum(len(b) for b in blocks)
+    if n == 0:
+        print("kind=noline"); print("path=" + shown); sys.exit(3)
+    nlines += n
+    paths.append(shown)
+    for block in blocks:
+        for sign, num, text in block:
+            u = uses(text) if sign == "+" else None
+            if u:
+                pins.append((u[2], u[3], u[4]))
+    whole.append((fn, shown, patch, blocks))
+shape(rows, want)
+if nwf == 0:
+    sys.exit(6)
+if heads:
+    if len(heads) != len(whole):
+        sys.exit(1)
+    for (fn, shown, patch, blocks), hp in zip(whole, heads):
+        with open(hp, "rb") as f:
+            head = f.read().decode("utf-8", errors="replace")
+        base = rebuild(patch, head)
+        if base is None:
+            print("path=" + shown); sys.exit(9)
+        nums = {True: set(), False: set()}
+        for block in blocks:
+            for sign, num, text in block:
+                nums[sign == "+"].add(num)
+        bad = judge_whole(base, head, nums)
+        if bad:
+            side, num, why = bad
+            print("kind=whole"); print("path=" + shown); print("side=" + side); print("num=%d" % num)
+            print("why=" + YWHY[why]); sys.exit(3)
+    sys.exit(0)
+print("files=%d" % len(rows)); print("wf=%d" % nwf); print("lines=%d" % nlines); print("paths=" + ", ".join(paths))
+for action, ref, tag in pins:
+    print("pin=%s\t%s\t%s" % (action, ref, tag))
+for fn, shown, _, _ in whole:
+    print("whole=%s\t%s" % (urllib.parse.quote(fn, safe="/"), shown))
+'
+# The changed paths of a pull request, for merge: `wf=PATH` for a file under .github/workflows/ (by its
+# name or its previous name), `other=PATH` for the names of every other file, and `odd=PATH` for any
+# name that is not plain printable ASCII, which is never also printed raw. $1 is changed_files. Exit 4 a
+# name listed twice, 5 a short list, 1 a list that could not be read.
+WORKFLOW_PY_PATHS='
+try:
+    want = int(sys.argv[1])
+    rows = rows_of(sys.stdin.read())
+except Exception:
+    sys.exit(1)
+shape(rows, want)
+for fn, prev, _, _ in rows:
+    names = [fn] + ([prev] if prev and prev != fn else [])
+    wf = [n for n in names if is_wf(n)]
+    if wf:
+        print("wf=" + esc(wf[0]))
+    for n in names:
+        if esc(n, len(n)) != n:
+            print("odd=" + esc(n))
+        elif not wf or (is_wf(n) and not is_yaml(n)):
+            print("other=" + n)
+'
+workflow_py() {  # $1 = the program, then its arguments; the file list is on stdin
+    local prog="$1"; shift
+    python3 -I -c "${APPROVE_PY_PRELUDE}${WORKFLOW_PY_COMMON}${prog}" "$@"
+}
+workflow_files() {  # $1 = pr, $2 = the program, $3 = changed_files
+    local json
+    json="$(gh api --paginate "repos/$REPO_SLUG/pulls/$1/files?per_page=100" 2>/dev/null)" || return 1
+    workflow_py "$2" "$3" <<<"$json" 2>/dev/null
+}
+
+cmd_verify_workflows() {
+    local pr="${1:?pr}" sha="${2:?head sha}"
+    pr="$(pr_or_die "$pr")" || exit 1
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] \
+        || die "the head sha must be 40 lower-case hex digits, not $(printf '%q' "${sha:0:64}")"
+    lease_gate "$pr" verify
+
+    # The pull request, as one REST read: its head and its file count come from one answer.
+    local facts head changed k v
+    facts="$(approve_facts "$pr")"
+    for k in head changed; do
+        v="$(grep -m1 "^$k=" <<<"$facts")" || die "could not read '$k' of #$pr from GitHub, so I will not verify its workflows"
+        printf -v "$k" '%s' "${v#*=}"
+    done
+    [ "$head" = "$sha" ] \
+        || die "the head of #$pr is ${head:0:8}, not ${sha:0:8}. It moved after you read it, or you read another pull request. No receipt was written; read it again."
+    [ "$changed" -gt 0 ] \
+        || die "GitHub reports no changed file for #$pr (changed_files is 0), which is not a diff to read; it may not be computed yet. No receipt was written."
+
+    # Every changed file, whole, and every changed line of every workflow file.
+    local json wout="" wrc=0
+    if json="$(gh api --paginate "repos/$REPO_SLUG/pulls/$pr/files?per_page=100" 2>/dev/null)"; then
+        wout="$(workflow_py "$WORKFLOW_PY_CHECK" "$changed" <<<"$json" 2>/dev/null)" || wrc=$?
+    else
+        wrc=1
+    fi
+    local wp; wp="$(sed -n 's/^path=//p' <<<"$wout")"
+    case "$wrc" in
+        0) ;;
+        3) case "$(sed -n 's/^kind=//p' <<<"$wout")" in
+               status) refuse3 "verify the workflows of" "$pr" "$wp is $(sed -n 's/^status=//p' <<<"$wout"), not modified.
+  A workflow file that is added, removed, renamed or copied, or whose mode changed, goes to a maintainer." ;;
+               notyaml) refuse3 "verify the workflows of" "$pr" "$wp is not a .yml or .yaml file.
+  A workflow receipt covers only those files. A maintainer reads this one." ;;
+               nopatch) refuse3 "verify the workflows of" "$pr" "GitHub sent no patch for $wp (a binary file, or a diff too large to show),
+  so its lines cannot be read. A maintainer reads it." ;;
+               noline) refuse3 "verify the workflows of" "$pr" "$wp changes no line GitHub shows, so what changed is its mode or nothing.
+  A maintainer reads it." ;;
+               *) refuse3 "verify the workflows of" "$pr" "$wp: the $(sed -n 's/^side=//p' <<<"$wout") line $(sed -n 's/^num=//p' <<<"$wout") $(sed -n 's/^why=//p' <<<"$wout"):
+    $(sed -n 's/^text=//p' <<<"$wout")
+  A workflow change passes only as blank lines, whole-line comments and uses: lines
+  pinned to a tagged commit. A maintainer reads this one." ;;
+           esac ;;
+        4) die "the changed files of #$pr name $(sed -n 's/^dup=//p' <<<"$wout") twice, so the pages overlapped and a file may be missing. No receipt was written." ;;
+        5) die "the changed files of #$pr came back incomplete (read $(sed -n 's/^got=//p' <<<"$wout"), GitHub counts $(sed -n 's/^want=//p' <<<"$wout"); it lists at most 3000), so I cannot say what it touches. No receipt was written." ;;
+        6) die "#$pr changes no file under .github/workflows/, so this verb has nothing to check. No receipt was written." ;;
+        7) die "the patch GitHub sent for $wp does not read as a unified diff, so I cannot say which lines it changes. No receipt was written." ;;
+        *) die "could not read the changed files of #$pr, so I cannot say what it touches. No receipt was written." ;;
+    esac
+    local nfiles nwf nlines paths pinlines npins
+    nfiles="$(sed -n 's/^files=//p' <<<"$wout")"; nwf="$(sed -n 's/^wf=//p' <<<"$wout")"
+    nlines="$(sed -n 's/^lines=//p' <<<"$wout")"; paths="$(sed -n 's/^paths=//p' <<<"$wout")"
+    pinlines="$(sed -n 's/^pin=//p' <<<"$wout")"
+    npins="$(grep -c '^pin=' <<<"$wout" || true)"
+    say "#$pr: head ${sha:0:8}, changed files read: $nfiles, workflow files: $nwf, changed workflow lines: $nlines, pins to check: $npins"
+
+    # Every pin the diff adds, against the tag its comment names, by the check verify-deps makes.
+    local checked=0 action pinsha tag
+    while IFS=$'\t' read -r action pinsha tag; do
+        [ -n "$action" ] || continue
+        check_action_pin "$action" "$pinsha" "$tag" tag
+        checked=$((checked+1))
+    done <<<"$pinlines"
+    [ "$checked" = "$npins" ] || die "the workflow check declared $npins action pin(s) and $checked were verified. No receipt was written: the check did not run."
+
+    # Every workflow file whole: the file at the head from GitHub, the file before the change rebuilt from
+    # it and the patch, and the plain-shape reader over both. A blank or comment line inside a run: | block,
+    # or a uses: line inside one, changes what the file says, and this is where it shows.
+    local wdir q shown nheads=0 hout hrc=0
+    local -a heads=()
+    wdir="$(mktemp -d)" || die "cannot create a scratch directory for the workflow files. No receipt was written."
+    _scratch_dirs+=("$wdir")
+    while IFS=$'\t' read -r q shown; do
+        [ -n "$q" ] || continue
+        nheads=$((nheads+1))
+        gh api -H "Accept: application/vnd.github.raw+json" "repos/$REPO_SLUG/contents/$q?ref=$sha" > "$wdir/$nheads" 2>/dev/null \
+            || die "could not read $shown at ${sha:0:8} from GitHub, so I cannot compare it with its base. No receipt was written."
+        heads+=("$wdir/$nheads")
+    done <<<"$(sed -n 's/^whole=//p' <<<"$wout")"
+    [ "$nheads" = "$nwf" ] \
+        || die "the workflow check named $nheads of $nwf workflow file(s) to read whole. No receipt was written: the check did not run."
+    hout="$(workflow_py "$WORKFLOW_PY_CHECK" "$changed" "${heads[@]}" <<<"$json" 2>/dev/null)" || hrc=$?
+    wp="$(sed -n 's/^path=//p' <<<"$hout")"
+    case "$hrc" in
+        0) ;;
+        3) local place hnum hside
+           hnum="$(sed -n 's/^num=//p' <<<"$hout")"; hside="$(sed -n 's/^side=//p' <<<"$hout")"
+           place="line $hnum at the $hside"
+           [ "$hnum" != 0 ] || place="the file at the $hside"
+           refuse3 "verify the workflows of" "$pr" "$wp: $place $(sed -n 's/^why=//p' <<<"$hout"); I read each file whole before a change counts.
+  A maintainer reads this one." ;;
+        9) die "the patch GitHub sent for $wp does not match the file at the head, so I cannot rebuild the file before it. No receipt was written." ;;
+        *) die "could not compare the workflow files of #$pr with their base. No receipt was written." ;;
+    esac
+
+    # A push while the files and the tags were read would make them describe another head.
+    local head_again; head_again="$(approve_facts "$pr" | sed -n 's/^head=//p')"
+    [ -n "$head_again" ] \
+        || die "could not read the head of #$pr again after its files, so I cannot say it did not move. No receipt was written."
+    [ "$head_again" = "$sha" ] \
+        || die "the head of #$pr moved while its files were being read (it was ${sha:0:8}, it is ${head_again:0:8}). No receipt was written; read it again."
+
+    mkdir -p "$RECEIPTS"
+    python3 - "$RECEIPTS/$pr.json" "$pr" "$sha" "$paths" "$nlines" "$checked" <<'PYEOF' \
+        || die "could not record the workflow receipt"
+import json, sys, datetime, getpass
+out, pr, head, files, lines, pins = sys.argv[1:7]
+json.dump({
+    "pr": int(pr), "head": head, "kind": "workflow",
+    "proof": (f"workflow change of blank lines, whole-line comments and action pins only: "
+              f"{lines} changed line(s) in {files}; {pins} action pin(s) verified against their tags"),
+    "files": files, "changed_lines": int(lines), "pins_verified": int(pins),
+    "recorded_at": datetime.datetime.now().astimezone().isoformat(),
+    "recorded_by": getpass.getuser(),
+}, open(out, "w"), indent=2)
+PYEOF
+    receipt_seal "$RECEIPTS/$pr.json"
+    say "workflow receipt recorded for #$pr at ${sha:0:8} ($nlines changed line(s) in $nwf workflow file(s), $checked pin(s) verified against their tags)"
+}
+
 _executed || return 0
 case "${1:-}" in
     receipt) shift; cmd_receipt "$@" ;;
@@ -2839,6 +4498,8 @@ case "${1:-}" in
     merge)   shift; cmd_merge "$@" ;;
     update)  shift; cmd_update "$@" ;;
     approve-runs) shift; cmd_approve_runs "$@" ;;
+    # A workflow change of blank lines, comments and action pins earns its own receipt.
+    verify-workflows) shift; cmd_verify_workflows "$@" ;;
     show)    shift; cmd_show "$@" ;;
-    *) printf 'usage: maintainer-merge {verify <pr> <sha> <test-filter> <sed-mutation> [suite]|verify-deps <pr> <sha>|verify-part <pr> <sha> <test-filter> <sed-mutation> <suite>|receipt <pr> <sha> <proof>|merge <pr>|update <pr>|approve-runs <pr> <sha>|show [pr]}\n' >&2; exit 64 ;;
+    *) printf 'usage: maintainer-merge {verify <pr> <sha> <test-filter> <sed-mutation> [suite]|verify-deps <pr> <sha>|verify-part <pr> <sha> <test-filter> <sed-mutation> <suite>|receipt <pr> <sha> <proof>|merge <pr>|update <pr>|approve-runs <pr> <sha>|verify-workflows <pr> <sha>|show [pr]}\n' >&2; exit 64 ;;
 esac

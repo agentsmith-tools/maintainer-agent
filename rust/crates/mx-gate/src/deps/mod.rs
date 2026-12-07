@@ -53,6 +53,7 @@ pub(crate) fn refusal_texts() -> Vec<String> {
     refusal::samples().into_iter().map(|(_, text)| text).collect()
 }
 pub use entry::{Wiring, record, run};
+pub(crate) use flow::check_tag_pin;
 pub use flow::{
     ClassifyLimit, DepsConfig, DepsFailure, DepsGh, DepsPorts, DepsVerified, ScriptPaths,
     lease_gate, verify_deps,

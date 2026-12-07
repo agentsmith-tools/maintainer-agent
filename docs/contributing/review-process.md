@@ -64,7 +64,10 @@ Steps 4 and 5 repeat until nothing blocks. Steps 6 to 9 follow once.
    profile (`profiles/*/deny.json`). Where a profile sets `APPROVE_RUNS=1`, the
    agent approves through `maintainer-merge approve-runs <pr> <sha>`, which refuses
    any pull request that touches `.github/**`, a build script, `.cargo/` or a
-   dependency manifest or lockfile, and leaves those runs to a maintainer.
+   dependency manifest or lockfile, and leaves those runs to a maintainer. It also
+   refuses while a workflow of the base branch names `pull_request_target` or
+   `workflow_run`, lacks a top-level `permissions:` block, or runs with a default token
+   that is not read-only.
 4. **Review.** You get one review at the head you pushed. The review names the
    head by its first eight characters, lists what we ran and what it printed, and
    marks each finding as blocking or optional (see
@@ -93,7 +96,8 @@ Steps 4 and 5 repeat until nothing blocks. Steps 6 to 9 follow once.
 
 We promise no turnaround. What we can state is how the machinery runs.
 
-The scheduled review is a systemd timer, `platform/linux/maintainer@magent-review.timer`.
+The scheduled review is a systemd timer, `maintainer@magent-review.timer`, that `install.sh`
+writes from `ONCALENDAR_review` in `profiles/magent/profile.env`.
 It fires once a day at 11:17 local time on the maintainer's host (with up to five
 minutes of random delay) and a second time at 16:17. The second slot is a retry:
 `MIN_HOURS_review` in `profiles/magent/profile.env` is 6, `run.sh` skips a task

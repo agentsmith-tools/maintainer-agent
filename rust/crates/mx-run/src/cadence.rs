@@ -11,12 +11,15 @@
 //! - `MAINTAINER_FORCE=1` (exactly `1`) turns the gate off.
 //! - A minimum that is unset, empty or the string `0` turns it off.
 //! - A task with no stamp has never run, so it runs.
-//! - The age is `(now - mtime) / 3600` in whole hours, truncated toward zero.
+//! - The age is `now - mtime` in seconds and the minimum is `MIN_HOURS * 3600` seconds (magent#361):
+//!   a whole-hour age read 1 at 1 h 56 m, so a 2 hour timer skipped on every other tick and ran
+//!   every 4 hours. The skip line still names the age in whole hours, truncated toward zero.
 //! - The task is skipped when `age < minimum`, and the skip line says so.
-//! - And only when the exact age, with the timer's `RandomizedDelaySec` added, is also short of
-//!   the minimum in seconds (magent#335): a timer fires that much early or late, and a task whose
-//!   `MIN_HOURS` equals its interval met a last success a few minutes short of it on every other
-//!   tick and skipped. A timer that cannot be read has a tolerance of 0, the gate as it was.
+//! - And only when the age, with the timer's tolerance added, is also short of the minimum
+//!   (magent#335, #361): a timer fires up to `RandomizedDelaySec` late and up to `AccuracySec`
+//!   beyond that, and a task whose `MIN_HOURS` equals its interval met a last success a few
+//!   minutes short of it on every other tick and skipped. A timer that cannot be read has a
+//!   tolerance of 0, the gate as it was.
 //! - A stamp whose mtime cannot be read counts as mtime 0, which is a very old
 //!   stamp.
 //!
@@ -103,15 +106,14 @@ pub fn decide(facts: &CadenceFacts, now: i64) -> Decision {
     if last > now {
         return Decision::Run;
     }
-    let age_hours = (now - last) / SECONDS_PER_HOUR;
-    // Whole hours are the cheap test and a skip has to survive the exact one. A minimum too big
-    // for the product saturates, which skips as the hour test does.
-    let exact_short = now - last + facts.tolerance < min_hours.saturating_mul(SECONDS_PER_HOUR);
-    if age_hours < min_hours && exact_short {
-        Decision::Skip { age_hours, min_hours }
-    } else {
-        Decision::Run
+    // Seconds, never whole hours (magent#361). A minimum too big for the product saturates, which
+    // skips as the bash does for any minimum a stamp cannot reach.
+    let min_secs = min_hours.saturating_mul(SECONDS_PER_HOUR);
+    let age = now - last;
+    if age >= min_secs || age.saturating_add(facts.tolerance) >= min_secs {
+        return Decision::Run;
     }
+    Decision::Skip { age_hours: age / SECONDS_PER_HOUR, min_hours }
 }
 
 /// The line `min_gate` prints when it skips, with its newline. `suffix` says
@@ -171,6 +173,43 @@ mod tests {
         // Exactly the delay short is on the line, and the line runs.
         assert_eq!(tolerant(21_600 - 300, 300), Decision::Run);
         assert_eq!(tolerant(21_600 - 240, 0), Decision::Skip { age_hours: 5, min_hours: 6 });
+    }
+
+    // magent#361: a 2 hour minimum read age 1 at 1 h 56 m, and the run after a late tick skipped.
+    // The jitter of the timer is RandomizedDelaySec 300 plus AccuracySec 60.
+    #[test]
+    fn a_two_hour_minimum_runs_at_one_hour_fifty_six_with_the_timers_jitter() {
+        let at = |seconds: i64, tolerance: i64| {
+            let mut facts = facts("2", aged(seconds));
+            facts.tolerance = tolerance;
+            decide(&facts, NOW)
+        };
+        assert_eq!(at(6960, 360), Decision::Run, "1 h 56 m with 360 s of jitter is on the line");
+        assert_eq!(at(6840, 360), Decision::Run, "exactly the jitter short runs");
+        assert_eq!(
+            at(6839, 360),
+            Decision::Skip { age_hours: 1, min_hours: 2 },
+            "one second beyond the jitter skips"
+        );
+        assert_eq!(at(6000, 360), Decision::Skip { age_hours: 1, min_hours: 2 });
+        assert_eq!(
+            at(6960, 0),
+            Decision::Skip { age_hours: 1, min_hours: 2 },
+            "an unreadable timer is a tolerance of 0: the plain test"
+        );
+    }
+
+    #[test]
+    fn the_age_is_compared_in_seconds_so_one_second_short_of_the_minimum_skips() {
+        assert_eq!(
+            decide(&facts("2", aged(7199)), NOW),
+            Decision::Skip { age_hours: 1, min_hours: 2 }
+        );
+        assert_eq!(decide(&facts("2", aged(7200)), NOW), Decision::Run);
+        assert_eq!(
+            decide(&facts("1", aged(3599)), NOW),
+            Decision::Skip { age_hours: 0, min_hours: 1 }
+        );
     }
 
     #[test]

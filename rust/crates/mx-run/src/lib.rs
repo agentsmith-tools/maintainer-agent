@@ -16,7 +16,10 @@
 //!   bytes. Each is tested without a process.
 //! - [`env`], [`exec`], [`host`], [`lock`], [`trap`] and [`tree`] are the places
 //!   the program meets the machine: the exported environment, the process ports,
-//!   `command -v`, descriptor 9, the exit trap and the tree it was installed into.
+//!   `command -v`, descriptors 9 and 8, the exit trap and the tree it was installed into.
+//! - [`limits`] is what the machine allows a run (magent#361): the catch-up offset, the host
+//!   slot a run queues on, the disk floor. It is pure, like [`cadence`]; the steps that use it
+//!   are in [`pass`].
 //! - [`pass`] is the lifecycle, step for step, with the line numbers of `run.sh`
 //!   in its comments.
 //!
@@ -31,6 +34,9 @@
 //! - `P2A-merge`: `$(cmd 2>&1)` reads standard output and then standard error
 //!   ([`exec`]).
 //! - `P2A-fd9`: descriptor 9 already in use is a refusal ([`lock`]).
+//! - `P361-fd8`: descriptor 8, the host slot, already in use is a refusal ([`lock`]). The bash
+//!   replaces it. Descriptor 9 is freed by starting again ([`reexec`]); nothing the suite knows
+//!   holds 8, so it has no restart.
 //! - `P2A-x1`: a `GH_TRIES` or `GH_BACKOFF` that is not a whole number refuses.
 //! - `P5B-1`: a helper, tool or agent that is a text file with no `#!` line runs as a
 //!   shell script, as bash starts it. The fix is in the process adapters of `mx-ports`,
@@ -43,6 +49,7 @@ pub mod exec;
 pub mod host;
 pub mod humanise;
 pub mod identity;
+pub mod limits;
 pub mod lock;
 pub mod pass;
 pub mod prompt;

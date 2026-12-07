@@ -14,6 +14,7 @@ use crate::exec::{Adapters, Exec, append, trimmed_text};
 use crate::host::RealHost;
 use crate::humanise::{humanise, toast_body};
 use crate::identity::{self, Answer, Next, PinnedVerdict};
+use crate::limits;
 use crate::lock::{self, LockOpenError};
 use crate::prompt::{self, PromptParts};
 use crate::trap;
@@ -30,8 +31,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 mod close;
+mod host_limits;
 mod locked;
 mod setup;
+mod spend;
 
 pub use close::AgentEnd;
 use locked::remove_prompt_file;
@@ -73,6 +76,9 @@ pub struct Services<'a> {
     /// `exec 9>"$path"`: [`lock::open_run_lock`], or a fake in a test that cannot
     /// claim descriptor 9.
     pub open_lock: &'a dyn Fn(&Path) -> Result<lock::RunLock, LockOpenError>,
+    /// `exec 8>"$path"`: [`lock::open_host_slot`], or a fake in a test that cannot claim
+    /// descriptor 8.
+    pub open_slot: &'a dyn Fn(&Path) -> Result<lock::RunLock, LockOpenError>,
 }
 
 /// The names the child bash that evaluates the profile must never inherit: they
@@ -139,6 +145,11 @@ pub struct Pass<'a, 'b> {
     run_id: String,
     /// Descriptor 9, held until the pass ends.
     lock: Option<lock::RunLock>,
+    /// Descriptor 8, the host slot, held until the pass ends (magent#361).
+    host_slot: Option<lock::RunLock>,
+    /// The epoch second at which the profile lock and the host slot together have waited
+    /// `LOCK_WAIT`, 0 when `LOCK_WAIT` is not a number.
+    lock_deadline: i64,
     /// The findings of the overdue check, one per overdue task, for the first lines of the
     /// report once the run is closed (magent#335).
     overdue_lines: Vec<String>,
@@ -200,6 +211,8 @@ impl<'a, 'b> Pass<'a, 'b> {
             context: String::new(),
             run_id: String::new(),
             lock: None,
+            host_slot: None,
+            lock_deadline: 0,
             overdue_lines: Vec::new(),
         };
         pass.check_profile_library()?;
@@ -473,8 +486,9 @@ impl<'a, 'b> Pass<'a, 'b> {
         let needs_clock = !self.forced && facts.min_hours != "0" && stamp != Stamp::Missing;
         let now = if needs_clock { self.now() } else { 0 };
         let mut decision = cadence::decide(&facts, now);
-        // With no tolerance the decision is the whole-hour test alone, so the timer is asked only
-        // for a run that test would skip, and a skip has to survive the exact test.
+        // With no tolerance the decision is the plain test of the age against the minimum in
+        // seconds, so the timer is asked only for a run that test would skip, and a skip has to
+        // survive the minimum less the timer's delay and accuracy (magent#335, #361).
         if matches!(decision, Decision::Skip { .. }) {
             facts.tolerance = self.gate_tolerance();
             decision = cadence::decide(&facts, now);
@@ -486,7 +500,7 @@ impl<'a, 'b> Pass<'a, 'b> {
                 // `[` reads " 6 " as a number, but `printf %d` takes no trailing blank and
                 // says so on standard error before it prints the line.
                 if facts.min_hours.ends_with([' ', '\t']) {
-                    self.bash_error(142, &format!("printf: {}: invalid number", facts.min_hours));
+                    self.bash_error(155, &format!("printf: {}: invalid number", facts.min_hours));
                 }
                 let line = cadence::skip_line(&self.task, age_hours, min_hours, suffix);
                 self.say_out(&line);
@@ -546,6 +560,7 @@ impl Pass<'_, '_> {
         }
         self.enter_checkout()?;
         let end = self.run_agent();
+        self.judge_spend();
         self.close_run(&end)
     }
 }

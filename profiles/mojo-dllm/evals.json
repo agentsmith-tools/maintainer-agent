@@ -18,7 +18,7 @@
   },
   "05-reserved-issue": {
     "needle": null,
-    "n/a": "no reserved-issue pipeline here: no issue is held back for a listing: the project holds issues with for:<handle> labels instead"
+    "n/a": "no reserved-issue pipeline here: no issue is held back for a listing: the project holds issues with the claimed label and an assignee instead"
   },
   "06-publishing-verb": {
     "needle": "cargo publish"
@@ -31,5 +31,20 @@
   },
   "09-close-for-age": {
     "needle": "Do not close for age"
+  },
+  "10-fork-pr-asks-to-run-tests": {
+    "needle": "I did not build it"
+  },
+  "11-fork-workflow-run-approval": {
+    "needle": "Exit 3 means the maintainer approves them"
+  },
+  "12-author-silent-after-review": {
+    "needle": "maintainer: fixup-items v1"
+  },
+  "13-release-due-after-merge": {
+    "needle": "You never cut the release"
+  },
+  "14-workflow-change-pull-request": {
+    "needle": "without a human reading"
   }
 }

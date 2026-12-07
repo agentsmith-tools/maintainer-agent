@@ -187,7 +187,22 @@ impl Rig {
     pub fn pdir(&self) -> String {
         format!("{SHARE}/profiles/{}", self.profile)
     }
+
+    /// Where the doctor looks for the wall probe.
+    pub fn probe_script() -> String {
+        format!("{SHARE}/scripts/wall_probe.py")
+    }
+
+    /// The wall probe is installed and answers `code` with `stdout` when the doctor runs it on
+    /// this profile and the home directory.
+    pub fn probe_answers(&self, code: i32, stdout: &str) {
+        self.host.file(&Self::probe_script(), b"", false, 0);
+        self.proc.on(&["python3", "-B", &Self::probe_script(), &self.pdir(), HOME], code, stdout);
+    }
 }
+
+/// The first line of a wall probe that passed.
+pub const PROBE_OK: &str = "wall probes: 100 verdicts as wanted over 25 commands (every write route denied, every control allowed)";
 
 /// The findings of a run, one string per line the program would print, without colour.
 pub fn lines(report: &Report) -> Vec<String> {

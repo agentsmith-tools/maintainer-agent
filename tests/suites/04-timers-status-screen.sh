@@ -24,19 +24,30 @@ make_stub loginctl 'echo yes'
 SYSTEMCTL_LOG="$stub_dir/systemctl.log"; : > "$SYSTEMCTL_LOG"
 PATH="$stub_dir:$PATH" HOME="$th" SYSTEMCTL_LOG="$SYSTEMCTL_LOG" "$root/install.sh" --timers >/dev/null 2>&1
 enabled=$(grep -c 'enable --now maintainer@' "$SYSTEMCTL_LOG" 2>/dev/null || echo 0)
-units_in_repo=$(find "$root/platform/linux" -name '*.timer' | wc -l)
+# The timers are written from the profiles (ONCALENDAR_<task>), so the number to expect is the
+# number of tasks the profiles list, counted here from TASKS and not from the lines that make
+# the timers.
+units_in_repo=0
+for pe in "$root"/profiles/*/profile.env; do
+    case "$pe" in */_template/*) continue ;; esac
+    units_in_repo=$((units_in_repo + $(sed -n 's/^TASKS="\(.*\)"/\1/p' "$pe" | wc -w)))
+done
 if [ "$enabled" = "$units_in_repo" ] && [ "$enabled" -gt 0 ]; then
     ok "--timers enabled all $enabled timer units"
 else
     bad "--timers enabled $enabled of $units_in_repo units"
 fi
+written=$(find "$th/.config/systemd/user" -name 'maintainer@*-*.timer' 2>/dev/null | wc -l)
+[ "$written" = "$units_in_repo" ] \
+    && ok "install wrote $written timer files, one per task of every profile" \
+    || bad "install wrote $written timer files for $units_in_repo tasks"
 grep -q "enable --now \*\.timer" "$SYSTEMCTL_LOG" && bad "--timers passed an unexpanded glob to systemctl" \
     || ok "--timers never passes a literal glob"
 [ -e "$th/.local/share/systemd/timers" ] && ok "a stamp is written before enabling (no catch-up storm)" \
     || bad "no stamp written; enabling fires every missed slot at once"
 
-# A checkout may carry timer units for profiles it does not deploy. Only the
-# deployed profile's units may be enabled; the others are reported and skipped.
+# A checkout holds only the profiles it deploys, and a timer is written for a task of one of
+# them. A checkout without the sysknife profile writes and enables no sysknife timer.
 timer_src="$stub_dir/timer-src"; timer_home="$stub_dir/timer-home"
 mkdir -p "$timer_src" "$timer_home"
 cp -r "$root/." "$timer_src/"
@@ -46,10 +57,10 @@ PATH="$stub_dir:$PATH" HOME="$timer_home" SYSTEMCTL_LOG="$SYSTEMCTL_LOG" \
     "$timer_src/install.sh" --timers > "$stub_dir/timer-filter.out" 2>&1
 if ! grep -q 'enable --now maintainer@sysknife-' "$SYSTEMCTL_LOG" \
     && [ "$(grep -c 'enable --now maintainer@magent-' "$SYSTEMCTL_LOG")" = 2 ] \
-    && grep -q 'skipped maintainer@sysknife-' "$stub_dir/timer-filter.out"; then
-    ok "--timers enables only deployed profiles and reports skipped profile units"
+    && [ -z "$(find "$timer_home/.config/systemd/user" -name 'maintainer@sysknife-*' 2>/dev/null)" ]; then
+    ok "--timers writes and enables timers only for the profiles the checkout holds"
 else
-    bad "--timers enabled an undeployed profile or failed to report skipped units: $(cat "$SYSTEMCTL_LOG")"
+    bad "--timers wrote or enabled a timer of a profile the checkout lacks: $(cat "$SYSTEMCTL_LOG")"
 fi
 
 # A profile named after a hyphenated repository: the task is the text after the
@@ -59,7 +70,6 @@ mkdir -p "$hy_src" "$hy_home"
 cp -r "$root/." "$hy_src/"
 rm -rf "$hy_src/.git" "$hy_src/profiles/sysknife"
 mv "$hy_src/profiles/magent" "$hy_src/profiles/my-repo"
-cp "$hy_src/platform/linux/maintainer@magent-review.timer" "$hy_src/platform/linux/maintainer@my-repo-review.timer"
 SYSTEMCTL_LOG="$stub_dir/systemctl-hy.log"; : > "$SYSTEMCTL_LOG"
 PATH="$stub_dir:$PATH" HOME="$hy_home" SYSTEMCTL_LOG="$SYSTEMCTL_LOG" \
     "$hy_src/install.sh" --timers > "$stub_dir/timer-hy.out" 2>&1
@@ -90,6 +100,95 @@ echo "== every command the prompt names is declared, and resolves =="
 # task of every profile: a stale name in the one prompt nobody assembled is the
 # case this exists for, and a second profile's prompts are no less able to name
 # a command that is gone.
+#
+# The hyphen rule reads the first word of a span, which is the program, and the
+# program exists. It cannot see `maintainer-merge verify-workflows` in a prompt
+# that ships before the gate has that verb, and the run then reports a verdict it
+# could not have obtained. So each loop below also reads the verb after the
+# program, and checks it against the verbs of the programs in the tree under
+# test: the usage line of maintainer-merge and of maintainer-repo, and the verb
+# table `maintainer --help` prints. All three are run, never grepped, so a tree
+# whose programs are not shell is held to the same list.
+vl="$stub_dir/verblint"; rm -rf "$vl"; mkdir -p "$vl/home" "$vl/state" "$vl/checkout" "$vl/profile"
+printf 'REPO_SLUG="o/r"\nGH_ACCOUNT="owner"\nPROD_GLOBS="bin/*"\n' > "$vl/profile/profile.env"
+cat > "$vl/verblint.py" <<'PYEOF'
+"""verblint.py verbs HELP MERGE_USAGE REPO_USAGE   print the verb table as JSON
+verblint.py lint VERBS.json FILE...               check every command a prompt gives
+
+A command is a program name that opens a backtick span, or a line of a fenced block,
+or follows `&&`, `;`, `|` or `$(` in either. Prose such as "the maintainer reads" is
+not a command, and neither is a span that names the program alone.
+
+Exit 0: every verb exists. Exit 1: a prompt names a verb its program lacks. Exit 2: the
+scan could not run, or it found no command of some program, which would be a pass that
+read nothing."""
+import json, re, sys
+
+PROGS = ("maintainer-merge", "maintainer-repo", "maintainer")
+
+
+def usage_verbs(text, prog):
+    m = re.search(r"usage: " + re.escape(prog) + r" \{(.*)\}", text)
+    if not m:
+        sys.exit(f"verblint: no usage line for {prog}")
+    return sorted({alt.split()[0] for alt in m.group(1).split("|") if alt.split()})
+
+
+def contexts(text):
+    out, fenced = [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        if fenced:
+            out.append(line.strip())
+        else:
+            out.extend(re.findall(r"`([^`\n]+)`", line))
+    return out
+
+
+CMD = re.compile(r"(?:^|&&|;|\|\||\||\$\()\s*(?:\$\s+)?(maintainer-merge|maintainer-repo|maintainer)\s+([a-z][a-z0-9-]*)(?![A-Za-z0-9_:<-])")
+
+if sys.argv[1] == "verbs":
+    help_text, merge_usage, repo_usage = (open(p).read() for p in sys.argv[2:5])
+    table = {"maintainer": sorted(set(re.findall(r"^\s+maintainer ([a-z][a-z0-9-]*)", help_text, re.M))),
+             "maintainer-merge": usage_verbs(merge_usage, "maintainer-merge"),
+             "maintainer-repo": usage_verbs(repo_usage, "maintainer-repo")}
+    if not all(table.values()):
+        sys.exit("verblint: a program printed no verbs")
+    print(json.dumps(table))
+    sys.exit(0)
+
+table = json.load(open(sys.argv[2]))
+seen = {p: 0 for p in PROGS}
+missing = []
+for path in sys.argv[3:]:
+    for ctx in contexts(open(path).read()):
+        for m in CMD.finditer(ctx):
+            prog, verb = m.group(1), m.group(2)
+            seen[prog] += 1
+            if verb not in table[prog]:
+                missing.append(f"  {prog} {verb} (in {path.rsplit('/', 1)[-1]}) is not a verb of {prog}")
+print("checked " + " ".join(f"{p}={seen[p]}" for p in PROGS))
+for line in missing:
+    print(line)
+if any(n == 0 for n in seen.values()):
+    print("  no command of one program was found, so this scan read nothing for it")
+    sys.exit(2)
+sys.exit(1 if missing else 0)
+PYEOF
+vl_run() { env -i HOME="$vl/home" PATH="$PATH" MAINTAINER_PROFILE=vl MAINTAINER_SLUG=o/r MAINTAINER_REPO="$vl/checkout" \
+    MAINTAINER_ACCOUNT=owner MAINTAINER_STATE="$vl/state" PROFILE_DIR="$vl/profile" PYTHONDONTWRITEBYTECODE=1 "$@"; }
+vl_run python3 "$root/bin/maintainer" --help > "$vl/help.txt" 2>&1; vl_help_rc=$?
+vl_run bash "$root/bin/maintainer-merge" no-such-verb > "$vl/merge.txt" 2>&1; vl_merge_rc=$?
+vl_run bash "$root/bin/maintainer-repo" no-such-verb > "$vl/repo.txt" 2>&1; vl_repo_rc=$?
+if [ "$vl_help_rc" = 0 ] && [ "$vl_merge_rc" = 64 ] && [ "$vl_repo_rc" = 64 ] \
+    && python3 "$vl/verblint.py" verbs "$vl/help.txt" "$vl/merge.txt" "$vl/repo.txt" > "$vl/verbs.json" 2>"$vl/verbs.err"; then
+    ok "the verbs of maintainer, maintainer-merge and maintainer-repo are read from the programs (rc $vl_help_rc, $vl_merge_rc, $vl_repo_rc)"
+else
+    bad "could not read the verbs of the three programs (rc $vl_help_rc, $vl_merge_rc, $vl_repo_rc): $(head -c 300 "$vl/verbs.err" 2>/dev/null)"
+    : > "$vl/verbs.json"
+fi
 for pe in "$root"/profiles/*/profile.env; do
   pf="$(basename "$(dirname "$pe")")"
   [ "$pf" = "_template" ] && continue
@@ -131,7 +230,40 @@ sys.exit(1 if undeclared or unused else 0)
 PYEOF
   ) && ok "$pf: every hyphenated name is declared, and none is padding" \
     || bad "$pf: an undeclared or unused name in its prompts (see above)"
+  vl_out="$(python3 "$vl/verblint.py" lint "$vl/verbs.json" "$stub_dir"/p-*.md 2>&1)"; vl_rc=$?
+  [ "$vl_rc" = 0 ] \
+    && ok "$pf: every verb its prompts give to maintainer, maintainer-merge and maintainer-repo exists ($(sed -n 's/^checked //p' <<<"$vl_out"))" \
+    || bad "$pf: a prompt names a verb its program lacks, or the scan read nothing (rc=$vl_rc): $(tr '\n' ' ' <<<"$vl_out" | cut -c1-300)"
 done
+# The scaffold profile is not assembled (its task list is a placeholder), and new
+# profiles are copied from it, so its source files are read directly.
+vl_out="$(python3 "$vl/verblint.py" lint "$vl/verbs.json" "$root"/profiles/_template/prompts/*.md 2>&1)"; vl_rc=$?
+[ "$vl_rc" = 0 ] \
+    && ok "_template: every verb its prompts give to maintainer, maintainer-merge and maintainer-repo exists ($(sed -n 's/^checked //p' <<<"$vl_out"))" \
+    || bad "_template: a prompt names a verb its program lacks, or the scan read nothing (rc=$vl_rc): $(tr '\n' ' ' <<<"$vl_out" | cut -c1-300)"
+# The scan has to be able to fail. A made-up verb after each program, one in a
+# fenced block and one after `&&`, must each be named, and a real verb, a bare
+# program name and prose that says "the maintainer" must not.
+cat > "$vl/control.md" <<'EOF'
+Run `maintainer-merge verify-dpes <pr> <sha>`, then `maintainer frobnicate`.
+Use `maintainer-repo fixup <pr> --dry-run` and `maintainer-merge` alone.
+The maintainer reads those files himself, and maintainer-merge refuses the rest.
+
+```sh
+maintainer-repo prune --dry-run
+maintainer-merge merge <pr> && maintainer-merge zap <pr>
+maintainer-repo released-check
+```
+EOF
+vl_out="$(python3 "$vl/verblint.py" lint "$vl/verbs.json" "$vl/control.md" 2>&1)"; vl_rc=$?
+if [ "$vl_rc" = 1 ] && [ "$(grep -c ' is not a verb of ' <<<"$vl_out")" = 4 ] \
+    && grep -q 'maintainer-merge verify-dpes' <<<"$vl_out" && grep -q 'maintainer frobnicate' <<<"$vl_out" \
+    && grep -q 'maintainer-merge zap' <<<"$vl_out" && grep -q 'maintainer-repo released-check' <<<"$vl_out" \
+    && ! grep -q 'fixup\|prune\|maintainer-merge merge' <<<"$vl_out"; then
+    ok "the verb scan names the four made-up verbs of a control prompt and none of its real ones"
+else
+    bad "the verb scan did not isolate the made-up verbs of its control prompt (rc=$vl_rc): $(tr '\n' ' ' <<<"$vl_out" | cut -c1-300)"
+fi
 
 echo "== the cadence gate holds a task that ran too recently =="
 # launchd cannot express "every N days" and cron's day-of-month stepping fires
@@ -174,9 +306,12 @@ sys.exit(0 if live < reh else 1)
 PYEOF
 # One assertion per verb. An alternation would let a lost rule hide behind one
 # that still matched, which is how a guard goes vacuous.
-for verb in "gh pr review" "gh pr comment" "gh issue comment" "gh issue create" "gh label" "gh api -X POST"; do
+for verb in "gh pr review" "gh pr comment" "gh issue comment" "gh issue create" "gh pr edit" "gh label create" \
+            "maintainer-merge merge" "maintainer-merge verify" "maintainer-merge update" "maintainer-merge approve-runs"; do
     grep -qF "Bash($verb:*)" "$reh" && ok "rehearsal blocks '$verb'" || bad "rehearsal does NOT block '$verb'"
 done
+# A wildcard verb is written without the :* suffix, so it has its own assertion.
+grep -qF "Bash(gh api -X*)" "$reh" && ok "rehearsal blocks 'gh api -X*'" || bad "rehearsal does NOT block 'gh api -X*'"
 grep -qF "Bash(/usr/bin/gh issue comment:*)" "$reh" && ok "rehearsal blocks the absolute spelling too" \
     || bad "rehearsal misses /usr/bin spellings"
 # The prompt must say so as well. A wall alone produces a confused run that
@@ -270,8 +405,17 @@ fi
 grep -rq '__[A-Z_]*__' "$np/profiles/demo" && bad "a placeholder survived scaffolding" || ok "every placeholder is substituted"
 grep -q 'REPO_SLUG="acme/widget"' "$np/profiles/demo/profile.env" && ok "the slug lands in profile.env" || bad "the slug did not substitute"
 tasks=$(sed -n 's/^TASKS="\(.*\)"/\1/p' "$np/profiles/demo/profile.env" | wc -w)
-made=$(find "$np/platform/linux" -name 'maintainer@demo-*.timer' | wc -l)
-check "one timer per task" "$made" "$tasks"
+# A scaffold writes the schedule into the profile and no unit file: install.sh renders the
+# timers from ONCALENDAR_<task>.
+made=$(grep -c '^ONCALENDAR_' "$np/profiles/demo/profile.env")
+check "one ONCALENDAR line per task" "$made" "$tasks"
+check "no timer file is written into the checkout" \
+    "$(find "$np/platform/linux" -name 'maintainer@demo-*.timer' | wc -l)" "0"
+np_home="$stub_dir/np-home"; mkdir -p "$np_home"
+SYSTEMCTL_LOG="$stub_dir/systemctl-np.log"; : > "$SYSTEMCTL_LOG"
+PATH="$stub_dir:$PATH" HOME="$np_home" SYSTEMCTL_LOG="$SYSTEMCTL_LOG" "$np/install.sh" >/dev/null 2>&1
+check "install renders one demo timer per task" \
+    "$(find "$np_home/.config/systemd/user" -name 'maintainer@demo-*.timer' | wc -l)" "$tasks"
 ( cd "$np" && ./new-profile.sh demo acme/widget /tmp/widget acmebot ) >/dev/null 2>&1 \
     && bad "new-profile overwrote an existing profile" || ok "new-profile refuses to overwrite"
 # The closing instructions must name commands that exist. They told the adopter
@@ -569,8 +713,10 @@ MAINTAINER_IN_RUN="other/review" PATH="$stub_dir:$PATH" \
 # D18) and refuses this one, so the block is source-coupled. The block after it makes the
 # same measurement through a shipped backend, and holds for any tree.
 if sc_case 4; then
-envh="$stub_dir/envrun"; mkdir -p "$envh/backends" "$envh/profiles/envp/prompts" "$envh/bin"
+envh="$stub_dir/envrun"; mkdir -p "$envh/backends" "$envh/profiles/envp/prompts" "$envh/bin" "$envh/scripts"
 cp "$root/lib/run.sh" "$envh/run.sh"; cp "$root/lib/profile.sh" "$envh/profile.sh"; cp "$root/lib/defaults.env" "$envh/defaults.env"
+# The spend guard is asked before any model task (magent#358): no script, no run.
+cp "$root/scripts/cost-guard.py" "$envh/scripts/cost-guard.py"
 cp "$root/lib/preamble-core.md" "$root/lib/prose-style.md" "$envh/"
 cat > "$envh/backends/envdump.sh" <<'BACKEND'
 backend_name() { printf 'envdump'; }
@@ -594,6 +740,9 @@ BACKEND="envdump"
 LOCK_WAIT=5
 REQUIRED_COMMANDS="gh"
 KNOWN_NAMES=""
+COST_RUN_MAX_USD=25
+COST_DAY_MAX_USD=200
+COST_MONTH_MAX_USD=2000
 ENVP
 printf '# task\n' > "$envh/profiles/envp/prompts/review.md"
 printf '# site\n' > "$envh/profiles/envp/prompts/common-preamble.md"

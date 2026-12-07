@@ -98,7 +98,16 @@ d="${CZ_CASE_DIR:?}/gh"
 line=""
 for a in "$@"; do line="$line$(printf '%q' "$a") "; done
 printf '%s\n' "${line% }" >> "$d/calls"
-case "${1:-} ${2:-}" in
+# The three reads of the workflow invariants (issue 333): the workflow directory of main, one workflow
+# file of it (a key per file name), and the default workflow token setting.
+key=""
+case "$*" in
+    "api repos/"*"/contents/.github/workflows?ref="*) key="wf-dir" ;;
+    "api -H Accept: application/vnd.github.raw+json repos/"*"/contents/.github/workflows/"*"?ref="*)
+        all="$*"; f="${all##*/workflows/}"; key="wf.${f%%\?*}" ;;
+    "api repos/"*"/actions/permissions/workflow") key="wf-token" ;;
+esac
+[ -n "$key" ] || case "${1:-} ${2:-}" in
     "auth switch") key="auth-switch" ;;
     "auth token")  key="auth-token" ;;
     "api user")    key="api-user" ;;
@@ -184,6 +193,11 @@ STUB
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${CZ_CASE_DIR:?}/calls/claude"
 if [ "${1:-}" = "--version" ]; then printf '2.0.0 (Claude Code)\nsecond line\n'; exit 0; fi
+# `claude auth status --json`, which scripts/cost-guard.py asks to learn how the login bills.
+if [ "${1:-} ${2:-} ${3:-}" = "auth status --json" ] && [ -e "$CZ_CASE_DIR/ans/claude-auth.rc" ]; then
+    [ -e "$CZ_CASE_DIR/ans/claude-auth.out" ] && cat "$CZ_CASE_DIR/ans/claude-auth.out"
+    exit "$(cat "$CZ_CASE_DIR/ans/claude-auth.rc")"
+fi
 printf 'claude %s\n' "$*" >> "$CZ_CASE_DIR/unplanned-tools"; exit 99
 STUB
 
@@ -411,7 +425,8 @@ dr_install() {
         _p="$(PATH=/usr/local/bin:/usr/bin:/bin type -P "$_t")" || continue
         ln -s "$_p" "$DR_TOOLS/$_t"
     done
-    mkdir -p "$pdir" "$DR_SHARE/backends" "$bin" "$CZ_STATE"
+    mkdir -p "$pdir" "$DR_SHARE/backends" "$DR_SHARE/scripts" "$bin" "$CZ_STATE"
+    cp "$MX_TREE/scripts/cost-guard.py" "$DR_SHARE/scripts/cost-guard.py"
     printf '#!/bin/sh\n' > "$DR_SHARE/run.sh"; chmod +x "$DR_SHARE/run.sh"
     printf '#!/bin/sh\n' > "$DR_SHARE/run-instance.sh"; chmod +x "$DR_SHARE/run-instance.sh"
     printf 'backend\n' > "$DR_SHARE/backends/claude.sh"
@@ -424,8 +439,31 @@ dr_install() {
     DR_P[STATE_DIR]="$CZ_STATE"
     DR_P[POST]=off
     DR_P[REQUIRED_COMMANDS]="gh git"
+    DR_P[COST_RUN_MAX_USD]=25
+    DR_P[COST_DAY_MAX_USD]=200
+    DR_P[COST_MONTH_MAX_USD]=2000
     dr_write_profile
+    # The doctor runs scripts/wall_probe.py on the profile. Every case answers it from a stub, as
+    # it answers gh and podman, because the real probe takes seconds and the doctor runs a
+    # hundred times in these cases. dr_real_probe puts the real scripts in place for the cases that
+    # need them; the table and the walls are probed in tests/suites/14-wall-write-routes.sh.
     printf '{}\n' > "$pdir/deny.json"
+    mkdir -p "$DR_SHARE/scripts"
+    cat > "$DR_SHARE/scripts/wall_probe.py" <<'STUBPY'
+import os, sys
+case = os.environ["CZ_CASE_DIR"]
+with open(case + "/calls/wall-probe", "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\n")
+key = case + "/ans/wall-probe"
+if not os.path.exists(key + ".rc"):
+    with open(case + "/unplanned-tools", "a") as log:
+        log.write("wall_probe.py " + " ".join(sys.argv[1:]) + "\n")
+    sys.exit(99)
+if os.path.exists(key + ".out"):
+    sys.stdout.write(open(key + ".out").read())
+sys.exit(int(open(key + ".rc").read()))
+STUBPY
+    : > "$CZ_CASE/calls/wall-probe"
     dr_settings "$pdir/settings.json" 120
     dr_settings "$pdir/settings-rehearsal.json" 120
 
@@ -453,6 +491,8 @@ dr_healthy_answers() {
     dr_ans sc-units "" 0
     dr_ans loginctl yes
     dr_ans podman-cold "" 0
+    dr_ans claude-auth '{"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "team"}' 0
+    dr_ans wall-probe "$DR_PROBE_OK" 0
 }
 # dr_iso_ago HOURS: the UTC time HOURS hours and 20 minutes ago, ISO 8601 with a
 # Z. Epoch arithmetic, because `date -d "N hours M minutes ago"` is not portable.
@@ -464,6 +504,18 @@ dr_runs() {
     local ts; ts="$(dr_iso_ago "$2")"
     printf '[{"workflowName":"%s","status":"%s","conclusion":"%s","createdAt":"%s","url":"https://example.invalid/run/%s"}]' \
         "${3:-CI}" "${4:-completed}" "$1" "$ts" "$2"
+}
+
+# The Spend section of a healthy deployment with no usage record anywhere: the login bills by a
+# subscription window, and each limit is set, with nothing to suggest a figure from.
+DR_BILLING_TEAM="billing: subscription window. cost_usd_estimate is Claude Code's own estimate at list prices and no invoice follows it, so the binding limit is the usage window and a stop on it classifies as transient"
+DR_NO_USAGE="no usage record exists under any profile's state directory, so nothing suggests a figure"
+dr_exp_spend() {
+    dr_exp_head "Spend"
+    dr_exp_ok "$DR_BILLING_TEAM"
+    dr_exp_ok "COST_RUN_MAX_USD=25.00 ($DR_NO_USAGE)"
+    dr_exp_ok "COST_DAY_MAX_USD=200.00 ($DR_NO_USAGE)"
+    dr_exp_ok "COST_MONTH_MAX_USD=2000.00 ($DR_NO_USAGE)"
 }
 
 # dr_exp_healthy [quick]: the whole stdout of a doctor run on the healthy
@@ -481,10 +533,12 @@ dr_exp_healthy() {
     dr_exp_ok "deny wall generated, 120 rules"
     dr_exp_ok "credential Read rules use the home-relative form that actually denies"
     dr_exp_ok "rehearsal wall present, 120 rules (POST=off posts nothing)"
+    dr_exp_ok "$DR_PROBE_OK"
     dr_exp_head "Backend"
     dr_exp_ok "flock on PATH"
     dr_exp_ok "backend 'claude' installed"
     dr_exp_ok "claude on PATH (2.0.0 (Claude Code))"
+    dr_exp_spend
     dr_exp_head "Commands the prompts tell the agent to run"
     dr_exp_ok "gh resolves"
     dr_exp_ok "git resolves"
@@ -518,7 +572,22 @@ dr_exp_healthy() {
     dr_exp_ok "every task has completed since its last failure"
     printf '%s\n' "" "${DR_ESC}[1mDeployed code${DR_ESC}[0m"
     dr_exp_ok "deployed code is that tree's HEAD ($DR_SHORT)"
-    if [ "${1:-}" = quick ]; then dr_exp_sum 31 1 0; else dr_exp_sum 33 0 0; fi
+    if [ "${1:-}" = quick ]; then dr_exp_sum 36 1 0; else dr_exp_sum 38 0 0; fi
+}
+
+# The line the stub probe prints for a wall that passes, and the line the doctor then shows.
+DR_PROBE_OK="wall probes: 100 verdicts as wanted over 25 commands (every write route denied, every control allowed)"
+
+# dr_real_probe: the real wall_probe.py, renderer and magent profile files in the case's share,
+# so a doctor run probes a real wall.
+dr_real_probe() {
+    local pdir="$DR_SHARE/profiles/$DR_PROFILE"
+    cp "$MX_TREE/profiles/$DR_PROFILE/deny.json" "$pdir/deny.json"
+    cp "$MX_TREE/profiles/$DR_PROFILE/opencode.json" "$pdir/opencode.json"
+    cp "$MX_TREE/scripts/wall_probe.py" "$MX_TREE/scripts/render-settings.py" "$DR_SHARE/scripts/"
+    # The installed walls the backends read, rendered the way ./install.sh renders them.
+    python3 -B "$DR_SHARE/scripts/render-settings.py" "$pdir" "$DR_HOME" >/dev/null \
+        || { echo "characterization: render-settings.py failed in dr_real_probe" >&2; exit 2; }
 }
 
 # dr_tree PARTS...: a copy of the program files in $CZ_CASE/tree, so a case can

@@ -1,5 +1,5 @@
-  wrote maintainer@beta-2-review.timer
-  wrote maintainer@beta-2-issues.timer
+  scheduled review at 09:17 (ONCALENDAR_review in profiles/beta-2/profile.env)
+  scheduled issues at 10:17 (ONCALENDAR_issues in profiles/beta-2/profile.env)
 
   profiles/beta-2/ is ready. Three things before the first run:
 

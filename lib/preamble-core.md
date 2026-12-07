@@ -106,7 +106,8 @@ pin lines, and the three-way merge keeps the newer pin.
 ```sh
 git diff main...pr                   # three dots: from the merge base, what the PR did
 git log -S'<the line>' -- <path>     # who actually introduced it
-git merge <pr> && grep ... <path>    # what the merged tree really contains
+git grep -n '<the line>' "$(git merge-tree --write-tree main pr)" -- <path>
+                                     # what the merged tree really contains, without merging
 ```
 
 Before you write that a diff removes, downgrades or reverts something, check
@@ -151,12 +152,13 @@ Measured on 2026-09-04. Five contributors held claimed issues with no assignee.
 reads as "GitHub does not allow assigning outside contributors". One sentence
 from being published. The operation was tried instead:
 
-    gh api -X POST repos/OWNER/REPO/issues/336/assignees -f 'assignees[]=USER'
-    {"assignees":["USER"]}
+    maintainer assign 336 USER
+    #336 assigned to USER
 
 It works for anyone who has commented on the issue. `/assignees/{user}` answers
 "is this a collaborator", which is a different question, and its name does not
-say so.
+say so. `maintainer assign` makes the REST call for you and reads the assignee
+list back, so a name GitHub dropped is reported instead of claimed.
 
 So: when an operation is cheap and reversible, run it rather than asking whether
 you may. A probe answers the question the API author chose to expose, and a
@@ -173,7 +175,8 @@ When somebody says they are taking an issue, that is a commitment made in
 public, and other contributors read it and stay off the issue.
 
 **Record it where the platform can see it.** The label alone is invisible to
-their dashboard and to `assignee:@me`. Apply the claim label *and* assign them.
+their dashboard and to `assignee:@me`. Run `maintainer assign <issue> <user>`: it
+will assign them, read the list back, and only then apply the claim label.
 
 **Never close a claimed issue with somebody else's work.** On 2026-09-04 a
 contributor was told "it is yours", the label went on, and ten hours later a
@@ -186,7 +189,8 @@ assignee, and the marker `<!-- maintainer: claim-released -->` at the end of
 that comment. A release and an offer are the same sentence addressed to the same
 person on the same thread, and the marker is the only thing that tells them
 apart. Without it the tooling reads your release as an offer and holds the issue
-out of the pool.
+out of the pool. `maintainer release <issue> <user> "<reason>"` does all three
+and reads each back; your wall denies `gh issue edit`, so there is no other way.
 
 Check `maintainer claims` and `maintainer offers` before acting on any of this.
 Both compute what the rules used to ask you to remember.

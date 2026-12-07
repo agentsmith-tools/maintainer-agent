@@ -37,10 +37,22 @@ def checks_json():
 
 
 def gh_stub(pr, head, state, review, login, login_rc, checks, checks_rc, merge_rc):
+    # Issue 331: the author (somebody else), the reviews (the gate account approved the head) and the
+    # classic protection of main. A third of the pull requests, by number so no draw moves the seed,
+    # sit on a base that requires one approving review; the rest on an unprotected one, where
+    # reviewDecision stays empty whoever approved.
+    if pr % 3 == 0:
+        prot = "echo '{\"required_pull_request_reviews\":{\"required_approving_review_count\":1},\"enforce_admins\":{\"enabled\":false}}'"
+    else:
+        prot = "echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1"
+    review_row = '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"' + head + '"}'
     return f"""mx_stub gh <<'STUB'
 case "$*" in
   *'auth switch'*) exit 0 ;;
   *'api user'*) {'exit ' + str(login_rc) if login_rc else "echo '" + login + "'"} ;;
+  *'--json author --jq .author.login') echo alice ;;
+  *'/branches/main/protection') {prot} ;;
+  *'/reviews --jq .[]') echo '{review_row}' ;;
   *headRefOid*) echo '{head}' ;;
   *baseRefName*) echo main ;;
   *mergeStateStatus*) echo '{state}' ;;
@@ -48,6 +60,8 @@ case "$*" in
   *closingIssuesReferences*) ;;
   *'pr checks'*) printf '%s\\n' '{checks}'; exit {checks_rc} ;;
   *'pr merge'*) echo 'stub gh: pr merge ran'; exit {merge_rc} ;;
+  *'/files?'*) echo '[{{"filename":"bin/a","status":"modified"}}]' ;;
+  *'api repos/o/r/pulls/'*) echo '{{"head":{{"sha":"{head}"}},"changed_files":1}}' ;;
 esac
 STUB
 """
@@ -568,6 +582,9 @@ def partial_receipt_scenario(i, rnd2):
         s.append("sed -i 's/units_run/units_ran/' \"$MX_STATE/receipts/%d.json\"" % pr)
     gh = [
         "mx_stub gh <<STUB", 'case "\\$*" in', "  *'auth switch'*) exit 0 ;;", "  *'api user'*) echo testuser ;;",
+        "  *'--json author --jq .author.login') echo alice ;;",
+        "  *'/branches/main/protection') echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1 ;;",
+        "  *'/reviews --jq .[]') echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"$C_HEAD\"}' ;;",
         "  *'--json files'*) %s; exit %d ;;" % (("printf '%s\\n' " + " ".join("'%s'" % p for p in paths)) if paths else "true", files_rc),
         "  *headRefOid*) echo $C_HEAD ;;", "  *baseRefName*) echo main ;;", "  *mergeStateStatus*) echo %s ;;" % state,
         "  *reviewDecision*) echo %s ;;" % review, "  *closingIssuesReferences*) ;;",

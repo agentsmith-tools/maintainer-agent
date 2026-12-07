@@ -7,7 +7,7 @@ use mx_suite::{SuiteName, SuiteNameError, TestFilter, TestFilterError};
 use thiserror::Error;
 
 /// The line the bash prints on standard error for no subcommand or an unknown one, exit 64.
-pub const USAGE: &str = "usage: maintainer-merge {verify <pr> <sha> <test-filter> <sed-mutation> [suite]|verify-deps <pr> <sha>|verify-part <pr> <sha> <test-filter> <sed-mutation> <suite>|receipt <pr> <sha> <proof>|merge <pr>|update <pr>|approve-runs <pr> <sha>|show [pr]}";
+pub const USAGE: &str = "usage: maintainer-merge {verify <pr> <sha> <test-filter> <sed-mutation> [suite]|verify-deps <pr> <sha>|verify-part <pr> <sha> <test-filter> <sed-mutation> <suite>|receipt <pr> <sha> <proof>|merge <pr>|update <pr>|approve-runs <pr> <sha>|verify-workflows <pr> <sha>|show [pr]}";
 
 /// One parsed subcommand. Every number, head, filter, expression and suite name is checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +33,9 @@ pub enum Command {
     Update { pr: PrNumber },
     /// `approve-runs <pr> <sha>`.
     ApproveRuns { pr: PrNumber, sha: Sha40 },
+    /// `verify-workflows <pr> <sha>`. It reads tags through a [`crate::deps::Net`], so `app::run` calls
+    /// [`crate::Gate::verify_workflows`] with one; [`crate::Gate::run`] refuses it.
+    VerifyWorkflows { pr: PrNumber, sha: Sha40 },
     /// `show [pr]`.
     Show { pr: Option<PrNumber> },
 }
@@ -106,6 +109,12 @@ impl Exit {
 impl From<&GateDecision> for Exit {
     fn from(decision: &GateDecision) -> Self {
         Self::die(decision.exit_code(), &decision.to_string())
+    }
+}
+
+impl From<&crate::OwnRefusal> for Exit {
+    fn from(refusal: &crate::OwnRefusal) -> Self {
+        Self::die(refusal.exit_code(), &refusal.to_string())
     }
 }
 
@@ -200,6 +209,13 @@ pub fn parse_command(args: &[String]) -> Result<Command, CommandError> {
         "approve-runs" => {
             let (pr, sha) = (need(rest, 1, "pr")?, need(rest, 2, "head sha")?);
             Ok(Command::ApproveRuns {
+                pr: pr_of(pr)?,
+                sha: Sha40::parse(sha, crate::app::shell_quote).map_err(CommandError::Approve)?,
+            })
+        }
+        "verify-workflows" => {
+            let (pr, sha) = (need(rest, 1, "pr")?, need(rest, 2, "head sha")?);
+            Ok(Command::VerifyWorkflows {
                 pr: pr_of(pr)?,
                 sha: Sha40::parse(sha, crate::app::shell_quote).map_err(CommandError::Approve)?,
             })
@@ -368,13 +384,40 @@ mod tests {
 
     #[test]
     fn approve_runs_is_in_the_usage_line_and_parses_a_number_and_a_full_head() {
-        assert!(USAGE.contains("update <pr>|approve-runs <pr> <sha>|show [pr]"), "{USAGE}");
+        assert!(USAGE.contains("update <pr>|approve-runs <pr> <sha>|"), "{USAGE}");
         let Command::ApproveRuns { pr, sha } =
             parse_command(&args(&["approve-runs", "7", SHA40])).unwrap()
         else {
             panic!()
         };
         assert_eq!((pr.as_arg(), sha.as_str()), ("7", SHA40));
+    }
+
+    #[test]
+    fn verify_workflows_is_in_the_usage_line_and_parses_as_approve_runs_does() {
+        assert!(USAGE.contains("|verify-workflows <pr> <sha>|show [pr]}"), "{USAGE}");
+        let Command::VerifyWorkflows { pr, sha } =
+            parse_command(&args(&["verify-workflows", "7", SHA40])).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((pr.as_arg(), sha.as_str()), ("7", SHA40));
+        for (list, want) in [
+            (&["verify-workflows"][..], "1: pr"),
+            (&["verify-workflows", "7"], "2: head sha"),
+            (
+                &["verify-workflows", "7x", "abc"],
+                "pull request must be a positive integer, not '7x'",
+            ),
+            (
+                &["verify-workflows", "7", "abc1234"],
+                "the head sha must be 40 lower-case hex digits, not abc1234",
+            ),
+        ] {
+            let error = parse_command(&args(list)).unwrap_err();
+            assert_eq!(error.to_string(), want, "{list:?}");
+            assert_eq!(error.exit_code(), 1);
+        }
     }
 
     #[test]

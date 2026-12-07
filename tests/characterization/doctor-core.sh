@@ -23,7 +23,7 @@ case_healthy_report() {
     cz_expect_stdout "$(dr_exp_healthy)"
     cz_expect_stderr_empty
 }
-dr_case "report: a healthy deployment prints every section, 33 ok, and exits 0" case_healthy_report
+dr_case "report: a healthy deployment prints every section, 34 ok, and exits 0" case_healthy_report
 
 case_healthy_gh_calls() {
     dr_install
@@ -70,7 +70,7 @@ case_warnings_exit_zero() {
     dr_p_unset POST
     dr_doctor
     cz_expect_rc 0
-    dr_summary 32 1 0
+    dr_summary 37 1 0
 }
 dr_case "exit: warnings alone leave the exit code 0" case_warnings_exit_zero
 
@@ -79,7 +79,7 @@ case_failure_exit_one() {
     chmod -x "$DR_SHARE/run.sh"
     dr_doctor
     cz_expect_rc 1
-    dr_summary 32 0 1
+    dr_summary 37 0 1
 }
 dr_case "exit: one failure makes the exit code 1" case_failure_exit_one
 
@@ -125,7 +125,7 @@ case_name_plain_chars() {
     cz_expect_rc 0
     dr_has_finding ok "profile 'my-prof.v2_x' present"
     dr_has_finding warn "no timers for my-prof.v2_x" "./install.sh --timers"
-    dr_summary 32 1 0
+    dr_summary 37 1 0
 }
 dr_case "profile name: letters, digits, dot, underscore and hyphen are accepted" case_name_plain_chars
 
@@ -143,12 +143,14 @@ dr_case "profile name: two deployed profiles and none named is refused on stderr
 
 case_two_profiles_named() {
     dr_install
-    mkdir -p "$DR_SHARE/profiles/other"; : > "$DR_SHARE/profiles/other/profile.env"
+    # A profile with a state directory: the spend check reads every deployed profile's, and refuses
+    # to count a profile it cannot find one for (doctor-cost.sh pins that refusal).
+    mkdir -p "$DR_SHARE/profiles/other"; printf 'STATE_DIR="%s"\n' "$CZ_CASE/other-state" > "$DR_SHARE/profiles/other/profile.env"
     cz_set MAINTAINER_PROFILE magent
     dr_doctor
     cz_expect_rc 0
     dr_has_finding ok "profile 'magent' present"
-    dr_summary 33 0 0
+    dr_summary 38 0 0
 }
 dr_case "profile name: MAINTAINER_PROFILE picks one of two deployed profiles" case_two_profiles_named
 
@@ -165,10 +167,11 @@ case_none_deployed() {
     dr_has_finding fail "the profile names no REPO_PATH" "set it in profiles/(none deployed)/profile.env"
     dr_has_finding warn "no timers for (none deployed)" "./install.sh --timers"
     dr_has_finding fail "the profile names no STATE_DIR" "set it in profiles/(none deployed)/profile.env"
+    dr_has_finding fail "the profile names no STATE_DIR, so its spend cannot be counted" "set it in profiles/(none deployed)/profile.env"
     dr_has_finding fail "maintainer is named in the prompts and is NOT on PATH" "install it, or remove it from the prompts and REQUIRED_COMMANDS"
-    dr_summary 16 3 7
+    dr_summary 16 3 8
 }
-dr_case "profile name: with no profile deployed the report names '(none deployed)' and counts 16 ok, 3 warn, 7 FAIL" case_none_deployed
+dr_case "profile name: with no profile deployed the report names '(none deployed)' and counts 16 ok, 3 warn, 8 FAIL" case_none_deployed
 
 case_no_profile_sh() {
     dr_install
@@ -198,7 +201,7 @@ case_defaults_deployed() {
     dr_run "$CZ_CASE/tree/bin/maintainer-doctor"
     cz_expect_rc 0
     dr_has_finding ok "deny wall generated, 120 rules"
-    dr_summary 33 0 0
+    dr_summary 38 0 0
 }
 dr_case "refusal: defaults.env is read from the deployed share when the tree has none" case_defaults_deployed
 
@@ -325,7 +328,7 @@ case_wall_invalid() {
     cz_expect_rc 1
     dr_has_finding fail "deny wall is not valid JSON" "reinstall"
     dr_has_finding fail "no Read(~/...) rule; credential paths are not protected" "check credential_paths in deny.json and re-run ./install.sh"
-    dr_summary 31 0 2
+    dr_summary 36 0 2
 }
 dr_case "profile: an unparseable settings.json fails twice, as invalid JSON and as lacking Read(~/" case_wall_invalid
 
@@ -403,6 +406,112 @@ case_rehearsal_invalid() {
     dr_has_finding ok "rehearsal wall present,  rules (POST=off posts nothing)"
 }
 dr_case "profile: an unparseable rehearsal wall still prints ok, with an empty rule count (pins current behaviour)" case_rehearsal_invalid
+
+# --- the wall probe ---------------------------------------------------------------
+
+case_probe_ok() {
+    dr_install
+    dr_doctor
+    cz_expect_rc 0
+    dr_has_finding ok "$DR_PROBE_OK"
+    dr_expect_calls wall-probe "$DR_SHARE/profiles/magent $DR_HOME"
+}
+dr_case "wall probe: a passing probe prints its own line as ok and is asked about the installed profile and \$HOME" case_probe_ok
+
+case_probe_red() {
+    dr_install
+    dr_ans wall-probe "$(printf 'wall probes: 4 of 8964 verdicts wrong; first: live wall allowed (wanted deny): gh api graphql\ntable rows with a wrong verdict: 1\n  row: gh api graphql')" 1
+    dr_doctor
+    cz_expect_rc 1
+    dr_has_finding fail "wall probes: 4 of 8964 verdicts wrong; first: live wall allowed (wanted deny): gh api graphql" \
+        "fix deny.json in the repository, then re-run ./install.sh"
+    dr_lacks "row:"
+    dr_summary 37 0 1
+}
+dr_case "wall probe: exit 1 is a failure that shows the first line only and names the fix" case_probe_red
+
+case_probe_cannot_run() {
+    dr_install
+    dr_ans wall-probe "wall probes could not run: deny.json renders no wall" 2
+    dr_doctor
+    cz_expect_rc 1
+    dr_has_finding fail "wall probes could not run: deny.json renders no wall" \
+        "re-run ./install.sh; if it persists, compare deny.json with profiles/_template/deny.json"
+}
+dr_case "wall probe: exit 2 is a failure with its own fix" case_probe_cannot_run
+
+case_probe_other_exit() {
+    dr_install
+    dr_ans wall-probe "Traceback (most recent call last):" 1
+    dr_ans_rc wall-probe 3
+    dr_doctor
+    cz_expect_rc 1
+    dr_has_finding fail "wall probes could not run (exit 3): Traceback (most recent call last):" \
+        "python3 -B $DR_SHARE/scripts/wall_probe.py $DR_SHARE/profiles/magent \$HOME"
+}
+dr_case "wall probe: any other exit status is a failure that prints the command to run by hand" case_probe_other_exit
+
+case_probe_script_missing() {
+    dr_install
+    rm -f "$DR_SHARE/scripts/wall_probe.py"
+    dr_doctor
+    cz_expect_rc 1
+    dr_has_finding fail "scripts/wall_probe.py is not installed; the wall cannot be probed" "./install.sh"
+    dr_expect_calls wall-probe
+}
+dr_case "wall probe: a deployment without the probe script fails instead of skipping the check" case_probe_script_missing
+
+case_probe_no_deny_json() {
+    dr_install
+    rm -f "$DR_SHARE/profiles/magent/deny.json"
+    dr_doctor
+    cz_expect_rc 1
+    dr_expect_calls wall-probe
+}
+dr_case "wall probe: a profile with no deny.json is not probed, and fails on the missing file alone" case_probe_no_deny_json
+
+# The two cases below run the real probe on the real magent profile, so a doctor that stopped
+# calling it, or a probe that stopped reading what the doctor hands it, goes red here.
+case_probe_real_green() {
+    dr_install
+    dr_real_probe
+    dr_doctor
+    cz_expect_rc 0
+    grep -Eq "^  .*ok.*    wall probes: [0-9]+ verdicts as wanted over [0-9]+ commands(, [0-9]+ more on the deployed settings)? \(every write route denied, every control allowed\)$" "$CZ_CASE/stdout" \
+        || cz_note_fail "no passing wall-probe line in stdout: $(tr '\n' '|' < "$CZ_CASE/stdout" | tr -d "$DR_ESC" | cut -c1-260)"
+    dr_summary 38 0 0
+}
+dr_case "wall probe: the real probe passes on the real magent profile" case_probe_real_green
+
+case_probe_real_red() {
+    dr_install
+    dr_real_probe
+    python3 - "$DR_SHARE/profiles/magent/deny.json" <<'PYEOF'
+import json, sys
+spec = json.load(open(sys.argv[1]))
+spec["spelled_everywhere"] = [v for v in spec["spelled_everywhere"] if not v.startswith("gh api graphql") and "graphql" not in v]
+json.dump(spec, open(sys.argv[1], "w"))
+PYEOF
+    dr_doctor
+    cz_expect_rc 1
+    grep -Eq "FAIL.*  wall probes: [0-9]+ of [0-9]+ verdicts wrong; first: " "$CZ_CASE/stdout" \
+        || cz_note_fail "no failing wall-probe line in stdout: $(tr '\n' '|' < "$CZ_CASE/stdout" | tr -d "$DR_ESC" | cut -c1-260)"
+    dr_summary 37 0 1
+}
+dr_case "wall probe: the real probe fails the doctor when deny.json loses its GraphQL rules" case_probe_real_red
+
+# An install from an older tree keeps its old settings.json while deny.json renders a good wall
+# today. The probe judges the deployed file, so the doctor reports that install as failing.
+case_probe_real_stale_deployed() {
+    dr_install
+    dr_real_probe
+    dr_settings "$DR_SHARE/profiles/magent/settings.json" 120
+    dr_doctor
+    cz_expect_rc 1
+    grep -Eq "FAIL.*  wall probes: [0-9]+ of [0-9]+ verdicts wrong; first: deployed live wall allowed \(wanted deny\)" "$CZ_CASE/stdout" \
+        || cz_note_fail "no failing deployed-wall line in stdout: $(tr '\n' '|' < "$CZ_CASE/stdout" | tr -d "$DR_ESC" | cut -c1-300)"
+}
+dr_case "wall probe: the real probe fails the doctor when the deployed settings.json is an older, weaker wall" case_probe_real_stale_deployed
 
 case_template_deployed() {
     dr_install
@@ -505,9 +614,9 @@ case_claude_version() {
     dr_doctor
     dr_has_finding ok "claude on PATH (2.0.0 (Claude Code))"
     dr_lacks "second line"
-    dr_expect_calls claude "--version"
+    dr_expect_calls claude "--version" "auth status --json"
 }
-dr_case "backend: claude is run once with --version and only its first line is shown" case_claude_version
+dr_case "backend: claude is run once with --version, whose first line only is shown, and once with auth status --json for the spend section" case_claude_version
 
 case_codex() {
     dr_install
@@ -581,7 +690,8 @@ case_backend_unknown() {
     dr_has_finding ok "backend 'mystery' installed"
     dr_lacks "on PATH ("
     dr_lacks "mystery on PATH"
-    dr_summary 32 0 0
+    dr_has_finding warn "backend mystery writes no usage record, so the day and month sums never see its runs and no per-run cap is passed to it" "run model tasks on the claude backend, or accept that spend is unmeasured"
+    dr_summary 36 1 0
 }
 dr_case "backend: an unknown backend with a script is ok and gets no PATH check" case_backend_unknown
 
@@ -620,7 +730,7 @@ case_commands_default_found() {
     cz_expect_rc 0
     dr_has_finding ok "maintainer resolves"
     dr_has_finding ok "maintainer-merge resolves"
-    dr_summary 35 0 0
+    dr_summary 40 0 0
 }
 dr_case "commands: the default four all resolve when they are on PATH" case_commands_default_found
 

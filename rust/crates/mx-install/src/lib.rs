@@ -10,7 +10,8 @@
 //!
 //! The renderers are pure functions of their input: [`cron`] (the crontab block),
 //! [`launchd`] (the property list), [`alert`] (the alert line, the notification and the
-//! instance split) and [`newprofile`] (the timer units and the text of `new-profile`).
+//! instance split), [`timers`] (the timer a profile's schedule makes) and [`newprofile`] (the
+//! schedule lines and the text of `new-profile`).
 //! [`sedsub`] reproduces what GNU sed does with the text it is handed, because the bash
 //! builds sed scripts out of user input and the port must write the same bytes.
 //!
@@ -36,6 +37,7 @@ pub mod scaffold;
 pub mod schedulers;
 pub mod sedsub;
 pub mod sourced;
+pub mod timers;
 pub mod tools;
 pub mod units;
 pub mod util;

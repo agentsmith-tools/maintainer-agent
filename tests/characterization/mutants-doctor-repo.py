@@ -4,14 +4,19 @@
   python3 tests/characterization/mutants-doctor-repo.py            # every mutant
   python3 tests/characterization/mutants-doctor-repo.py D-lease-limit R-fix-signoff
 
-Each mutant is applied to a fresh, touched copy of bin/, lib/ and tests/ (the
+Each mutant is applied to a fresh, touched copy of bin/, lib/, scripts/ and tests/ (the
 checkout is never edited), read back, syntax-checked, and run against the case
 files of its program. A mutant is CAUGHT when at least one case fails by
 assertion. The checkout's two programs are hashed before and after.
+The unmutated copy runs each group of case files first and last: every case must pass, the same number must
+run both times, and a group that ran no case stops the proof (a copy that lacks a file the cases copy makes
+every mutant look caught).
 Also runs each program replaced by `exit 0` and by `exit 1`: no case may pass.
 A run is capped at CAP_SECONDS and CAP_BYTES of address space. A run that hits either cap
 prints CAP and counts as neither caught nor survived: it proves nothing, and the exit status says so.
 The R-frag-* mutants change only the release-check reader, so they run repo-release.sh alone.
+The D-approve-* mutants change only the approve-runs facts block of the doctor (issue 333), so they run
+doctor-approve-runs.sh alone.
 """
 import hashlib, os, re, resource, shutil, subprocess, sys, tempfile
 
@@ -19,7 +24,7 @@ CAP_SECONDS = 900
 CAP_BYTES = 8 << 30
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-DOC = ["doctor-core.sh", "doctor-ci-scheduler-podman.sh", "doctor-sandbox-audit.sh"]
+DOC = ["doctor-core.sh", "doctor-ci-scheduler-podman.sh", "doctor-sandbox-audit.sh", "doctor-approve-runs.sh"]
 REP = ["repo-prune.sh", "repo-release.sh", "repo-fixup.sh"]
 D, R = "bin/maintainer-doctor", "bin/maintainer-repo"
 
@@ -61,6 +66,34 @@ MUTANTS = [
     ("R-frag-plain-name", R, 'name="${name//[^A-Za-z0-9 ._\\/+@=,:#()-]/?}"', 'name="$name"'),
     ("R-frag-cut", R, 'if [ "${#shown}" -gt 40 ]; then shown="${shown:0:40}..."; fi', ":"),
     ("R-frag-warn-partial", R, '    [ "$frag_bad" -gt 0 ] || return 0\n', "    return 0\n"),
+    # approve-runs facts of the doctor (agentsmith-tools/maintainer-agent#333). Each one removes or flips a guard of the block.
+    ("D-approve-gate-off", D, 'if [ "${APPROVE_RUNS:-0}" = 1 ] && [ -n "${REPO_SLUG:-}" ]', 'if [ "${APPROVE_RUNS:-0}" != 9 ] && [ -n "${REPO_SLUG:-}" ]'),
+    ("D-approve-slug-guard", D, 'if [ "${APPROVE_RUNS:-0}" = 1 ] && [ -n "${REPO_SLUG:-}" ] && command -v gh', 'if [ "${APPROVE_RUNS:-0}" = 1 ] && command -v gh'),
+    ("D-approve-gh-guard", D, '[ -n "${REPO_SLUG:-}" ] && command -v gh >/dev/null; then\n    _aw_unread()', '[ -n "${REPO_SLUG:-}" ]; then\n    _aw_unread()'),
+    ("D-approve-main-ref", D, '_aw_listing="repos/$REPO_SLUG/contents/$_aw_dir?ref=main"', '_aw_listing="repos/$REPO_SLUG/contents/$_aw_dir"'),
+    ("D-approve-file-ref", D, '_aw_path="repos/$REPO_SLUG/contents/$_aw_file?ref=main"', '_aw_path="repos/$REPO_SLUG/contents/$_aw_file"'),
+    ("D-approve-accept", D, 'gh api -H "Accept: application/vnd.github.raw+json" "$_aw_path"', 'gh api "$_aw_path"'),
+    ("D-approve-trigger-word", D, 'for w in (b"pull_request_target", b"workflow_run"):', 'for w in (b"pull_request_target",):'),
+    ("D-approve-lower", D, "low = data.lower()", "low = data"),
+    ("D-approve-perm-anchor", D, 'if not re.search(rb"(?m)^permissions:(?:[ \\t\\r]|$)", data):', 'if not re.search(rb"(?m)permissions:(?:[ \\t\\r]|$)", data):'),
+    ("D-approve-perm-colon", D, 'if not re.search(rb"(?m)^permissions:(?:[ \\t\\r]|$)", data):', 'if not re.search(rb"(?m)^permissions:", data):'),
+    ("D-approve-token-map", D, 'sys.exit(0 if v == "read" else 3 if v == "write" else 1)', "sys.exit(0)"),
+    ("D-approve-token-other", D, 'sys.exit(0 if v == "read" else 3 if v == "write" else 1)', 'sys.exit(0 if v != "write" else 3)'),
+    ("D-approve-no-names", D, "if not names:\n    sys.exit(5)", "if False:\n    sys.exit(5)"),
+    ("D-approve-entry-type", D, '    if t != "file":\n        print("bad=" + esc(n))', '    if False:\n        print("bad=" + esc(n))'),
+    ("D-approve-name-chars", D, 'if not re.fullmatch(r"[A-Za-z0-9._-]+", n):', "if False:"),
+    ("D-approve-yaml-ext", D, 'if not re.search(r"\\.ya?ml\\Z", n, re.I | re.A):', 'if not re.search(r"\\.yml\\Z", n, re.I | re.A):'),
+    ("D-approve-unreadable-flag", D, '_aw_unread "$_aw_file on main" "gh api $_aw_path"; _aw_unreadable=1; continue', '_aw_unread "$_aw_file on main" "gh api $_aw_path"; continue'),
+    ("D-approve-trigger-flag", D, "                   _aw_trigger=1 ;;", "                   : ;;"),
+    ("D-approve-noperm-flag", D, "                   _aw_noperm=1; _aw_read=$((_aw_read+1)) ;;", "                   _aw_read=$((_aw_read+1)) ;;"),
+    ("D-approve-read-count", D, "                0) _aw_read=$((_aw_read+1)) ;;", "                0) ;;"),
+    # The arm `*) _aw_unread "$_aw_file on main"` after the workflow check has no mutant: python3 must start for the listing and
+    # then die on the second program, which no fixture of either tree can arrange (the Rust twin runs no python3).
+    ("D-approve-listing-else", D, '        *) _aw_unread "the list of workflow files of $REPO_SLUG on main ($_aw_dir)" "gh api $_aw_listing" ;;', "        *) ;;"),
+    ("D-approve-token-else", D, '        *) _aw_unread "the default workflow token of $REPO_SLUG (actions/permissions/workflow)" "gh api $_aw_token" ;;', "        *) ;;"),
+    ("D-approve-listing-fail-ok", D, '    else _aw_rc=1; fi\n    case "$_aw_rc" in\n        0) ;;', '    else _aw_rc=0; fi\n    case "$_aw_rc" in\n        0) ;;'),
+    ("D-approve-token-fail-ok", D, '    else _aw_rc=1; fi\n    case "$_aw_rc" in\n        0) green "approve-runs: the default', '    else _aw_rc=0; fi\n    case "$_aw_rc" in\n        0) green "approve-runs: the default'),
+    ("D-approve-sort", D, "rows.sort()\nnames = []", "names = []"),
 ]
 
 
@@ -68,7 +101,7 @@ def sha(p): return hashlib.sha256(open(p, "rb").read()).hexdigest()
 
 def fresh(work):
     shutil.rmtree(work, ignore_errors=True)
-    for d in ("bin", "lib", "tests"):
+    for d in ("bin", "lib", "scripts", "tests"):
         shutil.copytree(os.path.join(ROOT, d), os.path.join(work, d), symlinks=True)
     for base, _, fs in os.walk(work):
         for f in fs: os.utime(os.path.join(base, f))
@@ -86,6 +119,30 @@ def run(work, files):
     fails = [l[6:] for l in cp.stdout.splitlines() if l.startswith("FAIL  ")]
     return (tuple(map(int, m[-1])) if m else None), fails
 
+def groups_of(want):
+    """The case-file groups the selected mutants run, each as (label, files)."""
+    out = {}
+    for mid, prog, _, _ in MUTANTS:
+        if want and mid not in want: continue
+        if mid.startswith("R-frag-"): out["repo-release"] = ["repo-release.sh"]
+        elif mid.startswith("D-approve-"): out["doctor-approve"] = ["doctor-approve-runs.sh"]
+        else: out["doctor" if prog == D else "repo"] = DOC if prog == D else REP
+    if not want:
+        out["doctor"], out["repo"] = DOC, REP
+    return out
+
+def control(work, groups):
+    """Run every group on an unmutated copy. Returns {label: (cases, passed, failed)} or None when a group is no control."""
+    seen = {}
+    for label, files in sorted(groups.items()):
+        fresh(work)
+        res, fails = run(work, files)
+        ok = isinstance(res, tuple) and res[0] > 0 and res[2] == 0 and res[0] == res[1]
+        print("control %-15s %s" % (label, ("%d cases, %d passed, %d failed" % res) if isinstance(res, tuple) else "no summary: %s" % (fails[:1] or res)))
+        if not ok: return None
+        seen[label] = res
+    return seen
+
 def main():
     want = sys.argv[1:]
     before = {p: sha(os.path.join(ROOT, p)) for p in (D, R)}
@@ -93,6 +150,12 @@ def main():
     work = os.path.join(tmp, "w")
     bad = 0
     capped = 0
+    groups = groups_of(want)
+    ctl_before = control(work, groups)
+    if ctl_before is None:
+        print("the unmutated copy does not pass every case of a group; nothing proven")
+        shutil.rmtree(tmp, ignore_errors=True)
+        return 1
     print("%-26s %-22s %s" % ("mutant", "file:line", "result (first red case)"))
     for mid, prog, old, new in MUTANTS:
         if want and mid not in want: continue
@@ -103,7 +166,7 @@ def main():
         open(p, "w").write(s.replace(old, new))
         assert new in open(p).read() and open(p).read() != s, mid + ": mutation did not land"
         assert subprocess.run(["bash", "-n", p]).returncode == 0, mid + ": does not parse"
-        res, fails = run(work, ["repo-release.sh"] if mid.startswith("R-frag-") else DOC if prog == D else REP)
+        res, fails = run(work, ["repo-release.sh"] if mid.startswith("R-frag-") else ["doctor-approve-runs.sh"] if mid.startswith("D-approve-") else DOC if prog == D else REP)
         if res == "CAP":
             capped += 1
             print("%-26s %-22s CAP (%s)" % (mid, "%s:%d" % (prog.split("/")[-1], line), fails[0]))
@@ -124,10 +187,12 @@ def main():
             if res and res[1] > 0: bad += 1
             print("do-nothing %-22s exit %d: %s cases pass" % (prog.split("/")[-1], code, res[1] if res else "?"))
     after = {p: sha(os.path.join(ROOT, p)) for p in (D, R)}
+    ctl_after = control(work, groups)
+    print("controls equal before and after:", ctl_before == ctl_after)
     print("checkout programs unchanged:", before == after)
     print("runs that hit a cap (neither caught nor survived):", capped)
     shutil.rmtree(tmp, ignore_errors=True)
-    return 1 if (bad or capped or before != after) else 0
+    return 1 if (bad or capped or before != after or ctl_before != ctl_after) else 0
 
 if __name__ == "__main__":
     sys.exit(main())

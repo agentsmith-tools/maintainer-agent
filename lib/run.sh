@@ -134,22 +134,27 @@ min_gate() {
     [ "$min" = 0 ] && return 0
     local f="$STATE_DIR/state/last-$task.json"
     [ -f "$f" ] || return 0
-    local last now age tol
+    local last now age tol min_s m
     last="$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null || echo 0)"
     now="$(date +%s)"
-    age=$(( (now - last) / 3600 ))
-    # Whole hours are the cheap test, and a skip has to survive the exact one. The timer fires up
-    # to RandomizedDelaySec early or late, so a task whose MIN_HOURS equals its interval met a
-    # last success a few minutes short of it on every other tick and skipped (magent#335): the
-    # tolerance is that delay. A non-numeric minimum complains on the line above and falls open.
-    if [ "$age" -lt "$min" ]; then
-        tol="$(maintainer_gate_tolerance "$profile" "$task")"
-        [ $(( now - last + tol )) -lt $(( min * 3600 )) ] || return 0
-        record_check "$now" "cadence"
-        printf 'skipped: %s last ran %dh ago, minimum is %dh%s (MAINTAINER_FORCE=1 overrides)\n' \
-            "$task" "$age" "$min" "${1:+, $1}"
-        exit 0
-    fi
+    # A minimum that is not a number complains here, with `[`'s own message, and the gate falls
+    # open (plan decision D11). Past this line `min` is an integer as `[` reads one.
+    [ "$min" -ge 0 ] || return 0
+    m="${min//[[:space:]]/}"; m="${m#+}"
+    min_s=$(( 10#$m * 3600 ))
+    age=$(( now - last ))
+    # Seconds, never whole hours (magent#361). A 2 hour timer read age 1 at 1 h 56 m and skipped, so
+    # its cadence was 4 hours. The timer fires up to RandomizedDelaySec late and up to AccuracySec
+    # beyond that, so a skip has to survive the minimum less both (magent#335). Without the
+    # tolerance the test is the plain one and the timer is not asked; a timer that cannot be read
+    # has a tolerance of 0, the gate as it always was.
+    [ "$age" -ge "$min_s" ] && return 0
+    tol="$(maintainer_gate_tolerance "$profile" "$task")"
+    [ $(( age + tol )) -lt "$min_s" ] || return 0
+    record_check "$now" "cadence"
+    printf 'skipped: %s last ran %dh ago, minimum is %dh%s (MAINTAINER_FORCE=1 overrides)\n' \
+        "$task" "$(( age / 3600 ))" "$min" "${1:+, $1}"
+    exit 0
 }
 
 # state/last-<task>.json is the last SUCCESS and state/checked-<task>.json is the last CHECK: a
@@ -245,6 +250,10 @@ humanise() {  # $1 = raw message -> "sentence\nfix: command"
             printf '%s\nfix  set BACKEND=claude or BACKEND=opencode in profile.env' "$1" ;;
         *"no rehearsal wall"*)
             printf 'POST=off, but no rehearsal deny wall is deployed for this profile.\nfix  ./install.sh' ;;
+        *"spend limit reached"*)
+            printf '%s\nfix  wait for the window to pass, or raise the limit in profile.env (maintainer-doctor says to what)' "$1" ;;
+        "cost guard:"*)
+            printf '%s\nfix  maintainer-doctor' "$1" ;;
         *) printf '%s' "$1" ;;
     esac
 }
@@ -278,10 +287,24 @@ session_display() {
 # The record is unchanged. Only the urgency drops, because a critical popup six
 # times a day for a condition that heals itself teaches you to dismiss the one
 # that matters.
+# Writes the marker `maintainer status` and maintainer-doctor read. The marker lives in the state
+# directory, which is the disk that fills (magent#361): a full disk then costs the record as well
+# as the run, and nothing was left but this process's stderr. A write the helper cannot make goes to
+# a second file under the runtime directory, a tmpfs, and stderr names where it went.
+record_failure() {  # $1 = the message
+    local second
+    "$HELPER" failed "$task" "$1" "$log" >/dev/null 2>&1 && return 0
+    second="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/maintainer-failed.log"
+    if printf '%s %s/%s %s\n' "$(date -Is)" "$profile" "$task" "$1" >>"$second" 2>/dev/null; then
+        printf 'run.sh: could not even record the failure marker; wrote it to %s instead\n' "$second" >&2
+    else
+        printf 'run.sh: could not even record the failure marker, and could not write it to %s either\n' "$second" >&2
+    fi
+}
+
 alert_transient() {
     printf '%s\n' "$1" | tee -a "$log" >&2
-    "$HELPER" failed "$task" "$1" "$log" >/dev/null 2>&1 || \
-        printf 'run.sh: could not even record the failure marker\n' >&2
+    record_failure "$1"
     notify low "maintainer · $profile $task · will retry" \
         "$(humanise "$1")" "log  $log"
 }
@@ -295,8 +318,7 @@ alert() {
     # 1. Disk first. No display, no bus, no network, no way for this to be
     #    swallowed. `maintainer status` prints it in red at the top until a
     #    successful run of the same task clears it.
-    "$HELPER" failed "$task" "$1" "$log" >/dev/null 2>&1 || \
-        printf 'run.sh: could not even record the failure marker\n' >&2
+    record_failure "$1"
     # 2. Desktop, best effort.
     notify critical "maintainer · $profile $task · FAILED" \
         "$(humanise "$1")" "log  $log"
@@ -390,6 +412,135 @@ overdue_stamp_report() {  # $1 = the report
     fi
 }
 
+# What the machine allows a run, as opposed to what the repository allows (magent#361).
+#
+# The per-profile lock holds tasks of one profile apart and lets profiles run model sessions and
+# podman verifies side by side. Their memory adds up, and an out-of-memory kill lands in
+# `killed-silently`, a failure that needs a person. The figures behind the three values are in
+# the profile.env files.
+#
+# Three limits, all declared in profile.env with the reason beside the number:
+#   HOST_MAX_RUNS           how many runs of ALL profiles may work at once
+#   MIN_FREE_GIB            the free space a run needs on the state directory, the podman
+#                           storage and TMPDIR before it starts
+#   CATCHUP_SPREAD_SECONDS  how far a timer that fired late (after a resume) spreads its start
+# A value that is not a number refuses the run. There is no silent fallback: a limit that is
+# quietly off is the failure this exists to end.
+host_limits_check() {
+    case "$HOST_MAX_RUNS" in ''|*[!0-9]*|0|0[0-9]*)
+        alert "HOST_MAX_RUNS='$HOST_MAX_RUNS' is not a whole number of at least 1; set it in profile.env"; exit 1 ;; esac
+    case "$MIN_FREE_GIB" in ''|*[!0-9]*|0|0[0-9]*)
+        alert "MIN_FREE_GIB='$MIN_FREE_GIB' is not a whole number of at least 1; set it in profile.env"; exit 1 ;; esac
+    [ "${#MIN_FREE_GIB}" -le 6 ] || { alert "MIN_FREE_GIB='$MIN_FREE_GIB' is above 999999, the largest floor accepted (GiB); set it in profile.env"; exit 64; }
+    case "$CATCHUP_SPREAD_SECONDS" in ''|*[!0-9]*)
+        alert "CATCHUP_SPREAD_SECONDS='$CATCHUP_SPREAD_SECONDS' is not a whole number of seconds; set it in profile.env"; exit 1 ;; esac
+}
+
+# FNV-1a over the bytes of $1, 32 bits, as a decimal. It spreads names without a clock or a random
+# number, so a unit lands on the same offset on every resume and the offsets can be tested.
+host_hash() {
+    local s="$1" h=2166136261 i c
+    for (( i = 0; i < ${#s}; i++ )); do
+        printf -v c '%d' "'${s:i:1}"
+        h=$(( ((h ^ c) * 16777619) & 4294967295 ))
+    done
+    printf '%s' "$h"
+}
+
+# A timer that fires after a resume fires at the moment the laptop wakes, whatever time it was set
+# for, so every timer that came due in the night starts together. systemd hands the unit the time
+# it was set for in TRIGGER_TIMER_REALTIME_USEC. A start later than that by more than the timer's
+# own jitter (RandomizedDelaySec plus AccuracySec, or systemd's default accuracy of 60 s when the
+# timer cannot be read) is a catch-up, and waits a fixed offset inside CATCHUP_SPREAD_SECONDS that
+# its profile and task name decide. A run no timer started, or one on time, does not wait.
+catchup_wait() {
+    local trig late jitter delay accuracy offset
+    [ "$CATCHUP_SPREAD_SECONDS" -gt 0 ] || return 0
+    trig="${TRIGGER_TIMER_REALTIME_USEC:-}"
+    case "$trig" in ''|*[!0-9]*) return 0 ;; esac
+    late=$(( $(date +%s) - trig / 1000000 ))
+    jitter="$(maintainer_timer_jitter "$profile" "$task")"
+    delay="${jitter%% *}"; accuracy="${jitter##* }"
+    [ "$accuracy" = - ] && accuracy=60
+    [ "$late" -gt $(( delay + accuracy )) ] || return 0
+    offset=$(( $(host_hash "$profile/$task") % (10#$CATCHUP_SPREAD_SECONDS + 1) ))
+    [ "$offset" -gt 0 ] || return 0
+    printf 'catch-up: the timer fired %ss late; waiting %ss so the tasks of a resume do not start together\n' \
+        "$late" "$offset" >>"$log"
+    sleep "$offset"
+}
+
+# One slot file per slot, under the runtime directory so a reboot clears them and a full disk
+# cannot stop them being opened. Descriptor 8 holds the slot, and the agent inherits it as it
+# inherits the profile lock on 9, so a slot stays taken while anything the run started is alive.
+# Each slot is tried without waiting, in order. When every one is busy the run queues on one, the
+# one its name hashes to, and the kernel wakes the waiters of a file in the order they came. The
+# wait spends what is left of LOCK_WAIT after the profile lock, because the two waits share the
+# unit's start budget (platform/linux/maintainer@.service) and sequential waits of LOCK_WAIT each
+# would outlast it.
+take_host_slot() {
+    local dir slot first left
+    dir="${XDG_RUNTIME_DIR:-$HOME/.local/state}/maintainer-host"
+    if ! mkdir -p "$dir" 2>/dev/null; then
+        alert "cannot create $dir for the host slots; refusing to run"
+        exit 1
+    fi
+    for (( slot = 1; slot <= HOST_MAX_RUNS; slot++ )); do
+        if ! exec 8>"$dir/host-run.$slot.lock"; then
+            alert "cannot open $dir/host-run.$slot.lock for the host slot; refusing to run"
+            exit 1
+        fi
+        flock -n 8 && return 0
+    done
+    first=$(( $(host_hash "$profile/$task") % HOST_MAX_RUNS + 1 ))
+    left=$(( lock_deadline - $(date +%s) ))
+    printf 'host slots busy (HOST_MAX_RUNS=%s): waiting for a host slot, up to %ss\n' \
+        "$HOST_MAX_RUNS" "$(( left > 0 ? left : 0 ))" >>"$log"
+    if [ "$left" -gt 0 ] && exec 8>"$dir/host-run.$first.lock" && flock -w "$left" 8; then
+        return 0
+    fi
+    alert_transient "another run held the host slot for over ${LOCK_WAIT}s (HOST_MAX_RUNS=$HOST_MAX_RUNS), so this one never started"
+    exit 75
+}
+
+# Where podman keeps images and layers: the graphroot of the user's storage.conf when it names one,
+# else the rootless default. Asked of the files, not of `podman info`, which would start podman.
+podman_storage_dir() {
+    local conf root
+    conf="${CONTAINERS_STORAGE_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/containers/storage.conf}"
+    root="$(sed -n 's/^[[:space:]]*graphroot[[:space:]]*=[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$conf" 2>/dev/null | head -1)"
+    printf '%s' "${root:-${XDG_DATA_HOME:-$HOME/.local/share}/containers/storage}"
+}
+
+# $1 = what the path is, $2 = the path. df is asked about the nearest directory that exists, since
+# a storage nobody has used yet has no mount of its own to ask about. A df that fails, or whose
+# answer is not a number, refuses the run: a guard that cannot ask must not pass.
+disk_floor_one() {
+    local role="$1" path="$2" probe row avail mount
+    probe="$path"
+    while [ ! -e "$probe" ] && [ "$probe" != / ] && [ "$probe" != . ]; do probe="$(dirname "$probe")"; done
+    if ! row="$(df -Pk -- "$probe" 2>/dev/null)"; then
+        alert "disk floor: cannot read the free space of $path ($role): df failed; refusing to run"
+        exit 1
+    fi
+    row="$(printf '%s\n' "$row" | awk 'NR == 2 { a = $4; $1 = $2 = $3 = $4 = $5 = ""; sub(/^ +/, ""); printf "%s\t%s", a, $0 }')"
+    avail="${row%%$'\t'*}"; mount="${row#*$'\t'}"
+    case "$avail" in ''|*[!0-9]*)
+        alert "disk floor: cannot read the free space of $path ($role): df printed nothing usable; refusing to run"
+        exit 1 ;; esac
+    [ "$avail" -ge $(( MIN_FREE_GIB * 1048576 )) ] && return 0
+    # A full disk heals only when somebody frees it, but the refusal costs a run nothing and the
+    # next slot looks again, so it is the transient kind with the mount named.
+    alert_transient "disk floor: only $(awk -v k="$avail" 'BEGIN { printf "%.1f", k / 1048576 }') GiB free on $mount ($role $path), below MIN_FREE_GIB=$MIN_FREE_GIB; no run started"
+    exit 75
+}
+
+disk_floor() {
+    disk_floor_one "the state directory" "$STATE_DIR"
+    if command -v podman >/dev/null 2>&1; then disk_floor_one "the podman storage" "$(podman_storage_dir)"; fi
+    disk_floor_one "the temporary directory" "${TMPDIR:-/tmp}"
+}
+
 # Rehearsal: the agent does the whole run and reaches nobody.
 #
 # A first run that posts is the reason people do not try an unattended
@@ -466,6 +617,8 @@ if declare -F backend_allowed_tasks >/dev/null; then
     esac
 fi
 
+[ "$show" = 1 ] || host_limits_check
+
 # The prompt temp file, created in step 2. Removed on the way out by whichever
 # EXIT handler this process has: scrub_pinned_token for a run, the one set at
 # step 2 for a preview. A RETURN trap never fires on `exit`, so every preview
@@ -486,6 +639,11 @@ if ! command -v flock >/dev/null 2>&1; then
     alert "flock is required to run; install flock and ensure it is on PATH"
     exit 1
 fi
+catchup_wait
+# The profile lock and the host slot after it spend one LOCK_WAIT between them. A LOCK_WAIT that is
+# not a number is refused by flock below, before this is read.
+lock_deadline=0
+case "$LOCK_WAIT" in ''|*[!0-9]*) ;; *) lock_deadline=$(( $(date +%s) + 10#$LOCK_WAIT )) ;; esac
 exec 9>"$STATE_DIR/run.lock"
 if flock -w "$LOCK_WAIT" 9; then
     :
@@ -517,6 +675,87 @@ fi
 # likely rather than less.
 min_gate "after waiting for the lock"
 
+# The spend guard (magent#358), before the lease and before any call to GitHub: a stop needs
+# no network, and a run that is stopped must not touch the tracker.
+#
+# scripts/cost-guard.py sums the cost estimate of every run of every profile in this tree
+# over the trailing 24 hours and the calendar month, and answers key=value lines. Over a limit
+# the model task does not start. It is recorded as a failure of the task and the run exits 75,
+# which the unit counts as success, so a window that heals itself raises no second popup. The
+# next day or month resumes it with nobody resetting anything. The deterministic verbs
+# (maintainer, maintainer-merge, the merge window) never come through here.
+#
+# The guard that cannot answer refuses. A missing script, a missing or malformed limit in
+# profile.env, a crash and an answer with no verdict all stop the run, never pass it: an
+# empty answer read as "no objection" is how a spend limit guards nothing.
+cost_guard="$local_root/scripts/cost-guard.py"
+cost_out=""
+cost_field() { sed -n "s/^$1=//p" <<<"$cost_out" | head -1; }
+cost_refuse() {  # $1 = why the guard could not decide
+    alert "cost guard: $1. No model task starts without a decision. See $log"
+    exit 78
+}
+# An alert the guard says is due, once per day or month: the desktop, then whatever the site uses.
+cost_alert() {  # $1 = urgency, $2 = what the title says, $3 = the text
+    notify "$1" "maintainer · $profile $task · $2" "$(humanise "$3")" "log  $log"
+    if [ -n "${MAINTAINER_ALERT_CMD:-}" ]; then
+        if ! MAINTAINER_ALERT_TASK="$profile/$task" MAINTAINER_ALERT_LOG="$log" \
+             sh -c "$MAINTAINER_ALERT_CMD" "$0" "$3" >>"$log" 2>&1; then
+            printf 'run.sh: MAINTAINER_ALERT_CMD failed; the finding is in this log\n' >>"$log"
+        fi
+    fi
+}
+cost_raise() {  # $1 = the stop message, when the run is stopped (already in the log)
+    local level text; level="$(cost_field alert)"
+    if [ "$level" = 100 ]; then
+        cost_alert critical "SPEND LIMIT" "$1"
+    elif [ -n "$level" ] && [ "$level" != none ]; then
+        text="$(cost_field alert_text)"
+        printf '%s\n' "$text" >>"$log"
+        cost_alert normal "spend at $level percent" "$text"
+    fi
+}
+# The seam for a hold (magent#346). A stop is recorded the way any failed task is, so
+# `maintainer status` shows it and the next success clears it. When a held run exists, this
+# function is where the stop becomes one.
+record_budget_stop() {  # $1 = the stop message
+    printf '%s\n' "$1" | tee -a "$log" >&2
+    "$HELPER" failed "$task" "$1" "$log" >/dev/null 2>&1 || \
+        printf 'run.sh: could not even record the failure marker\n' >&2
+}
+[ -f "$cost_guard" ] || cost_refuse "$cost_guard is missing"
+# A shell names itself and a line number when it cannot find a command, which no other build says.
+command -v python3 >/dev/null 2>&1 || cost_refuse "python3: command not found (exit 127)"
+cost_rc=0
+cost_out="$(python3 "$cost_guard" check "$profile" "$task" --state-dir "$STATE_DIR" --now "$(date +%s)" \
+    COST_RUN_MAX_USD="${COST_RUN_MAX_USD:-}" COST_DAY_MAX_USD="${COST_DAY_MAX_USD:-}" \
+    COST_MONTH_MAX_USD="${COST_MONTH_MAX_USD:-}" COST_RUN_FLOOR_USD="${COST_RUN_FLOOR_USD:-}" \
+    COST_RUN_MIN_RUNS="${COST_RUN_MIN_RUNS:-}" COST_RUN_P95_FACTOR="${COST_RUN_P95_FACTOR:-}" \
+    COST_HISTORY_DAYS="${COST_HISTORY_DAYS:-}" COST_SUGGEST_FACTOR="${COST_SUGGEST_FACTOR:-}" \
+    COST_ALERT_PERCENT="${COST_ALERT_PERCENT:-}" COST_SETTLE_HOURS="${COST_SETTLE_HOURS:-}" 2>&1)" || cost_rc=$?
+if [ "$cost_rc" != 0 ] && [ "$cost_rc" != 3 ]; then
+    cost_why="$(head -1 <<<"$cost_out")"; cost_why="${cost_why#cost-guard: }"
+    cost_refuse "${cost_why:-it gave no reason} (exit $cost_rc)"
+fi
+case "$cost_rc:$(cost_field verdict)" in
+    0:ok|3:stop) ;;
+    *) cost_refuse "its answer holds no verdict" ;;
+esac
+if [ "$cost_rc" = 3 ]; then
+    cost_msg="$(cost_field message)"
+    [ -n "$cost_msg" ] || cost_refuse "its answer stops the run and gives no reason"
+    record_budget_stop "$cost_msg"
+    cost_raise "$cost_msg"
+    exit 75
+fi
+cost_cap="$(cost_field cap_usd)"
+[[ "$cost_cap" =~ ^[0-9]+(\.[0-9]+)?$ ]] || cost_refuse "its answer holds no cap"
+printf 'cost guard: ok, this run may spend %s USD (basis %s), the last 24 hours cost %s of %s USD, the month %s of %s USD\n' \
+    "$cost_cap" "$(cost_field cap_basis)" "$(cost_field day_usd)" "$(cost_field day_max_usd)" \
+    "$(cost_field month_usd)" "$(cost_field month_max_usd)" >>"$log"
+cost_raise ""
+export MAINTAINER_RUN_BUDGET_USD="$cost_cap"
+
 # Say which run holds the lock. A file beside the lock names the task and pid, so
 # an interactive session can ask `maintainer status` instead of running `ps`.
 # It only labels: whether the run is live is decided by asking run.lock, and a
@@ -528,6 +767,12 @@ clear_run_lease() {
 "$HELPER" run-lease "$task" "$$" >>"$log" 2>&1 \
     || echo "run-lease: could not write leases/run.json; the run goes on without it" >>"$log"
 trap clear_run_lease EXIT
+
+# The host slot, after the profile lock and the lease, so `maintainer status` already names the run
+# that waits for one. Then the disk floor, read now and not before the wait: a run that queued for
+# an hour decides on the disk of the moment it would start spending.
+take_host_slot
+disk_floor
 
 # 0. Pin the GitHub identity and refuse to run without it.
 #
@@ -859,6 +1104,16 @@ if ! backend_run "$prompt_file" "$model" "$log" "$STATE_DIR"; then
     backend_alerted=1
     # Fall through either way: a partial report is better than none, and a run
     # that still wrote one finishes normally.
+fi
+
+# 3b. Judge what the run spent. A run that made no model call, cost nothing, or left no usage
+#     record is recorded as suspect (state/suspect-<task>.json, which maintainer-doctor reads),
+#     because a run that measured nothing measured nothing about its own spend. A check that
+#     cannot run is noted and never stops the close.
+if suspect_out="$(python3 "$cost_guard" suspect "$profile" "$task" "$run_id" --state-dir "$STATE_DIR" --now "$(date +%s)" 2>&1)"; then
+    [ -z "$suspect_out" ] || printf '%s\n' "$suspect_out" >>"$log"
+else
+    printf 'run.sh: the suspect check failed: %s\n' "$suspect_out" >>"$log"
 fi
 
 # 4. Close the run. `finish` refuses an empty report, which is the point.

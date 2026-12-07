@@ -28,6 +28,9 @@ same file, so a number is changed in one place.
 | `PREFETCH_TIMEOUT` | 900 | seconds the networked dependency fetch may run |
 | `MCP_VERIFY_SLACK` | 300 | seconds added to the MCP verify deadline, which is `2 x VERIFY_TIMEOUT + PREFETCH_TIMEOUT + slack` |
 | `LOCK_WAIT` | 3600 | seconds a run waits for the shared lock. Keep it below the unit's `TimeoutStartSec` (10800): the wait spends that budget, and the test suite fails if it reaches it |
+| `HOST_MAX_RUNS` | 1 | runs of all profiles that may work at once on the host. A run takes one slot file under `$XDG_RUNTIME_DIR/maintainer-host/` after the profile lock and holds it until it ends. The wait for a slot spends what is left of `LOCK_WAIT` after the profile lock and ends in exit 75. A value that is not a whole number of at least 1 refuses the run |
+| `MIN_FREE_GIB` | 10 | GiB free the state directory, the podman storage (the `graphroot` of `storage.conf`, else `~/.local/share/containers/storage`, and only when `podman` is on `PATH`) and `TMPDIR` each need before a run starts. Below it the run stops with exit 75 and names the mount. A `df` that fails or prints no number refuses the run, and so does a value above 999999 (exit 64) |
+| `CATCHUP_SPREAD_SECONDS` | 0 | seconds over which a timer that fired late (more than `RandomizedDelaySec` plus `AccuracySec` after the time systemd set it for) spreads its start. The offset is fixed per profile and task. 0 turns it off. Together with `LOCK_WAIT` it must stay below the unit's `TimeoutStartSec` |
 | `RETENTION_DAYS` | 90 | days `maintainer gc` keeps logs and drafts. Minimum 1: `gc` refuses 0 or a negative value, which would delete every log and draft. `runs/` and `index.md` are never pruned |
 | `REPORT_MIN_LINES` | 3 | non-empty lines a run report needs below its heading before `finish` indexes it; `lib/preamble-core.md` asks a quiet run for exactly this many |
 | `CLAIM_STALE_DAYS` | 7 | days of silence after which `maintainer claims` marks a claim stale |
@@ -51,11 +54,18 @@ same file, so a number is changed in one place.
 | `DEPS_UNKNOWN_WAIT` | 5 | seconds between those reads |
 | `UPDATE_READBACK_READS` | 6 | reads `maintainer-merge update` makes of the pull request after asking GitHub to update the branch, waiting for the head to move and the merge state to leave `BEHIND` and `UNKNOWN`. It reports the update only on a read that shows it |
 | `UPDATE_READBACK_WAIT` | 5 | seconds between those reads |
-| `APPROVE_RUNS` | 0 | 1 lets `maintainer-merge approve-runs` approve a first-time contributor's workflow runs, which runs that contributor's workflow code on a GitHub-hosted runner; 0 makes it refuse with exit 3 and leaves every approval to the maintainer. Nothing but 0 and 1 is a value (exit 64). Set to 1 in the sysknife profile only: none of its 13 workflows has a `pull_request_target` or `workflow_run` trigger, each declares a top-level `permissions:` block, and the repository's default workflow token is read-only, so an approved fork run holds no write token and no secret (read on 2026-11-30) |
-| `APPROVE_RUNS_DENY_GLOBS` | .github/**,**/build.rs,.cargo/**,**/Cargo.toml,**/Cargo.lock,**/package.json,**/package-lock.json | paths `approve-runs` refuses a pull request for, separated by commas or spaces. Matched on lower-cased paths against every `filename` and `previous_filename`; `**/` is zero or more directories and a trailing `/**` is the directory and everything below it. A `.github` directory, at the root or below another directory, is refused whatever the list says (it is the path by which a fork takes the token), and a list that names no path refuses every approval. `scripts/**` and the test directories stay allowed: a test runs any code the contributor writes, so refusing those paths would shrink the group and protect nothing |
+| `APPROVE_RUNS` | 0 | 1 lets `maintainer-merge approve-runs` approve a first-time contributor's workflow runs, which runs that contributor's workflow code on a GitHub-hosted runner; 0 makes it refuse with exit 3 and leaves every approval to the maintainer. Nothing but 0 and 1 is a value (exit 64). Set to 1 in the sysknife, magent and mojo-dllm profiles. The verb reads three facts of the base branch at every call and refuses with exit 3 when one fails or cannot be read: no workflow file names `pull_request_target` or `workflow_run` (a text match, so a comment trips it), every workflow file has a top-level `permissions:` block, and the repository's default workflow token is read-only, so an approved fork run holds no write token and no secret. Read on 2026-11-30 for sysknife (13 workflows) and on 2026-12-06 for magent (6) and mojo-dllm (4). `maintainer-doctor` reports the same three facts for every profile that sets this |
+| `APPROVE_RUNS_DENY_GLOBS` | .github/**,**/build.rs,.cargo/**,**/Cargo.toml,**/Cargo.lock,**/package.json,**/package-lock.json | paths `approve-runs` refuses a pull request for, separated by commas or spaces. Matched on lower-cased paths against every `filename` and `previous_filename`; `**/` is zero or more directories and a trailing `/**` is the directory and everything below it. A `.github` directory, at the root or below another directory, is refused whatever the list says (it is the path by which a fork takes the token), and a list that names no path refuses every approval. The default list stands for sysknife. The magent and mojo-dllm profiles keep every glob of it and add what their own trees build and run around the tests (their `profile.env` carries the derivation). The test directories stay allowed in all three: a test runs any code the contributor writes, so refusing those paths would shrink the group and protect nothing |
 | `MERGE_QUEUE_POLL_SECONDS` | 20 | seconds between the reads `maintainer-merge merge` makes of a pull request it put in a merge queue. `gh pr merge` only enqueues there, so `merge` reads the pull request until GitHub says it is `MERGED` |
 | `MERGE_QUEUE_WAIT_SECONDS` | 1500 | seconds `merge` keeps reading before it stops and says the pull request is not merged. 1500 is `MERGE_WINDOW_TTL_SECONDS` less five minutes, because the merge window is held through the wait |
 | `CLASSIFY_TIMEOUT` | 60 | seconds `verify-deps` gives the dependency classifier before refusing |
+| `COST_RUN_FLOOR_USD` | 3 | floor, in US dollars, of the per-run spend cap passed to the backend as `--max-budget-usd` |
+| `COST_RUN_MIN_RUNS` | 5 | fewest runs of a task, in the last `COST_HISTORY_DAYS` days, that make its own cost evidence for its per-run cap. With fewer the cap is the profile's `COST_RUN_MAX_USD`. A run that cost nothing is not one of the runs |
+| `COST_RUN_P95_FACTOR` | 2 | multiple of the 95th percentile of a task's cost that its per-run cap allows |
+| `COST_HISTORY_DAYS` | 30 | days of usage history the per-run cap, the doctor's suggested limits and its check for runs with no usage record read |
+| `COST_SUGGEST_FACTOR` | 1.5 | multiple of observed spend that `maintainer-doctor` suggests for `COST_DAY_MAX_USD` and `COST_MONTH_MAX_USD` |
+| `COST_ALERT_PERCENT` | 80 | percent of a day or month limit at which a run alerts. The alert at 100 percent is the stop |
+| `COST_SETTLE_HOURS` | 4 | hours a run may still be writing its usage record. A run that started the model and has no record, and is younger than this, is not yet counted as one whose spend is unknown. The unit's `TimeoutStartSec` is 3 hours |
 
 Adding a key: put it in `lib/defaults.env` with a comment, add a row here, and read
 it through `$KEY` in bash (after `maintainer_load_defaults`) or `_tunable("KEY")`
@@ -112,9 +122,31 @@ tool is pointed at the wrong project:
 | `MAINTAINER_TASK`, `MAINTAINER_TASKS`, `MAINTAINER_SKILL` | the task being run, the profile's task list, the skill that task loads |
 | `MAINTAINER_IN_RUN` | `<profile>/<task>`. A tool that sees it refuses to start another run, and `maintainer-merge` refuses an `asserted` receipt |
 | `MAINTAINER_SCRIPTS` | the directory holding `scripts/` |
+| `MAINTAINER_RUN_BUDGET_USD` | the per-run spend cap `scripts/cost-guard.py` computed for this task, in US dollars. The claude backend passes it as `--max-budget-usd` and refuses to start without it |
 | `MAINTAINER_VERSION`, `MAINTAINER_COMMIT` | the deployed build, stamped into the run report |
 | `MAINTAINER_ALERT_TASK`, `MAINTAINER_ALERT_LOG` | which run an alert is about, and its log |
 | `MAINTAINER_SCRUB_NEEDLE` | the secret the exit-time scrub removes from the run's files. It travels in the environment, never in argv |
 
 **A profile key spelled like one:** `MAINTAINER_NAME` in `profile.env` is the
 maintainer's name, written into the doctrine as `__MAINTAINER__`.
+
+## Spend limits, which have no default
+
+Three more profile keys have no default and are not in `lib/defaults.env`, because a spend limit
+nobody chose guards nothing. A profile that leaves one out cannot start a model task: `run.sh`
+refuses, and `maintainer-doctor` fails and prints a figure to start from.
+
+| key | what it bounds |
+|---|---|
+| `COST_RUN_MAX_USD` | ceiling of the per-run cap. The cap is `COST_RUN_P95_FACTOR` times the 95th percentile of the task's cost over its last `COST_HISTORY_DAYS` days, never below `COST_RUN_FLOOR_USD` and never above this. A task with fewer than `COST_RUN_MIN_RUNS` such runs gets this value. `run.sh` hands the result to the backend as `--max-budget-usd` |
+| `COST_DAY_MAX_USD` | what every profile on the machine may spend in the trailing 24 hours. At or over it, model tasks stop with the `budget` failure class and resume by themselves as the spend leaves the window |
+| `COST_MONTH_MAX_USD` | the same for the calendar month, resuming on the first of the next |
+
+The sums read the `*.usage.json` files that `scripts/transcript.py` writes beside each run
+log, in the state directory of every profile in the tree, so one profile's limit is compared with
+the whole machine's spend. Each profile on a machine carries the same two figures. The value is
+Claude Code's own estimate from a bundled price table and no invoice. `scripts/cost-guard.py`
+holds the arithmetic for `run.sh`, the Rust `run` and both doctors. Deterministic verbs (`maintainer`,
+`maintainer-merge`, the merge window) never call it and keep working over a limit. Only the
+claude backend writes usage records and takes a cap: `codex`, `cursor` and `opencode` run
+without either, and the doctor warns when a profile uses one.

@@ -349,7 +349,8 @@ fn the_update_and_the_merge_use_the_bash_argv() {
     let runner = Runner::new(&proc, &vars());
     let gh = RealGh::new(&runner, "o/r");
     gh.update_branch(&pr(), &head).unwrap();
-    gh.merge(&pr(), &head, Landing::Direct, crate::SpendToken::new()).unwrap();
+    gh.merge(&pr(), &head, Landing::Direct, crate::Bypass::NotUsed, crate::SpendToken::new())
+        .unwrap();
     assert_eq!(argv_of(&log).len(), 2);
 }
 
@@ -374,7 +375,8 @@ fn a_merge_into_a_queue_is_the_same_call_without_delete_branch() {
     );
     let runner = Runner::new(&proc, &vars());
     let gh = RealGh::new(&runner, "o/r");
-    gh.merge(&pr(), &head, Landing::Queue, crate::SpendToken::new()).unwrap();
+    gh.merge(&pr(), &head, Landing::Queue, crate::Bypass::NotUsed, crate::SpendToken::new())
+        .unwrap();
     let argv = argv_of(&log);
     assert_eq!(argv.len(), 1);
     assert!(
@@ -948,5 +950,136 @@ fn one_approval_is_one_post_to_the_approve_endpoint_of_one_numeric_run_and_a_ref
         failure.output, "out\ngh: Must have admin rights (HTTP 403)",
         "2>&1, trailing newline trimmed"
     );
+    assert_eq!(argv_of(&log).len(), 2);
+}
+
+fn streams(
+    code: i32,
+    stdout: &str,
+    stderr: &str,
+) -> Script<Result<mx_ports::ProcOutput, ProcError>> {
+    Script::always(Ok(mx_ports::ProcOutput {
+        exit: mx_ports::ProcExit::Code(code),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.as_bytes().to_vec(),
+    }))
+}
+
+#[test]
+fn the_reads_of_issue_331_use_the_bash_argv_and_the_bash_streams() {
+    let log = EffectLog::new();
+    let proc = FakeProc::new(&log);
+    proc.script(
+        &["gh", "pr", "view", "7", "--repo", "o/r", "--json", "isDraft,labels"],
+        streams(0, "{\"isDraft\":false}\n", "a warning\n"),
+    );
+    proc.script(
+        &["gh", "api", "repos/o/r/branches/release%2F1.0/protection"],
+        streams(
+            1,
+            "{\"message\":\"Branch not protected\"}",
+            "gh: Branch not protected (HTTP 404)\n",
+        ),
+    );
+    proc.script(
+        &["gh", "api", "--paginate", "repos/o/r/rules/branches/release%2F1.0", "--jq", ".[]"],
+        streams(0, "{\"ruleset_id\":9}\n", "note\n"),
+    );
+    proc.script(
+        &["gh", "api", "repos/o/r", "--jq", ".permissions.admin"],
+        streams(0, "true\n", "x"),
+    );
+    proc.script(
+        &["gh", "api", "repos/o/r/rulesets/26109445", "--jq", ".bypass_actors"],
+        ok("[]\n"),
+    );
+    proc.script(&["gh", "api", "user", "--jq", ".id"], ok("4242\n"));
+    proc.script(
+        &[
+            "gh",
+            "api",
+            "--paginate",
+            "repos/o/r/commits/0123456789abcdef0123456789abcdef01234567/check-runs?per_page=100",
+            "--jq",
+            ".check_runs[] | {name, status, conclusion, app_id: .app.id}",
+        ],
+        streams(1, "{\"message\":\"Server Error\"}", "gh: Server Error (HTTP 502)\n"),
+    );
+    proc.script(
+        &[
+            "gh",
+            "api",
+            "--paginate",
+            "repos/o/r/commits/0123456789abcdef0123456789abcdef01234567/status?per_page=100",
+            "--jq",
+            ".statuses[] | {context, state}",
+        ],
+        streams(0, "{\"context\":\"ci\",\"state\":\"success\"}\n", "note\n"),
+    );
+    let runner = Runner::new(&proc, &vars());
+    let gh = RealGh::new(&runner, "o/r");
+    // 2>/dev/null: standard error is dropped, and a failure carries nothing.
+    assert_eq!(gh.own_facts(&pr()).unwrap(), "{\"isDraft\":false}");
+    assert_eq!(gh.repo_admin().unwrap(), "true");
+    assert_eq!(gh.user_id().unwrap(), "4242");
+    // 2>&1: both streams, whatever the status.
+    assert_eq!(
+        gh.branch_protection("release/1.0").unwrap_err().output,
+        "{\"message\":\"Branch not protected\"}gh: Branch not protected (HTTP 404)"
+    );
+    assert_eq!(gh.all_rules("release/1.0").unwrap(), "{\"ruleset_id\":9}\nnote");
+    assert_eq!(gh.ruleset_bypass(26_109_445).unwrap(), "[]");
+    let head = CommitId::parse("0123456789abcdef0123456789abcdef01234567").unwrap();
+    let failure = gh.check_runs(&head).unwrap_err();
+    assert_eq!(
+        (failure.exit, failure.output.as_str()),
+        (1, "{\"message\":\"Server Error\"}gh: Server Error (HTTP 502)")
+    );
+    assert_eq!(
+        gh.commit_statuses(&head).unwrap(),
+        "{\"context\":\"ci\",\"state\":\"success\"}\nnote"
+    );
+    assert_eq!(argv_of(&log).len(), 8);
+}
+
+#[test]
+fn only_the_admin_bypass_puts_admin_on_the_merge_and_before_the_head_pin() {
+    let log = EffectLog::new();
+    let proc = FakeProc::new(&log);
+    let head = CommitId::parse("0123456789abcdef0123456789abcdef01234567").unwrap();
+    for argv in [
+        &[
+            "gh",
+            "pr",
+            "merge",
+            "7",
+            "--repo",
+            "o/r",
+            "--squash",
+            "--delete-branch",
+            "--admin",
+            "--match-head-commit",
+            "0123456789abcdef0123456789abcdef01234567",
+        ][..],
+        &[
+            "gh",
+            "pr",
+            "merge",
+            "7",
+            "--repo",
+            "o/r",
+            "--squash",
+            "--admin",
+            "--match-head-commit",
+            "0123456789abcdef0123456789abcdef01234567",
+        ][..],
+    ] {
+        proc.script(argv, ok(""));
+    }
+    let runner = Runner::new(&proc, &vars());
+    let gh = RealGh::new(&runner, "o/r");
+    gh.merge(&pr(), &head, Landing::Direct, crate::Bypass::Admin, crate::SpendToken::new())
+        .unwrap();
+    gh.merge(&pr(), &head, Landing::Queue, crate::Bypass::Admin, crate::SpendToken::new()).unwrap();
     assert_eq!(argv_of(&log).len(), 2);
 }

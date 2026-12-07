@@ -266,8 +266,22 @@ mx_queue_arms() {
     printf '%s\n' "${rules// /$'\n'}" > "$a/rules.txt"
     local states="${MX_STATES:-MERGED}"
     printf '%s\n' "${states// /$'\n'}" > "$a/states.txt"
+    # The reads of issue 331 every route makes: main has no classic protection (HTTP 404) and no
+    # rule that asks for anything, unless MX_PROTECTION (the protection JSON) or MX_RULES_ALL (one
+    # rule per line) says otherwise.
+    printf '%s' "${MX_RULES_ALL:-}" > "$a/rules-all.txt"
+    if [ -n "${MX_PROTECTION:-}" ]; then
+        printf '%s\n' "$MX_PROTECTION" > "$a/protection.txt"
+    else
+        rm -f "$a/protection.txt"
+    fi
     cat <<ARMS
   *baseRefName*) echo main ;;
+  *'/branches/main/protection')
+      if [ -e "$a/protection.txt" ]; then cat "$a/protection.txt"
+      else printf '%s' '{"message":"Branch not protected","status":"404"}'; echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1
+      fi ;;
+  *'rules/branches/'*' --jq .[]') cat "$a/rules-all.txt" ;;
   *'rules/branches/'*) [ "${MX_RULES_RC:-0}" = 0 ] || { echo 'gh: HTTP 502' >&2; exit ${MX_RULES_RC:-0}; }; cat "$a/rules.txt" ;;
   *'--json state --jq'*) n=\$(( \$(cat "$a/state.n" 2>/dev/null || echo 0) + 1 )); echo \$n > "$a/state.n"
       c=\$(wc -l < "$a/states.txt"); [ \$n -gt \$c ] && n=\$c; sed -n "\${n}p" "$a/states.txt" ;;
@@ -321,7 +335,7 @@ esac"
 MX_A_HEAD="a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 # mx_a_pull HEAD STATE CHANGED_FILES HEAD_REPO BASE_REPO: the pull request, as `gh api repos/o/r/pulls/5` prints it.
 mx_a_pull() {
-    printf '{"number":5,"state":"%s","changed_files":%s,"head":{"sha":"%s","repo":{"full_name":"%s"}},"base":{"repo":{"full_name":"%s"}}}' "$2" "$3" "$1" "$4" "$5"
+    printf '{"number":5,"state":"%s","changed_files":%s,"head":{"sha":"%s","repo":{"full_name":"%s"}},"base":{"ref":"main","repo":{"full_name":"%s"}}}' "$2" "$3" "$1" "$4" "$5"
 }
 # mx_a_files PATH...: the changed files; NEW<OLD names a rename of OLD to NEW. Built by python, so a scenario may spell a path any way it likes.
 mx_a_files() {
@@ -344,8 +358,16 @@ mx_a_run() {
 mx_a_page() { local t="$1" r; shift; r="$(IFS=,; printf '%s' "$*")"; printf '{"total_count":%s,"workflow_runs":[%s]}' "$t" "$r"; }
 # mx_approve_defaults: a fork pull request at MX_A_HEAD with two harmless files and one held run, and the
 # profile switch on. A scenario overrides MX_A_PULL, MX_A_FILES, MX_A_RUNS (the first read of the run list),
-# MX_A_RUNS_AFTER (every read after it) or MX_A_POST_RC before it calls mx_approve_gh.
+# MX_A_RUNS_AFTER (every read after it) or MX_A_POST_RC before it calls mx_approve_gh. The base branch is
+# healthy (issue 333): MX_A_WFDIR is its workflow listing, MX_A_WF_CI and MX_A_WF_DOCS the two workflow files
+# it lists, MX_A_TOKEN its default workflow token setting, and MX_A_WFDIR_RC, MX_A_TOKEN_RC the exit codes of
+# those two reads.
 mx_approve_defaults() {
+    MX_A_WFDIR='[{"name":"ci.yml","type":"file"},{"name":"docs.yaml","type":"file"},{"name":"README.md","type":"file"}]'
+    MX_A_WF_CI=$'name: ci\non:\n  pull_request:\npermissions:\n  contents: read\njobs: {}'
+    MX_A_WF_DOCS="$MX_A_WF_CI"
+    MX_A_TOKEN='{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}'
+    MX_A_WFDIR_RC=0; MX_A_TOKEN_RC=0
     MX_A_PULL="$(mx_a_pull "$MX_A_HEAD" open 2 contrib/r o/r)"
     MX_A_FILES="$(mx_a_files crates/x/src/lib.rs docs/a.md)"
     MX_A_RUNS="$(mx_a_page 1 "$(mx_a_run 101 "$MX_A_HEAD" pull_request contrib/r)")"
@@ -361,6 +383,10 @@ mx_approve_gh() {
     printf '%s\n' "$MX_A_FILES" > "$MX_WORK/gh-answers/files.json"
     printf '%s\n' "$MX_A_RUNS" > "$MX_WORK/gh-answers/runs.json"
     printf '%s\n' "$MX_A_RUNS_AFTER" > "$MX_WORK/gh-answers/runs.after.json"
+    printf '%s\n' "$MX_A_WFDIR" > "$MX_WORK/gh-answers/wfdir.json"
+    printf '%s\n' "$MX_A_WF_CI" > "$MX_WORK/gh-answers/wf.ci.yml"
+    printf '%s\n' "$MX_A_WF_DOCS" > "$MX_WORK/gh-answers/wf.docs.yaml"
+    printf '%s\n' "$MX_A_TOKEN" > "$MX_WORK/gh-answers/token.json"
     mx_stub gh <<STUB
 a="$MX_WORK/gh-answers"
 case "\$*" in
@@ -374,24 +400,204 @@ case "\$*" in
       cat "\$f" ;;
   *'/files?'*) cat "\$a/files.json" ;;
   *'api repos/o/r/pulls/'*) cat "\$a/pull.json" ;;
+  *'contents/.github/workflows?ref='*) cat "\$a/wfdir.json"; exit $MX_A_WFDIR_RC ;;
+  *'contents/.github/workflows/'*'?ref='*) all="\$*"; n="\${all##*/workflows/}"; cat "\$a/wf.\${n%%\?ref=*}" ;;
+  *'actions/permissions/workflow') cat "\$a/token.json"; exit $MX_A_TOKEN_RC ;;
 esac
 STUB
 }
 
-# mx_merge_gh HEAD: a gh stub that answers every question `maintainer-merge merge` asks so that the
-# merge goes ahead: testuser, the head HEAD, CLEAN, APPROVED, no closing issue, one passing check, and
-# a base branch whose rules have no merge queue (MX_RULES, MX_RULES_RC and MX_STATES change that).
-mx_merge_gh() {
-    mx_stub gh "case \"\$*\" in
+# mx_wf_files PATH:STATUS:BODY ...: the file list GitHub answers for a pull request. BODY is the patch of
+# the file: pin (a one-pin bump of actions/checkout in .github/workflows/ci.yml), run (a changed run: line),
+# comment (a comment added in a file with a flow list, a quoted cron and a block), blockcomment (a comment
+# added inside a run: block), dupkey (a comment added to a file that repeats a key), nesting (a comment added
+# to a file with a line that dedents to a column no level holds) or none (no patch).
+# MX_WF_TAG is the tab-separated answer for the tag (ref, type, sha) and MX_WF_TAG_RC its exit code;
+# MX_WF_OBJECT the answer for a tag object. mx_wf_head BODY is the file as it stands at the head.
+MX_WF_OLD="1111111111111111111111111111111111111111"
+MX_WF_NEW="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+mx_wf_files() {  # PATH:STATUS:BODY ...; BODY is pin, run, comment, blockcomment, dupkey, nesting or none
+    python3 -I -c '
+import json, sys
+old, new = sys.argv[1], sys.argv[2]
+bodies = {
+    "pin": "@@ -8,3 +8,3 @@ jobs:\n   build:\n     steps:\n-      - uses: actions/checkout@%s # v4.1.0\n+      - uses: actions/checkout@%s # v4.2.2\n" % (old, new),
+    "run": "@@ -10,2 +10,2 @@ jobs:\n     steps:\n-      - run: make\n+      - run: make all\n",
+    "comment": "@@ -1,3 +1,4 @@\n name: ci\n+# runs on pushes to main\n on:\n   push:\n",
+    "blockcomment": "@@ -10,3 +10,4 @@\n       - run: |\n           make a\n+          # note\n           make b\n",
+    "dupkey": "@@ -1,3 +1,4 @@\n name: ci\n+# runs on pushes to main\n on: push\n jobs:\n",
+    "nesting": "@@ -1,3 +1,4 @@\n name: ci\n+# runs on pushes to main\n on: push\n jobs:\n",
+}
+out = []
+for a in sys.argv[3:]:
+    path, status, body = a.split(":", 2)
+    entry = {"filename": path, "status": status}
+    if body != "none":
+        entry["patch"] = bodies[body]
+    out.append(entry)
+print(json.dumps(out))' "$MX_WF_OLD" "$MX_WF_NEW" "$@"
+}
+mx_wf_head() {  # BODY: the file at the head that the patch of that body leaves
+    case "$1" in
+        pin) printf 'name: ci\non: push\npermissions:\n  contents: read\nconcurrency: ci\n# build\njobs:\n  build:\n    steps:\n      - uses: actions/checkout@%s # v4.2.2\n' "$MX_WF_NEW" ;;
+        run) printf 'name: ci\non: push\npermissions:\n  contents: read\nconcurrency: ci\n# build\njobs:\n  build:\n    runs-on: x\n    steps:\n      - run: make all\n' ;;
+        comment) printf 'name: ci\n# runs on pushes to main\non:\n  push:\n    branches: [main]\n  schedule:\n    - cron: "41 6 * * 2"\njobs:\n  build:\n    steps:\n      - run: echo "ok"\n' ;;
+        blockcomment) printf 'name: ci\non: push\npermissions:\n  contents: read\nconcurrency: ci\n# build\njobs:\n  build:\n    steps:\n      - run: |\n          make a\n          # note\n          make b\n' ;;
+        dupkey) printf 'name: ci\n# runs on pushes to main\non: push\njobs:\n  build:\n    steps:\n      - run: make\nname: other\n' ;;
+        nesting) printf 'name: ci\n# runs on pushes to main\non: push\njobs:\n    build:\n      steps:\n  x: 1\n' ;;
+        *) return 1 ;;
+    esac
+}
+# mx_workflow_gh HEAD: a gh stub for `verify-workflows` and for `merge` on a receipt: pull request 5 at
+# HEAD with as many changed files as MX_WF_FILES lists, the file list, the tag and tag object answers,
+# and every question `merge` asks (as mx_merge_gh answers them).
+mx_workflow_gh() {
+    local a="$MX_WORK/gh-answers" n
+    mkdir -p "$a"
+    n="$(python3 -I -c 'import json, sys; print(len(json.loads(sys.argv[1])))' "$MX_WF_FILES")"
+    printf '%s\n' "$(mx_a_pull "$1" open "$n" contrib/r o/r)" > "$a/pull.json"
+    printf '%s\n' "$MX_WF_FILES" > "$a/files.json"
+    printf '%s\n' "${MX_WF_TAG:-}" > "$a/tag.txt"
+    printf '%s\n' "${MX_WF_OBJECT:-}" > "$a/object.txt"
+    printf '%s' "${MX_WF_HEAD:-}" > "$a/head.txt"
+    mx_stub gh "a=\"$a\"
+case \"\$*\" in
   *'auth switch'*) exit 0 ;;
   *'api user'*) echo testuser ;;
 $(mx_queue_arms)
+  *'/contents/'*) cat \"\$a/head.txt\" ;;
+  *'git/ref/tags/'*) cat \"\$a/tag.txt\"; exit ${MX_WF_TAG_RC:-0} ;;
+  *'git/tags/'*) cat \"\$a/object.txt\" ;;
+  *'/files?'*) cat \"\$a/files.json\" ;;
+  *'api repos/o/r/pulls/'*) cat \"\$a/pull.json\" ;;
   *headRefOid*) echo $1 ;;
   *mergeStateStatus*) echo CLEAN ;;
   *reviewDecision*) echo APPROVED ;;
   *closingIssuesReferences*) ;;
   *'pr checks'*) printf '%s\\n' '[{\"name\":\"ci\",\"bucket\":\"pass\"}]' ;;
   *'pr merge'*) echo 'stub gh: pr merge ran' ;;
+esac"
+}
+
+# mx_merge_gh HEAD: a gh stub that answers every question `maintainer-merge merge` asks so that the
+# merge goes ahead: testuser, the head HEAD, CLEAN, APPROVED, alice's pull request with testuser's
+# approval at HEAD, no closing issue, one passing check, and a base branch whose rules have no merge
+# queue (MX_RULES, MX_RULES_RC and MX_STATES change that). MX_DECISION is reviewDecision and
+# MX_APPROVED_AT the commit testuser's approval is for.
+mx_merge_gh() {
+    mkdir -p "$MX_WORK/gh-answers"
+    printf '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"%s"}\n' "${MX_APPROVED_AT:-$1}" \
+        > "$MX_WORK/gh-answers/merge-reviews.jsonl"
+    mx_stub gh "case \"\$*\" in
+  *'auth switch'*) exit 0 ;;
+  *'api user'*) echo testuser ;;
+$(mx_queue_arms)
+  *'--json author --jq .author.login') echo alice ;;
+  *'/reviews --jq .[]') cat \"$MX_WORK/gh-answers/merge-reviews.jsonl\" ;;
+  *headRefOid*) echo $1 ;;
+  *mergeStateStatus*) echo CLEAN ;;
+  *reviewDecision*) echo ${MX_DECISION-APPROVED} ;;
+  *closingIssuesReferences*) ;;
+  *'pr checks'*) printf '%s\\n' '[{\"name\":\"ci\",\"bucket\":\"pass\"}]' ;;
+  *'pr merge'*) echo 'stub gh: pr merge ran' ;;
+esac"
+}
+
+# mx_own_gh HEAD: a gh stub for a pull request the gate account testuser opened itself (issue 331),
+# answering every question `merge` and `update` ask on paths A and B. Each answer is a variable,
+# with the value that makes the pull request merge on path A:
+#   MX_O_DECISION ''   MX_O_STATE CLEAN   MX_O_AUTHOR testuser   MX_O_FACTS (not a draft, labelled)
+#   MX_O_REVIEWS ''    MX_O_PROT 0 (a count, or `none` for "Branch not protected", HTTP 404), with
+#   MX_O_ENFORCE false and one required check, ci, that GitHub Actions (app 15368) reports
+#   MX_O_PROT_JSON     (the whole protection, in place of MX_O_PROT)
+#   MX_O_RULES ''      (every rule on the branch, one per line)   MX_O_ACTORS '[]' (the bypass_actors
+#   of every ruleset)  MX_O_ADMIN true   MX_O_RUNS (ci passed)   MX_O_STATUSES ''
+#   MX_O_HEAD_REF (a branch feat/x of this repository)   MX_O_ACTIVITY (one push, by testuser, to the head)
+#   MX_O_FILES (the changed files of the pull request: one file, crates/x/src/lib.rs)   MX_O_CHANGED 1
+#   (changed_files)   MX_O_PULL_HEAD (the head GitHub reports for it, the head by default) and
+#   MX_O_PULL_HEAD2 (the head on the second read)   MX_O_RESERVED (the RESERVED_PATHS of the profile:
+#   bin/maintainer-merge lib/profile.sh .github/**; set it empty for a profile that reserves nothing)
+# `update` reads the facts of MX_O_STATE once, then a new head that is CLEAN.
+MX_O_FACTS_DEFAULT='{"isDraft":false,"labels":[{"name":"ready-to-merge"}]}'
+MX_O_RUNS_DEFAULT='{"app_id":15368,"conclusion":"success","name":"ci","status":"completed"}'
+MX_O_FILES_DEFAULT='[{"filename":"crates/x/src/lib.rs","status":"modified"}]'
+mx_own_gh() {
+    local a="$MX_WORK/own-answers" head="$1" prot="${MX_O_PROT:-0}"
+    mkdir -p "$a"
+    printf '%s\n' "$head" > "$a/head"
+    printf '%s\n' "${MX_O_STATE:-CLEAN}" > "$a/state"
+    printf '%s\n' "${MX_O_DECISION:-}" > "$a/decision"
+    printf '%s\n' "${MX_O_AUTHOR:-testuser}" > "$a/author"
+    printf '%s\n' "${MX_O_FACTS:-$MX_O_FACTS_DEFAULT}" > "$a/facts"
+    printf '%s' "${MX_O_REVIEWS:-}" > "$a/reviews"
+    if [ -n "${MX_O_PROT_JSON:-}" ]; then
+        printf '%s\n' "$MX_O_PROT_JSON" > "$a/prot"
+    elif [ "$prot" = none ]; then
+        printf 'none\n' > "$a/prot"
+    else
+        printf '{"required_pull_request_reviews":{"required_approving_review_count":%s},"enforce_admins":{"enabled":%s},"required_status_checks":{"strict":false,"contexts":["ci"],"checks":[{"context":"ci","app_id":15368}]}}\n' \
+            "$prot" "${MX_O_ENFORCE:-false}" > "$a/prot"
+    fi
+    printf '%s' "${MX_O_RULES:-}" > "$a/rules"
+    printf '%s\n' "${MX_O_ACTORS:-[]}" > "$a/actors"
+    printf '%s\n' "${MX_O_ADMIN:-true}" > "$a/admin"
+    printf '%s' "${MX_O_RUNS-$MX_O_RUNS_DEFAULT}" > "$a/runs"
+    printf '%s' "${MX_O_STATUSES:-}" > "$a/statuses"
+    printf '%s\n' "${MX_O_FILES-$MX_O_FILES_DEFAULT}" > "$a/files"
+    printf '{"head":{"sha":"%s","repo":{"full_name":"o/r"}},"base":{"repo":{"full_name":"o/r"}},"state":"open","changed_files":%s}\n' \
+        "${MX_O_PULL_HEAD:-$head}" "${MX_O_CHANGED:-1}" > "$a/pull"
+    printf '{"head":{"sha":"%s","repo":{"full_name":"o/r"}},"base":{"repo":{"full_name":"o/r"}},"state":"open","changed_files":%s}\n' \
+        "${MX_O_PULL_HEAD2:-${MX_O_PULL_HEAD:-$head}}" "${MX_O_CHANGED:-1}" > "$a/pull.after"
+    mx_env RESERVED_PATHS "${MX_O_RESERVED-bin/maintainer-merge lib/profile.sh .github/**}"
+    printf '%s\n' "${MX_O_HEAD_REF:-{\"headRefName\":\"feat/x\",\"isCrossRepository\":false\}}" > "$a/head_ref"
+    printf '%s\n' "${MX_O_ACTIVITY:-{\"type\":\"push\",\"actor\":\"testuser\",\"after\":\"$head\"\}}" > "$a/activity"
+    printf '{"headRefOid":"%s","mergeStateStatus":"%s","reviewDecision":"%s","author":{"login":"%s"},"isCrossRepository":false,"maintainerCanModify":false}\n' \
+        "$head" "${MX_O_STATE:-CLEAN}" "${MX_O_DECISION:-}" "${MX_O_AUTHOR:-testuser}" > "$a/update.json"
+    printf '{"headRefOid":"fedcba9876543210fedcba9876543210fedcba98","mergeStateStatus":"CLEAN","reviewDecision":"%s","author":{"login":"%s"},"isCrossRepository":false,"maintainerCanModify":false}\n' \
+        "${MX_O_DECISION:-}" "${MX_O_AUTHOR:-testuser}" > "$a/update.after.json"
+    # The arms are read whole, never expanded, and the stub reads its answers from $A when it runs.
+    local first last
+    IFS= read -r -d '' first <<'ARMS' || true
+  *'auth switch'*) exit 0 ;;
+  'api user --jq .login') echo testuser ;;
+  'api user --jq .id') echo 4242 ;;
+  *'--json isDraft,labels') cat "$A/facts" ;;
+  *'/reviews --jq .[]') cat "$A/reviews" ;;
+  *'/branches/main/protection')
+      if [ "$(cat "$A/prot")" = none ]; then
+          printf '%s' '{"message":"Branch not protected","status":"404"}'
+          echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1
+      fi
+      cat "$A/prot" ;;
+  *'rules/branches/'*' --jq .[]') cat "$A/rules" ;;
+  *'/rulesets/'*' --jq .bypass_actors') cat "$A/actors" ;;
+  'api repos/o/r --jq .permissions.admin') cat "$A/admin" ;;
+  *'/check-runs?per_page=100 '*) cat "$A/runs" ;;
+  *'/status?per_page=100 '*) cat "$A/statuses" ;;
+  *'--json headRefName,isCrossRepository') cat "$A/head_ref" ;;
+  *'/activity?ref='*) cat "$A/activity" ;;
+  *'/pulls/'*'/files?per_page=100'*) cat "$A/files" ;;
+  'api repos/o/r/pulls/'[0-9]*)
+      n=$(( $(cat "$A/pull.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$A/pull.n"
+      if [ "$n" -gt 1 ]; then cat "$A/pull.after"; else cat "$A/pull"; fi ;;
+  *'--json headRefOid,mergeStateStatus,'*)
+      n=$(( $(cat "$A/update.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$A/update.n"
+      if [ "$n" -gt 1 ]; then cat "$A/update.after.json"; else cat "$A/update.json"; fi ;;
+  *update-branch*) exit 0 ;;
+ARMS
+    IFS= read -r -d '' last <<'ARMS' || true
+  *headRefOid*) cat "$A/head" ;;
+  *mergeStateStatus*) cat "$A/state" ;;
+  *reviewDecision*) cat "$A/decision" ;;
+  *'--json author --jq .author.login') cat "$A/author" ;;
+  *closingIssuesReferences*) ;;
+  *'pr checks'*) printf '%s\n' '[{"name":"ci","bucket":"pass"}]' ;;
+  *'pr merge'*) echo 'stub gh: pr merge ran' ;;
+ARMS
+    mx_stub gh "A=$(printf '%q' "$a")
+case \"\$*\" in
+$first$(mx_queue_arms)
+$last
 esac"
 }
 

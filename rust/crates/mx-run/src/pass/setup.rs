@@ -147,17 +147,65 @@ impl Pass<'_, '_> {
         self.append_log(&line);
     }
 
-    /// `$HELPER failed task message log`, whose own output is discarded.
-    fn record_failure(&mut self, message: &str) {
+    /// `record_failure`: `$HELPER failed task message log`, whose own output is discarded. The
+    /// marker lives in the state directory, which is the disk that fills (magent#361), so a
+    /// write the helper cannot make goes to a second file under the runtime directory, a tmpfs,
+    /// and standard error names where it went.
+    pub(super) fn record_failure(&mut self, message: &str) {
         let log = self.log().to_string_lossy().into_owned();
         let (helper, task) = (self.helper.clone(), self.task.clone());
-        let done = self.exec.capture(&[&helper, "failed", &task, message, &log], &[]);
-        if !done.ok() {
-            self.say_err("run.sh: could not even record the failure marker\n");
+        if self.exec.capture(&[&helper, "failed", &task, message, &log], &[]).ok() {
+            return;
+        }
+        let second = self.second_failure_file();
+        let line = format!("{} {}/{} {message}\n", self.date_iso(), self.profile, self.task);
+        if self.write_second_failure(&second, &line) {
+            self.say_err(&format!(
+                "run.sh: could not even record the failure marker; wrote it to {} instead\n",
+                second.display()
+            ));
+        } else {
+            self.say_err(&format!(
+                "run.sh: could not even record the failure marker, and could not write it to {} either\n",
+                second.display()
+            ));
         }
     }
 
-    fn body_for(&self, message: &str) -> String {
+    /// `printf ... >>"$second" 2>/dev/null`: whether the line was written. A file that cannot be
+    /// opened is named by the shell (line 294 of `run.sh`) before `2>/dev/null` takes effect, so
+    /// the reason is printed; a write that fails after the open is silent, as it is there.
+    fn write_second_failure(&mut self, second: &Path, line: &str) -> bool {
+        use std::io::Write;
+        match std::fs::OpenOptions::new().create(true).append(true).open(second) {
+            Ok(mut file) => file.write_all(line.as_bytes()).is_ok(),
+            Err(error) => {
+                let what = format!("{}: {}", second.display(), crate::lock::os_text(&error));
+                self.bash_error(294, &what);
+                false
+            }
+        }
+    }
+
+    /// `${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/maintainer-failed.log`.
+    fn second_failure_file(&self) -> PathBuf {
+        let dir = self
+            .shell_value("XDG_RUNTIME_DIR")
+            .or_else(|| self.shell_value("TMPDIR"))
+            .unwrap_or_else(|| "/tmp".to_string());
+        PathBuf::from(dir).join("maintainer-failed.log")
+    }
+
+    /// `${NAME:-}` of the shell: what the profile left, else what the caller passed, and nothing
+    /// when it is unset or empty.
+    pub(super) fn shell_value(&self, name: &str) -> Option<String> {
+        self.var(name)
+            .filter(|value| !value.is_empty())
+            .or_else(|| self.exec.env.non_empty(name))
+            .map(str::to_string)
+    }
+
+    pub(super) fn body_for(&self, message: &str) -> String {
         let human = humanise(message, &self.lock_wait, &self.gh_account);
         let log = format!("log  {}", self.log().display());
         toast_body(&[&human, &log])
@@ -267,11 +315,11 @@ impl Pass<'_, '_> {
         }
     }
 
-    /// `maintainer_gate_tolerance`: `RandomizedDelaySec` of this task's timer in whole seconds,
-    /// 0 when the timer cannot be read, which leaves the cadence gate as it always was.
-    pub(super) fn gate_tolerance(&self) -> i64 {
+    /// `maintainer_timer_jitter`: the delay and the accuracy of this task's timer in whole seconds,
+    /// read in one `systemctl show`. `(0, None)` when the timer cannot be read.
+    pub(super) fn timer_jitter(&self) -> (i64, Option<i64>) {
         if !self.host().on_path("systemctl") {
-            return 0;
+            return (0, None);
         }
         let unit = overdue::timer_unit(&self.profile, &self.task);
         let shown = self.exec.capture(
@@ -283,15 +331,22 @@ impl Pass<'_, '_> {
                 &unit,
                 "-p",
                 "RandomizedDelayUSec",
+                "-p",
+                "AccuracyUSec",
             ],
             &[],
         );
         if !shown.ok() {
-            return 0;
+            return (0, None);
         }
-        overdue::prop(&shown.stdout_text(), "RandomizedDelayUSec")
-            .and_then(overdue::parse_span)
-            .unwrap_or(0)
+        limits::timer_jitter(&shown.stdout_text())
+    }
+
+    /// `maintainer_gate_tolerance`: the seconds this task's timer may fire early or late of the
+    /// time it was set for, `RandomizedDelaySec` plus `AccuracySec`. 0 when the timer cannot be
+    /// read, which leaves the cadence gate as it always was.
+    pub(super) fn gate_tolerance(&self) -> i64 {
+        limits::gate_tolerance(self.timer_jitter())
     }
 
     /// `record_check`: `state/checked-<task>.json`, the last time a run looked at the task and did
@@ -432,7 +487,7 @@ impl Pass<'_, '_> {
         // tools it may call then do: `maintainer-repo prune` pushes branch
         // deletions from inside a script, which no deny rule can see.
         self.export("MAINTAINER_POST", &post);
-        let name = self.required("BACKEND", 311)?;
+        let name = self.required("BACKEND", 560)?;
         self.backend_name.clone_from(&name);
         // Decision D18: the bash joins BACKEND into a path and sources it, so a
         // name with a slash or a dot-dot reaches any file. A backend here is one of
@@ -442,7 +497,7 @@ impl Pass<'_, '_> {
         let Some(backend) = found else {
             if !refused_name {
                 let dir = self.tree.backend_dir.display().to_string();
-                self.bash_error(311, &format!("{dir}/{name}.sh: No such file or directory"));
+                self.bash_error(560, &format!("{dir}/{name}.sh: No such file or directory"));
             }
             self.alert(&format!("no backend '{name}'"));
             return Err(Stop(64));
@@ -452,7 +507,13 @@ impl Pass<'_, '_> {
         self.stamp_version();
         self.write_header();
         self.check_backend()?;
-        self.check_allowed_tasks()
+        self.check_allowed_tasks()?;
+        // What the machine allows, checked once the backend is known and before anything is
+        // locked (magent#361). A preview locks nothing and starts nothing.
+        if !self.show {
+            self.host_limits_check()?;
+        }
+        Ok(())
     }
 
     /// A backend with no per-command control cannot honour POST=off, and a

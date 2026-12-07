@@ -7,31 +7,33 @@ Invoke the `sysknife-issues` skill and follow it. Read
    correct any body that has gone stale. Contributors work from those bodies, and
    a wrong figure costs them a wasted evening.
 2. **Assign, do not only label.** When somebody says they are taking an issue,
-   apply `claimed` AND assign them. Two calls, and the label is the one that
-   goes second, so a refused assignment cannot leave a label standing alone:
+   run one command. It assigns them, reads the assignee list back, and applies
+   `claimed` only after the assignment is there, so a refused assignment cannot
+   leave a label standing alone:
 
-       gh api -X POST repos/lacs-project/sysknife/issues/N/assignees \
-           -f 'assignees[]=<user>'
-       gh issue edit N --repo lacs-project/sysknife --add-label claimed
+       maintainer assign N <user>
 
-   Use the REST call, not `gh issue edit --add-assignee`. The edit resolves the
-   login through GraphQL first and answers `'<user>' not found` for an outside
-   contributor; on #272 it refused atanishka308 and the REST POST assigned them
-   on the next line. GitHub's `/assignees/{user}` check is equally useless: it
-   returns 404 for every non-collaborator while the POST succeeds for anyone who
-   has commented on the issue. A label is invisible to their dashboard and to
-   `assignee:@me`; an assignment is the same promise where GitHub can see it.
-   `maintainer claims` lists every claim, who holds it, how long they have been
-   quiet, and which ones carry a label and no assignee.
+   Do not use `gh issue edit --add-assignee`: it resolves the login through
+   GraphQL first and answers `'<user>' not found` for an outside contributor
+   (on #272 it refused atanishka308 and the REST POST assigned them on the next
+   line). `maintainer assign` makes the REST call. GitHub's `/assignees/{user}`
+   check is equally useless: it returns 404 for every non-collaborator while the
+   POST succeeds for anyone who has commented on the issue. A label is invisible to their dashboard
+   and to `assignee:@me`; an assignment is the same promise where GitHub can see
+   it. Your wall denies `gh issue edit` and every raw `gh api` write, so this
+   command is the only route. `maintainer claims` lists every claim, who holds it,
+   how long they have been quiet, and which ones carry a label and no assignee.
 
 3. Check `claimed` labels. Anything claimed roughly a week with no branch gets a
    check-in that offers an exit, in the shape used on #219 and #248. Release a
    claim that has already had one unanswered check-in, warmly, and say the issue
-   is theirs again on request. A release takes all three: the comment, then
-   `--remove-label claimed --remove-assignee <user>`, and the comment must end
-   with `<!-- maintainer: claim-released -->`. A release and an offer are the
-   same sentence to the same person, so without that marker `maintainer offers`
-   reads the release as an offer and keeps the issue out of the pool.
+   is theirs again on request. Run `maintainer release N <user> "<reason>"`, where
+   the reason is that warm sentence and names nobody else. It posts it with the
+   marker `<!-- maintainer: claim-released -->` at the end, then removes the
+   assignee and the `claimed` label, and reads each back.
+   A release and an offer are the same sentence to the same person, so without
+   that marker `maintainer offers` reads the release as an offer and keeps the
+   issue out of the pool.
 4. **Run `maintainer offers` before offering anything.** It lists, per person,
    how many open issues they hold and how many they have never answered, and
    names anyone already over the one-offer rule. That rule was prose until
@@ -48,7 +50,9 @@ Invoke the `sysknife-issues` skill and follow it. Read
    their evening, so this is the person-side rule applied to the other side of
    the pairing.
 
-5. Make at most **two** offers per run, and only under the skill's rules: one open
+5. Make at most **two** offers per run, each with
+   `maintainer offer N <user> "<one sentence on why it fits them>"`, and only under the
+   skill's rules: one open
    offer per person, never to somebody with an unanswered one (check with
    `gh api "search/issues?q=repo:lacs-project/sysknife+mentions:USER+is:issue+is:open"`),
    prefer people active in the last 72 hours, and match on the shape they
@@ -71,7 +75,8 @@ Invoke the `sysknife-issues` skill and follow it. Read
    which also unassigns and lifts the claim label. `settle` assigns every offer
    whose holder has posted since, the first moment GitHub accepts it.
 
-Post the comments, apply the labels, file the issues. Two offers is a ceiling, not
+Post the comments and file the issues through the commands above; they apply the
+claim label themselves. Two offers is a ceiling, not
 a target: a run that correctly makes none is a good run.
 
 ## Reserved issues: whatever carries `twir-listed` today

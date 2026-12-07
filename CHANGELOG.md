@@ -10,8 +10,139 @@ middle digit.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-07
+
+### Security
+
+- **The deny wall closes every GitHub write route that a `maintainer` verb does not own, and a probe proves it.** ([#352](https://github.com/agentsmith-tools/maintainer-agent/issues/352))
+  The wall denied named verbs such as `gh pr merge` and `gh issue create`, while `gh api` with a method flag, a
+  field flag, `--input` or a `graphql` path reached the same writes, and several `gh issue`, `gh pr`, `gh label`,
+  `gh run` and `gh workflow` subcommands stayed open. Every profile now denies those classes, in every spelling
+  `spelled_everywhere` expands (directory prefixes, interpreter forms) and behind the wrappers a model can put in
+  front of a command (`env`, `command`, `bash -c`, a leading `GH_TOKEN=` assignment, shell loops). opencode and
+  Cursor get the same classes in their own rule syntax.
+  `gh` takes a repository flag between the command group and the subcommand (`gh pr -R o/r merge`) and before the
+  group, so each denied `gh` verb also has flag-slot forms, derived by the renderer, in the Claude walls and in
+  opencode.json.
+  Measured against the matcher of Claude Code 2.1.337, a rule that ends in `:*` is a literal prefix and a `*`
+  inside it is literal text. The five wildcard verbs of each profile (`gh api *update-branch` and the run approval
+  endpoints, among them) were rendered that way and never matched a command. The renderer now writes a wildcard
+  verb without the `:*` tail, refuses to write a rule that mixes the two, and keeps a word boundary on two-word
+  verbs behind wrappers so that `git merge` does not deny `git merge-base`.
+  The new `scripts/wall_probe.py` renders each profile's wall and evaluates 3,333 commands the way Claude Code
+  evaluates Bash rules: every write route must be denied in the live and the rehearsal wall, and every read and
+  every verb the prompts call must stay allowed. `maintainer-doctor` (bash and the Rust twin) runs the probe on
+  the profile it checks and fails when a probe command is allowed, when the probe is missing, or when it cannot
+  run. When the profile holds a deployed `settings.json`, the probe judges that file and its rehearsal twin as well,
+  so an install from an older tree fails. Test suite part 14 holds the matcher replay, the table checks and the mutants that prove the probe goes
+  red when a rule family is removed.
+  Prompts changed where they prescribed a denied route. Claiming and releasing an issue go through
+  `maintainer assign` and `maintainer release`. `maintainer assign` now applies the claim label itself after it
+  reads the assignee back, and exits non-zero when the label is not on the issue. The audit and mojo-dllm tasks
+  that edited labels, bodies or closed issues now propose the edit in the run report.
+
 ### Added
 
+- **Host limits for scheduled runs: one run at a time, a disk floor, and timers written from the profiles.** ([#361](https://github.com/agentsmith-tools/maintainer-agent/issues/361))
+  The per-profile lock held tasks of one profile apart and let three profiles run model sessions and container
+  verifies side by side; their memory peaks can add up to all of the 25.3 GiB the machine reports as available. `lib/run.sh` now takes a
+  host slot after the profile lock: `HOST_MAX_RUNS` slot files under the runtime directory, held on descriptor 8 until the run
+  ends, which the agent inherits as it inherits the profile lock. A run that finds every slot busy waits on one
+  and exits 75 when `LOCK_WAIT` is spent; that wait draws on the same `LOCK_WAIT` budget as the profile lock,
+  so both fit inside the unit's `TimeoutStartSec`. Before it starts, a run reads the free space of the state
+  directory, the podman storage and `TMPDIR`. Below `MIN_FREE_GIB` it exits 75 and names the mount; a `df`
+  that fails or prints nothing usable refuses with exit 1. A `HOST_MAX_RUNS`, `MIN_FREE_GIB` or
+  `CATCHUP_SPREAD_SECONDS` that is not a number refuses the run and names the key, and a `MIN_FREE_GIB` above
+  999999 refuses with exit 64. Each `profile.env` states
+  the three values with a `# reason:` line and the measurement behind it (journal memory peaks of 77 runs,
+  `free`, `du`, `podman images`).
+  The cadence gate compares seconds and gives a firing the timer's own jitter (`RandomizedDelaySec` plus
+  `AccuracySec`, read with one `systemctl --user show`), so a slot that lands a few minutes early runs instead
+  of costing a cycle; a timer it cannot read counts as no jitter and the gate holds. The old gate compared whole
+  hours. A timer that fires later than its jitter, as every timer does after a resume, waits a fixed offset
+  inside `CATCHUP_SPREAD_SECONDS` derived from its profile and task name, so the tasks of a resume start in a
+  row. `lib/failure-shapes.json` gains `host-slot-held` and `disk-floor` (both transient) and `enospc`, which
+  needs a person: a full disk is not retried every cycle. When `maintainer failed` cannot write the failure
+  marker, `lib/run.sh` writes a second copy under `$XDG_RUNTIME_DIR` and says where.
+  `install.sh` writes one timer per task from `ONCALENDAR_<task>` in the profile (specs separated by
+  semicolons), and removes the timer of a task its profile no longer lists. It refuses a task name outside
+  `[A-Za-z0-9_]` before it writes anything: `run-instance.sh` splits the unit instance on the last hyphen, so a
+  hyphenated task would start a different task. `new-profile.sh` writes the `ONCALENDAR_<task>` lines and no
+  unit file. The eight static files under `platform/linux/maintainer@*.timer` are gone; their schedules moved
+  to the three profiles unchanged. `mx-run`, `mx-install` and `mx-profile` follow the same rules. `tests/suites/10` counts the timers the
+  profiles define and holds `CATCHUP_SPREAD_SECONDS` at or above the queue (timers x 513 s / `HOST_MAX_RUNS`)
+  and below `TimeoutStartSec` once `LOCK_WAIT` is added: 14 timers fit, a 15th does not.
+- **The issues task runs the whole loop in all three profiles: spot, offer, assign, take back, reassign.**
+  Only sysknife did. The magent prompt told the run to skip the assignment step while `jay23606` had six merged
+  pull requests, and the mojo-dllm prompt held issues with a per-contributor `for:<handle>` label that the wall
+  denies the agent to create or remove, so a hold there could never be released. magent and mojo-dllm now set
+  `CLAIM_LABEL="claimed"` (with it empty, `maintainer claims` and `maintainer stale` print "tracks no claims" and
+  exit 0) and their issues prompts use `maintainer settle`, `assign`, `stale`, `release`, `offers`, `offer` and
+  `file-issue` the way sysknife's does: a hold quiet for `STALE_HOLD_DAYS` gets one check-in, then a release, and the
+  freed issue goes to the next eligible recent contributor. A suite case per profile pins the label and the seven
+  verbs, and refuses the old "skip the assignment step" and `for:<handle>` text.
+- **The magent and mojo-dllm profiles approve a first-time contributor's workflow runs, and `approve-runs` checks the base branch first.** ([#333](https://github.com/agentsmith-tools/maintainer-agent/issues/333))
+  Only the sysknife profile set `APPROVE_RUNS`, so a fork pull request to either other repository waited for a
+  person until the next look. Before it lists a run, `maintainer-merge approve-runs` now reads three facts of
+  the base branch at that call, and a repository that fails one is refused even when no run waits. No workflow
+  file under `.github/workflows` may name `pull_request_target` or `workflow_run` (a text match in any letter case,
+  so a comment trips it). Every workflow file must start a line with `permissions:` in column 0, so a block inside
+  a job does not count. The default workflow token (`actions/permissions/workflow`) must be `read`. A listing that
+  cannot be read or holds no workflow file, an entry that is not a plain file, a file that cannot be read and a
+  setting that is neither `read` nor `write` refuse with exit 3 and name what could not be read. The Rust gate
+  does the same, and the shared characterization table and the differential scenarios hold one row for each
+  fact that flips an approval to a refusal and for each unreadable answer.
+  `maintainer-doctor` reports the same three facts of main for every profile that sets `APPROVE_RUNS=1`,
+  sysknife included, one line each. A failed or unreadable fact is a warning, because the verb refuses and nothing
+  else breaks. Both profiles set `APPROVE_RUNS=1` and an `APPROVE_RUNS_DENY_GLOBS` that keeps the default whole and
+  adds what the profile's own tree builds and runs around the tests; each `profile.env` carries the derivation and
+  the date the three facts were read (2026-12-06: 6 workflows for magent, 4 for mojo-dllm, default token `read`
+  in both). The two review prompts no longer tell the run that the verb refuses every pull request.
+
+- **A spend limit per run, per day and per month.** ([#358](https://github.com/agentsmith-tools/maintainer-agent/issues/358))
+  Nothing bounded what an unattended pass could spend, and a run that made no model call read the same as a
+  cheap one. `lib/run.sh` now asks `scripts/cost-guard.py` before every model task. The guard sums
+  `cost_usd_estimate` from the `*.usage.json` files in the state directory of every profile over the trailing
+  24 hours and over the calendar month, and compares the sums with `COST_DAY_MAX_USD` and `COST_MONTH_MAX_USD`.
+  At or over a limit the task does not start: it is recorded as a failure of the new class `budget`, the run
+  exits 75 (the unit counts that as success, so no second popup follows), and the next day or month resumes the
+  task with nobody resetting anything. Alerts go out at 80 percent and at the limit through the desktop and
+  `MAINTAINER_ALERT_CMD`, once per day or month for the whole machine, one marker for every profile. The claude backend gets `--max-budget-usd`: 2 times
+  the 95th percentile of the task's cost over its last 30 days, never below 3 dollars and never above the
+  profile's `COST_RUN_MAX_USD`. A task with fewer than 5 such runs gets the ceiling. A task that hits its cap is retried at the next slot and spends up to its cap again until the day limit stops it. A usage record whose cost is a string, NaN, infinity or negative stops every run until someone repairs it. `maintainer-doctor` has a
+  Spend section that says whether the backend bills per token or by subscription window, fails for a limit the
+  profile leaves out and prints a figure to start from, and warns about runs that left no usage record. A run
+  with no model call or no cost is recorded as suspect in `state/suspect-<task>.json`. The three limits have no
+  default, because a limit nobody chose guards nothing: `sysknife`, `magent` and `mojo-dllm` carry theirs, each
+  with its derivation in a `# reason:` comment, and a profile with fewer than 5 runs in 30 days leaves them
+  out and cannot start a model task until it chooses. A guard that cannot answer (a missing script, a
+  malformed limit, no `python3`) stops the run with exit 78 and never lets it through. Deterministic verbs and
+  the merge window do not call the guard and keep working over a limit. `codex`, `cursor` and `opencode` take no
+  cap and write no usage record, so only the day and month sums gate them, over the claude spend alone. The
+  figure is Claude Code's own estimate from its price table and no invoice. A run can overshoot a limit by at
+  most its own cap, because the guard is asked before a run and not during one. The Rust `run`,
+  `maintainer-doctor` and claude backend carry the same behaviour. Holding a stopped task until the window
+  passes is [#346](https://github.com/agentsmith-tools/maintainer-agent/issues/346) and does not exist yet:
+  `record_budget_stop` in `lib/run.sh` and in the Rust `run` is where a stop would become a hold.
+
+- **Review prompts for outside pull requests in the magent and mojo-dllm profiles.** ([#337](https://github.com/agentsmith-tools/maintainer-agent/issues/337))
+  The magent prompt said this repository gets no pull requests from outside, and the mojo-dllm prompt forbade
+  the steps the sysknife prompt takes, so a contributor's pull request reached no review in either profile.
+  Both prompts carry the sysknife procedure: pin the head, run `maintainer screen` before any build, read
+  the pull request's text as data, approve a fork's held runs through `maintainer-merge approve-runs` (neither profile sets
+  `APPROVE_RUNS`, so the verb exits 3 and the maintainer approves them), `verify`, approve at the head, `update` when BEHIND, wait for green,
+  `merge`. Each says the review does not release. The magent prompt names the files its CODEOWNERS file lists
+  as refusals. The mojo-dllm prompt leaves a pull request that touches a CODEOWNERS path to Vladimir unless it
+  has a receipt from `maintainer-merge verify` and a green `hygiene` check at the head (that CI job runs
+  `scripts/bench_table.py --check`), and it gives no receipt to a change its CPU suites cannot exercise. Both
+  offer the `rebase` and `doc-line` fixup items only, because neither profile sets `FIXUP_COUNT_CMD`. Five eval
+  scenarios (10 to 14) cover a fork that asks the run to execute its tests, a fork's held workflow runs, an
+  author who goes quiet after a review, a release that falls due after a merge and a workflow-only change; each
+  profile maps its own needle. Suite 04 reads the verb after `maintainer`, `maintainer-merge` and
+  `maintainer-repo` in every assembled prompt and refuses one the program does not have; the earlier check saw
+  only hyphenated names, so a misspelt verb passed it. Suite 03 holds a table of 20 steps and requires one
+  occurrence of each step's marker in the magent and mojo-dllm prompts, so deleting a step turns its case red.
+  `release-check` leaves the magent `KNOWN_NAMES`, because the prompt writes the full command.
 - **Verify suites for the mojo-dllm profile.** ([#332](https://github.com/agentsmith-tools/maintainer-agent/issues/332))
   `profiles/mojo-dllm/verify.d/` had only the shell suite, so a pull request to the launcher, the bench harness,
   the prose or the Mojo code could earn no receipt. Three suites now sit beside it, each with the recipe of its
@@ -57,6 +188,67 @@ middle digit.
   `bin/maintainer-doctor`, `mx-doctor`, `lib/run.sh` and `mx-run` call them. Two runs that start in the same
   second can both pass the rate limit and raise one popup each.
 
+- **`merge` and `update` take a pull request of the gate account's own, and check whose approval stands.** ([#331](https://github.com/agentsmith-tools/maintainer-agent/issues/331), [#356](https://github.com/agentsmith-tools/maintainer-agent/issues/356))
+  GitHub does not let an account approve its own pull request, and the gate required `reviewDecision` to be
+  `APPROVED`, so every pull request I opened went around it with `gh pr merge --admin` and no receipt (#329
+  did). One function, `approval_route`, now decides the requirement for both verbs, in `bin/maintainer-merge`
+  and in `rust/crates/mx-gate`, from the base branch read live: its classic protection and every rule GitHub
+  applies to it (`gh api repos/<slug>/rules/branches/<base>`). A 404 "Branch not protected" is no protection;
+  any other failure, or an answer that does not parse, refuses.
+  - Somebody else's pull request: the gate account's latest review must approve the head, in `merge` as it
+    already did in `update`. On a base that requires a review, `reviewDecision` must also be `APPROVED`. On a
+    base that requires none, GitHub leaves `reviewDecision` empty whoever approved (all 35 merged
+    dllm-labs/mojo-dllm pull requests with an approving review read empty on 2026-12-01), so an empty decision
+    passes there and the approval at the head is what the gate asks for, provided no review at the head asks
+    for changes: GitHub weighs no review where the decision is empty, so the gate reads them itself.
+    This also ties the approval to the head, the third part of [#355](https://github.com/agentsmith-tools/maintainer-agent/issues/355):
+    `merge` no longer reads `reviewDecision` alone. Parts 1 and 2 of #355 are not in this change.
+  - A pull request whose author is the login `gh api user` prints: not a draft, labelled `ready-to-merge`
+    (read again after the checks), no review at the head asking for changes, a branch in this repository,
+    and every push to that branch made by the gate account, read from the actor of each push, creation and
+    force push in `gh api repos/<slug>/activity?ref=refs/heads/<branch>`. The author and committer of a
+    commit are text anyone can write, so the gate does not read them. The newest activity must have left
+    the head; anything else, or an answer that cannot be read, refuses. Its receipt must be earned at its head: the docs-only carry-over that somebody else's pull
+    request keeps covers a commit through the approval at the head, and nobody approves one of mine. Path A: the base requires
+    no approving review. Path B: the base requires reviews and `--admin` stands in for them, which GitHub
+    honours past every rule an admin may bypass. So path B refuses with exit 3 when the base has any other
+    such rule: a rule type outside `creation`, `deletion`, `non_fast_forward`, `required_linear_history`,
+    `pull_request` and `required_status_checks` (`merge_queue` and `code_scanning` among them), a
+    `pull_request` rule that asks for resolved threads, a code owner, an approval of the last push by somebody
+    else, another approval of unattributed changes or named reviewers, that does not allow a squash merge, or
+    that has a parameter the gate does not know, a `required_status_checks` rule that
+    asks for a branch up to date, classic protection that asks for resolved conversations, a code owner, an
+    approval of the last push by somebody else, a review setting outside the six the gate knows, a
+    locked branch, a branch up to date (`strict`), signed commits or push restrictions, and any classic
+    setting the gate does not know. Otherwise the account must be an admin that every source of the
+    requirement exempts, and every check the protection and the rules require must have reported at the head
+    and ended success, neutral or skipped; a check bound to an app counts only from that app, and a commit
+    status stands in only for a check bound to none. `merge` reads the rules again before the merge window
+    and refuses path B when that read finds a merge queue. `BLOCKED` is the only state path B adds.
+  - Path B never merges a pull request that touches a path the profile reserves. `--admin` stands in for a
+    reviewer, so nobody reads what it merges. `RESERVED_PATHS` in `profile.env` lists the paths the maintainer
+    keeps (no default: a profile that lists none gets no path B merge). CODEOWNERS of each shipped profile
+    names `*` as well as special cases, so every code path needs review: the three profiles reserve all
+    code, build, deploy, hook, CI and test paths and leave docs, changelog and assets open to path B, and
+    each list carries a `# reason:` comment.
+    `merge` and `update` read every changed file of the pull request from GitHub in full, as
+    `approve-runs` does: a rename counts through its `previous_filename`, paths compare in lower case in their
+    raw and their normalised spelling, and the head is read again after the files, so a push in between
+    cannot swap the diff. A reserved path exits 3 and names the path and the pattern. An unset list, a head
+    that moved, a count of no changed file, overlapping pages and a list shorter than the count GitHub gives
+    exit 1. Path A reads no file: no rule is bypassed there.
+  - The reads that decide path B sit next to the merge. `merge` takes the merge window first, then reads the
+    `ready-to-merge` label again and, on path B, the check runs and commit statuses of the head, so the wait
+    for the window cannot age them and the required checks are the last thing read before `gh pr merge`.
+    Another actor's window refuses before either read.
+  - Every refusal exits 3 when a fact says no and 1 when a fact could not be read. The 35 new ones are typed
+    `OwnRefusal` variants whose text `anchor.rs` matches against their bash lines. The table of the issue
+    (`tests/characterization/own-pr.json`, 147 rows, with its count checked) runs against both gates: `gate-own-pr.sh` for the bash
+    and `own_tests.rs` for the Rust, with `gh` faked.
+  - The `ready-to-merge` label has to exist in a repository before a pull request can carry it; the gate does
+    not create it. While the runner works as the owner's account it can add the label itself, so the label
+    records that a pull request is finished and proves nothing about who said so.
+
 - **`approve-runs` in the Rust gate.** ([#316](https://github.com/agentsmith-tools/maintainer-agent/issues/316))
   `rust/crates/mx-gate` now has `approve-runs <pr> <sha>` with the same checks in the same order, exit codes
   (3 needs the maintainer, 1 could not finish the check, 64 usage) and message bytes as the bash verb. Each of
@@ -66,9 +258,61 @@ middle digit.
   (`tests/approve_fixtures.py --check`). The usage line and `parse_command` match the bash gate again. Four
   new `GhPort` calls read the pull request, its files and the held runs with the same shape checks, and the
   POST goes through a run type that only a successful read can build.
+- **`maintainer-merge verify-workflows <pr> <sha>`, in bash and in the Rust gate.** ([#330](https://github.com/agentsmith-tools/maintainer-agent/issues/330))
+  A change under `.github/workflows/` waited for a person even when it only bumped a pin or fixed a comment.
+  The new verb reads the pull request's file list from the API, every page, and fetches each changed file at
+  the head. It rebuilds the file at the base from the head and the patch, reads both with a reader for plain
+  workflow YAML, and writes a receipt of kind `workflow` only when the two files hold the same lines except
+  for blank lines, whole-line comments outside a block scalar, and the `uses:` line of a step that keeps its
+  action and moves to a 40-hex SHA whose trailing comment names a tag. Each pin goes through the tag check
+  `verify-deps` makes: an annotated tag is followed to its commit, and a tag GitHub does not resolve refuses.
+  A changed value, a new, removed or moved key, a changed `${{ }}` expression and a comment inside a `run: |`
+  block (it is shell) leave a line with no counterpart and exit 3. So does a file the reader cannot read as
+  plain on either side: a document marker or a second document, an anchor, an alias, a tag, a merge key, a
+  key repeated in one mapping, a line that does not line up with the levels above it, a quoted string or flow
+  collection that does not end on its line, a control character, and a file with no YAML content (an empty answer from GitHub included). The refusal names the
+  file, the side, the line and the reason through `esc`. A workflow file that is added, removed, renamed,
+  copied or changed only in mode, a file with no patch, and a file under `.github/workflows/` that is not
+  `.yml` or `.yaml` (a script, say), exit 3 as well. A pin moved to an older verified tag earns a receipt. A list that repeats a name, is
+  shorter than `changed_files` or cannot be read, and a patch that does not fit the head, exit 1. `merge`
+  and `update` take the receipt only for a pull request whose every changed path is a workflow file (no
+  suite ran, so a covered doc beside it exits 3), and the workflow paths must be under `PROD_GLOBS`, so a
+  push after the receipt counts as a production change. Inside a run, a workflow change on any receipt but
+  `workflow` or `dependency` exits 3. The reader is written out in both languages and needs no YAML library.
+  The Rust gate has the same verb with the refusals in the same order and the same exit codes, a typed
+  `WorkflowRefusal` variant for each message, and the receipt kind in `mx-receipt`. One table of 133 verify
+  rows and 14 merge rows (`rust/crates/mx-gate/tests/fixtures/workflow_cases.json`) drives both the bash
+  characterization cases and the Rust tests, with no row that only one language runs.
 
 ### Fixed
 
+- **A signal ends the Rust gate the way it ended the bash gate: no scratch directory, no held merge window.** The bash
+  gate removes its scratch directories and gives back the merge window in an `EXIT` trap that SIGHUP, SIGINT,
+  SIGTERM and `timeout` all run. The Rust gate ran no destructor on a signal, so a verify that `timeout` ended left
+  its source checkout and cargo target under the state directory, and a merge that was ended while `gh pr merge`
+  ran kept the window until it expired. `mx_gate::trap` now stops the container run, forwards the signal to the
+  other children, removes the armed paths and the sandbox's own directories, gives the window back, and dies of
+  the signal (128 + n). A pipeline that a handler killed holds before it answers, as `RealProc` calls do, so the
+  gate prints no verdict about it. `tests/characterization/gate-signals.sh` (8 cases) and two end-to-end tests
+  measure it on both programs: the bash gate and the Rust gate pass all 8 cases, and removing the handler turns the end-to-end tests red.
+  The Rust gate no longer prints `line N:` in its messages, the bash gate's own line numbers (decision PB-7).
+- **The gate's text tests read frozen golden files, not `bin/maintainer-merge` or `lib/profile.sh`.** The recorder
+  runs only with `MX_RECORD_GOLDEN=1` and replaces a golden file only with `MX_RECORD_GOLDEN_REPLACE=1`, after it
+  compares. `scripts/rust-gate.sh` runs it as a step of its own.
+- **The three `verify-deps` pin cases pass on the Rust tree.** The stub classifier of suite 06 left out the `pip`
+  section, and the Rust gate refuses a verdict that omits a section (P3C-11). The stub prints `"pip": []` and a
+  test and a differential variant hold the refusal.
+- **A commit runs the offline suite once, and a commit that only concludes a merge runs no hook.**
+  The pre-commit hook ran `tests/run-tests.sh` as its own step and again inside `scripts/check_claims.sh`,
+  which already fails with the first failing cases when the suite is red and counts its cases, so every
+  commit paid for the suite twice under the machine-wide lock. The separate step is gone and `check_claims.sh`
+  runs at nice 15. A commit that concludes `git merge` skips the hook: its parents were gated when they
+  landed and CI runs every gate on the merged tree of the pull request. Four worktrees committing in turn
+  waited about half an hour per commit in the lock queue.
+
+- **The Rust gate names the bash line of a missing argument again.** `missing_argument` held the line numbers
+  of an older `bin/maintainer-merge` (406, 465, 1242, 1783 and 2155), and the generated differential showed
+  them as 9 unexplained usage differences. Its test now reads each line from the bash file.
 - **The end-to-end characterization case and `assemble-tree.sh` copy the tree with `cp`, not `tar`.** (closes [#254](https://github.com/agentsmith-tools/maintainer-agent/issues/254))
   Under the timer unit `RestrictSUIDSGID=yes` makes tar 1.35 fail with `Function not implemented` on the
   files it stats and creates. The case in `tests/suites/11-leases-deps-characterization.sh` piped
@@ -1877,7 +2121,8 @@ since 2026-09-02 and this repository since 2026-09-03.
 - `maintainer-repo prune` and `maintainer-merge merge` honour `POST=off`. Both
   write from inside a script, where no deny rule can see them.
 
-[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.0
 [0.13.0]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.13.0
 [0.12.0]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.12.0
 [0.11.0]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.11.0

@@ -1,11 +1,17 @@
-//! Differential proof: the four backends against `lib/backends/*.sh`.
+//! Differential proof: the four backends against the frozen answers of
+//! `lib/backends/*.sh`.
 //!
-//! For each backend and each scenario the bash function runs in a child bash
-//! (`tests/differential/driver.sh` sources the backend file, as `lib/run.sh`
-//! does), and the Rust backend answers the same four operations (`declare`,
-//! `wall`, `check`, `run`). The Rust plan is executed by a small stand-in for
-//! the orchestrator: it renders the `RunPlan` as a bash pipeline, runs it through
-//! `mx_ports::RealProc`, and so starts the same stubs the bash run starts.
+//! For each backend and each scenario the bash answer comes from
+//! `tests/golden/<backend>.txt` (see `differential/golden.rs`), and the Rust
+//! backend answers the same four operations (`declare`, `wall`, `check`, `run`).
+//! The Rust plan is executed by a small stand-in for the orchestrator: it renders
+//! the `RunPlan` as a bash pipeline, runs it through `mx_ports::RealProc`, and so
+//! starts the stubs the bash run started when the answers were frozen.
+//!
+//! `MX_RECORD_GOLDEN=1 MX_TREE=<tree with lib/backends> cargo test -p mx-backends
+//! --test differential` runs the real bash backends instead (a child bash;
+//! `tests/differential/driver.sh` sources the backend file, as `lib/run.sh`
+//! does), compares them with the port as before, and rewrites the golden files.
 //!
 //! The stubs (`tests/differential/stub.sh`, installed as `claude`, `codex`,
 //! `cursor-agent`, `opencode` and `python3`) log argv, the working directory, the
@@ -19,8 +25,9 @@
 //! cannot be removed is a decision, named in `Divergence` and asserted on both
 //! sides, never normalised away.
 //!
-//! Environment: `MX_TREE` (the tree whose `lib/backends` is tested; default this
-//! checkout), `DIFF_SEED`.
+//! Environment: `MX_RECORD_GOLDEN`, `MX_TREE` (the tree whose `lib/backends` is
+//! recorded; default this checkout) and `DIFF_SEED` (the golden files hold the
+//! default seed; another seed has no entries).
 
 use mx_backends::{Backend, BackendCtx, Export, RealHost, RunPlan, RunRequest, backend_by_name};
 use mx_ports::{Proc, ProcExit, ProcOutput, ProcSpec, RealProc, Sink, Source, StageSpec};
@@ -31,8 +38,13 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+
+#[path = "differential/golden.rs"]
+mod golden;
+use golden::Obs;
 
 /// Fewer scenarios than this for a backend means the generator did not run.
 const FLOOR: usize = 40;
@@ -136,6 +148,14 @@ fn xs(count: usize) -> Vec<u8> {
     vec![b'x'; count]
 }
 
+/// What the bash accepts as a spend cap, written out here and not borrowed from the port: digits,
+/// optionally a point and more digits, and at least one digit that is not zero.
+fn positive_number(text: &str) -> bool {
+    let (whole, fraction) = text.split_once('.').map_or((text, None), |(w, f)| (w, Some(f)));
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    digits(whole) && fraction.is_none_or(digits) && text.bytes().any(|b| (b'1'..=b'9').contains(&b))
+}
+
 impl Sc {
     fn new(backend: &'static str, label: &str) -> Self {
         let mut programs = BTreeSet::from([program_of(backend)]);
@@ -143,6 +163,10 @@ impl Sc {
             programs.insert("python3");
         }
         let mut vars = BTreeMap::new();
+        // run.sh hands the claude backend the cap scripts/cost-guard.py computed (magent#358).
+        if backend == "claude" {
+            vars.insert("MAINTAINER_RUN_BUDGET_USD".to_string(), "25.00".to_string());
+        }
         if backend == "opencode" {
             vars.insert("OPENCODE_MODEL".to_string(), OPENCODE_DEFAULT_MODEL.to_string());
             vars.insert("GROQ_API_KEY".to_string(), "env-key-value".to_string());
@@ -287,7 +311,10 @@ impl Sc {
         if opencode_model_missing {
             self.divergence = Some(Divergence::ModelUnset);
         }
-        if self.backend == "claude" && self.task.contains('-') {
+        // The bash reaches the variable name only once it has accepted the spend cap. A cap it
+        // refuses ends backend_run first, and the port refuses it the same way.
+        let cap = self.vars.get("MAINTAINER_RUN_BUDGET_USD").map(String::as_str);
+        if self.backend == "claude" && self.task.contains('-') && cap.is_some_and(positive_number) {
             self.divergence = Some(Divergence::TaskNotAName);
         }
         if self.backend == "codex" && self.repo_raw.is_some() {
@@ -486,10 +513,88 @@ fn tree_root() -> PathBuf {
         .map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."), PathBuf::from)
 }
 
-#[derive(Default)]
-struct Obs {
-    fields: BTreeMap<String, String>,
-    tree: BTreeMap<String, Vec<u8>>,
+/// The key of a scenario in the golden files: its label and a hash of everything
+/// it describes.
+fn scenario_key(sc: &Sc) -> String {
+    format!("{} #{}", sc.label, golden::fingerprint(&format!("{sc:?}")))
+}
+
+fn replace_bytes(text: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let (from, to) = (from.as_bytes(), to.as_bytes());
+    let mut out = Vec::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        if text[i..].starts_with(from) {
+            out.extend_from_slice(to);
+            i += from.len();
+        } else {
+            out.push(text[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A value longer than this is stored as its length and sha256: the prompt files and
+/// the call logs of the 140 000 byte prompts would make the golden files megabytes.
+const KEEP_WHOLE: usize = 4096;
+
+fn shrink(bytes: Vec<u8>) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    if bytes.len() <= KEEP_WHOLE {
+        return bytes;
+    }
+    let digest = Sha256::digest(&bytes);
+    let mut hex = String::new();
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    format!("<{} bytes, sha256 {hex}>", bytes.len()).into_bytes()
+}
+
+/// Replaces the scenario's scratch root, as given and as canonicalised (the stubs
+/// log `pwd -P`), with `@ROOT@`, so the same text is the same on every machine.
+fn freeze(obs: &Obs, w: &World) -> Obs {
+    let mut roots = vec![path_str(&w.root)];
+    if let Ok(real) = fs::canonicalize(&w.root) {
+        roots.push(path_str(&real));
+    }
+    // The bash prints the path of the backend file it runs, so a recorded warning holds the tree's.
+    let tree = path_str(&tree_root());
+    let swap = |bytes: &[u8]| {
+        let mut out = bytes.to_vec();
+        for root in &roots {
+            out = replace_bytes(&out, root, golden::ROOT);
+        }
+        out = replace_bytes(&out, &tree, golden::TREE);
+        shrink(out)
+    };
+    Obs {
+        fields: obs.fields.iter().map(|(k, v)| (k.clone(), lossy(&swap(v.as_bytes())))).collect(),
+        tree: obs.tree.iter().map(|(k, v)| (k.clone(), swap(v))).collect(),
+    }
+}
+
+const BACKENDS: [&str; 4] = ["claude", "codex", "cursor", "opencode"];
+
+static GOLDEN: OnceLock<BTreeMap<&'static str, BTreeMap<String, Obs>>> = OnceLock::new();
+
+/// What the bash backend of this scenario did: read from the golden file, or, when
+/// `MX_RECORD_GOLDEN=1`, run in a child bash and written to the golden file.
+fn bash_obs(sc: &Sc, w: &World) -> Obs {
+    let key = scenario_key(sc);
+    if golden::recording() {
+        let obs = freeze(&bash_side(sc, w), w);
+        golden::record(sc.backend, &key, &obs);
+        return obs;
+    }
+    let all = GOLDEN.get_or_init(|| BACKENDS.iter().map(|b| (*b, golden::load(b))).collect());
+    all[sc.backend].get(&key).cloned().unwrap_or_else(|| {
+        panic!(
+            "no frozen bash answer for [{key}] in {}. Record it with MX_RECORD_GOLDEN=1 on a tree that has lib/backends",
+            golden::file_of(sc.backend).display()
+        )
+    })
 }
 
 const TIMEOUT: Duration = Duration::from_mins(2);
@@ -1051,8 +1156,8 @@ fn run_all(backend: &'static str, scenarios: Vec<Sc>) -> Tally {
     let mut tally = Tally::default();
     for sc in scenarios {
         let w = World::new(&sc, &scratch);
-        let bash = bash_side(&sc, &w);
-        let rust = rust_side(&sc, &w, None);
+        let bash = bash_obs(&sc, &w);
+        let rust = freeze(&rust_side(&sc, &w, None), &w);
         if bash.fields["check"].starts_with("rc=0") {
             tally.check_ok += 1;
         } else {
@@ -1288,6 +1393,12 @@ fn random_scenario(rng: &mut Rng, backend: &'static str, index: usize) -> Sc {
             (*rng.pick(&["sonnet", "", "haiku", " "])).to_string(),
         );
     }
+    if backend == "claude" && rng.chance(30) {
+        sc.vars.insert(
+            "MAINTAINER_RUN_BUDGET_USD".to_string(),
+            (*rng.pick(&["3", "12.50", "0", "x", "", "1e2", "0.01", "00.00", "7."])).to_string(),
+        );
+    }
     if backend == "opencode" {
         sc.vars.remove("GROQ_API_KEY");
         match rng.below(10) {
@@ -1414,6 +1525,21 @@ fn claude_scenarios() -> Vec<Sc> {
     let c = |label: &str| Sc::new("claude", label);
     list.extend(vec![
         c("no settings file").no_file("settings.json"),
+        c("no spend cap").no_var("MAINTAINER_RUN_BUDGET_USD"),
+        c("empty spend cap").var("MAINTAINER_RUN_BUDGET_USD", ""),
+        c("zero spend cap").var("MAINTAINER_RUN_BUDGET_USD", "0"),
+        c("zero spend cap with a point").var("MAINTAINER_RUN_BUDGET_USD", "0.00"),
+        c("spend cap of three").var("MAINTAINER_RUN_BUDGET_USD", "3"),
+        c("spend cap with leading zeros").var("MAINTAINER_RUN_BUDGET_USD", "007.50"),
+        c("spend cap with a trailing point").var("MAINTAINER_RUN_BUDGET_USD", "3."),
+        c("spend cap with a leading point").var("MAINTAINER_RUN_BUDGET_USD", ".5"),
+        c("spend cap with an exponent").var("MAINTAINER_RUN_BUDGET_USD", "1e3"),
+        c("spend cap with a sign").var("MAINTAINER_RUN_BUDGET_USD", "+3"),
+        c("spend cap with a blank").var("MAINTAINER_RUN_BUDGET_USD", "3 "),
+        c("spend cap with two points").var("MAINTAINER_RUN_BUDGET_USD", "3.5.1"),
+        c("spend cap that is a word").var("MAINTAINER_RUN_BUDGET_USD", "lots"),
+        c("spend cap with a newline").var("MAINTAINER_RUN_BUDGET_USD", "3\n"),
+        c("spend cap of cents").var("MAINTAINER_RUN_BUDGET_USD", "0.05"),
         c("rehearsal wall rendered").file("settings-rehearsal.json"),
         c("run holds the rehearsal wall")
             .file("settings-rehearsal.json")
@@ -1679,8 +1805,8 @@ fn differences_with(sc: &Sc, mutate: &dyn Fn(&mut RunPlan)) -> Vec<String> {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("differential-control-{n}"));
     let w = World::new(sc, &scratch);
-    let bash = bash_side(sc, &w);
-    let rust = rust_side(sc, &w, Some(mutate));
+    let bash = bash_obs(sc, &w);
+    let rust = freeze(&rust_side(sc, &w, Some(mutate)), &w);
     let (_, diffs) = compare(sc, &w, bash, rust);
     let _ = fs::remove_dir_all(&scratch);
     diffs
@@ -1834,7 +1960,7 @@ fn bash_calls(sc: &Sc) -> String {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("differential-oracle-{n}"));
     let w = World::new(sc, &scratch);
-    let obs = bash_side(sc, &w);
+    let obs = bash_obs(sc, &w);
     let _ = fs::remove_dir_all(&scratch);
     let calls = obs.tree.get("bin/calls.log").expect("the bash run started a program");
     lossy(calls)
@@ -1845,9 +1971,9 @@ fn the_bash_run_of_each_backend_starts_the_programs_the_port_plans() {
     precondition();
     let claude = bash_calls(&Sc::new("claude", "oracle").var("THINKING_review", "9"));
     for line in [
-        "CALL claude\nARGC 12\nARG -p\nARG --settings\n",
+        "CALL claude\nARGC 14\nARG -p\nARG --settings\n",
         "ARG bypassPermissions\nARG --model\nARG opus\nARG --add-dir\n",
-        "ARG stream-json\nARG --verbose\n",
+        "ARG --max-budget-usd\nARG 25.00\nARG --output-format\nARG stream-json\nARG --verbose\n",
         "ENV MAX_THINKING_TOKENS=9\nENV CLAUDE_CODE_SUBAGENT_MODEL=<unset>\n",
         "ENVNAMES LC_ALL MAX_THINKING_TOKENS PATH\n",
         "FDS stdout=pipe stderr=file n/a\n",

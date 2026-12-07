@@ -425,13 +425,14 @@ impl Pr<Mergeable> {
     }
 }
 
-/// Whether this run posts. `POST="${MAINTAINER_POST:-on}"`, and ONLY the exact
-/// word `off` rehearses.
+/// Whether this run posts. `POST="${MAINTAINER_POST:-on}"`: `off` rehearses and `on` posts.
 ///
 /// `gh pr merge` runs inside the gate, so no Bash deny rule sees it: without this
 /// check a `POST=off` rehearsal could merge a pull request while reporting that
-/// it reached nobody. Any other value, `OFF`, `Off`, ` off`, `0` or `false`,
-/// posts (listed under "Found, not fixed").
+/// it reached nobody. Every value but `on`, `off` and an unset or empty one is refused
+/// before this type is made (decision PB-3, `app::post_setting`): `OFF`, ` off`, `0`
+/// and `false` no longer post by accident. [`Posting::from_setting`] therefore only sees
+/// `off`, `on`, or nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Posting {
     On,
@@ -439,7 +440,8 @@ pub enum Posting {
 }
 
 impl Posting {
-    /// Reads `MAINTAINER_POST`. Unset and empty are `On`.
+    /// Reads the value `app::post_setting` let through: `off` rehearses, anything else posts. Unset and
+    /// empty are `On`.
     #[must_use]
     pub fn from_setting(value: Option<&str>) -> Self {
         if value == Some("off") { Self::Off } else { Self::On }
@@ -494,14 +496,17 @@ impl<'a> Merger<'a> {
         }
     }
 
-    /// `gh pr merge <n> --squash [--delete-branch] --match-head-commit <head>`,
+    /// `gh pr merge <n> --squash [--delete-branch] [--admin] --match-head-commit <head>`,
     /// pinned to the head the conditions were read at. `landing` says whether the base branch has
-    /// a merge queue: then the call only enqueues, and `--delete-branch` is left out. A refusal by
-    /// `gh` is [`GateDecision::MergeFailed`]; the adapter has already shown what `gh` said.
+    /// a merge queue: then the call only enqueues, and `--delete-branch` is left out. `--admin`
+    /// is read off the approval witness of the conditions, never passed in: only path B of
+    /// issue 331 carries it. A refusal by `gh` is [`GateDecision::MergeFailed`]; the adapter has
+    /// already shown what `gh` said.
     pub fn merge(&self, pr: Pr<Mergeable>, landing: Landing) -> Result<Merged, GateDecision> {
         let Pr { number, state } = pr;
+        let bypass = state.conditions.approved().route().bypass();
         self.gh
-            .merge(&number, &state.head, landing, SpendToken::new())
+            .merge(&number, &state.head, landing, bypass, SpendToken::new())
             .map_err(|failure| GateDecision::MergeFailed { output: failure.output })?;
         Ok(Merged { number, head: state.head })
     }
@@ -811,7 +816,8 @@ mod tests {
             vec![GhCall::Merge {
                 pr: number("7"),
                 head: CommitId::parse(HEAD).unwrap(),
-                landing: Landing::Direct
+                landing: Landing::Direct,
+                bypass: crate::Bypass::NotUsed
             }]
         );
     }
@@ -826,7 +832,8 @@ mod tests {
             vec![GhCall::Merge {
                 pr: number("7"),
                 head: CommitId::parse(HEAD).unwrap(),
-                landing: Landing::Queue
+                landing: Landing::Queue,
+                bypass: crate::Bypass::NotUsed
             }]
         );
     }

@@ -9,7 +9,7 @@
 #                               that fail only on the Rust tree
 #
 # Phase 1. tests/run-characterization.sh runs doctor-core.sh,
-# doctor-ci-scheduler-podman.sh, doctor-sandbox-audit.sh and doctor-overdue.sh. The bash tree must pass
+# doctor-ci-scheduler-podman.sh, doctor-sandbox-audit.sh, doctor-overdue.sh and doctor-approve-runs.sh. The bash tree must pass
 # every case. The Rust tree is run three times; every run must report the same case
 # count as the bash tree and fail exactly the cases in PINNED below, no more and no
 # fewer, and the three runs must agree. A pinned case that starts passing is as much
@@ -31,8 +31,16 @@ set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
-scratch="${MX_SCRATCH:-$HOME/.cache/magent-wt-scratch/p1i}"
-files=(doctor-core.sh doctor-ci-scheduler-podman.sh doctor-sandbox-audit.sh doctor-overdue.sh)
+own_scratch=0
+if [ -n "${MX_SCRATCH:-}" ]; then
+    scratch="$MX_SCRATCH"
+else
+    mkdir -p "$HOME/.cache" && scratch="$(mktemp -d "$HOME/.cache/mx-doctor-blackbox.XXXXXX")" \
+        || { printf 'blackbox: cannot make a private scratch directory\n' >&2; exit 1; }
+    own_scratch=1
+    trap '[ "$own_scratch" = 0 ] || rm -rf "$scratch"' EXIT
+fi
+files=(doctor-core.sh doctor-ci-scheduler-podman.sh doctor-sandbox-audit.sh doctor-overdue.sh doctor-approve-runs.sh)
 
 PINNED=(
 "identity: no gh on PATH fails with 'gh not installed' and skips the workflow check"

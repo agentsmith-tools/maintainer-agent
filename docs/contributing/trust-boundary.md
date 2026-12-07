@@ -50,8 +50,8 @@ Two limits apply to the whole page.
    "a convention, not a gate". A convention still binds you. Review reads for it.
 
 The tests live in `tests/run-tests.sh` unless the entry names
-`tests/characterization/`. The pre-commit hook runs `tests/run-tests.sh`, the
-shellcheck sweep and the drift, figures and claims checks. It does not run
+`tests/characterization/`. The pre-commit hook runs the shellcheck sweep and the drift, figures and
+claims checks, and the claims check runs `tests/run-tests.sh` once. It does not run
 `tests/run-characterization.sh`: the cases take about 155 s, and running them
 there would double the time of every commit. CI runs it as its own job,
 `characterization`. That script holds the cases that pin what `maintainer-merge`
@@ -155,17 +155,20 @@ no receipt at all.
 ### Rule 3: an unattended run spends only receipts the gate observed
 
 **The rule.** A run started by the timer cannot write an asserted receipt and
-cannot merge on one. Only `verify` (which watches a mutation fail) and
-`verify-deps` (which checks a dependency bump by rule) produce receipts a
-run may spend.
+cannot merge on one. Only `verify` (which watches a mutation fail),
+`verify-deps` (which checks a dependency bump by rule) and `verify-workflows`
+(which reads every changed workflow file whole and checks each pin against its tag)
+produce receipts a run may spend. A run merges a change to a workflow file only
+on a `workflow` or a `dependency` receipt.
 
 **Why it exists.** An asserted receipt is a human's sentence that a guard
 bites, and nothing checks it. An agent that skipped a step can write that
 sentence as readily as a true one.
 
 **Enforced in.** `cmd_receipt` refuses when `MAINTAINER_IN_RUN` is set, and
-`receipt_check` refuses any kind other than `observed` or `dependency` when it
-is set. `lib/run.sh` exports `MAINTAINER_IN_RUN` before the backend starts. The
+`receipt_check` refuses any kind other than `observed`, `dependency` or
+`workflow` when it is set, and `receipt_workflows` refuses a workflow path on
+any other kind. `lib/run.sh` exports `MAINTAINER_IN_RUN` before the backend starts. The
 wall denies `maintainer-merge receipt` in every spelling `render-settings.py`
 generates. Those are three layers, and all three stop a cooperative agent. None
 is a boundary against an agent that rewrites its own environment.
@@ -186,7 +189,28 @@ having observed its evidence.
 `gh pr merge` to that head. It refuses unless the review decision is
 `APPROVED`, `mergeStateStatus` is `CLEAN` or `HAS_HOOKS`, every check is `pass`
 or `skipping`, at least one passed, none is failing, pending or cancelled, and
-the list is not empty.
+the list is not empty. The approval is read against the base branch, its
+classic protection and every rule on it, read when the gate runs. Somebody
+else's pull request needs the gate account's latest review to approve the head;
+`reviewDecision` must be `APPROVED` too where the base requires a review, and
+may be empty where it requires none, because GitHub leaves it empty there
+whoever approved; then no review at the head may ask for changes. A pull request whose author is the login `gh api user` prints,
+which GitHub does not let that account approve, takes path A (the base requires
+no approving review) or path B (the merge carries `--admin`). Both paths need:
+not a draft, the `ready-to-merge` label read again after the checks, no review
+at the head asking for changes, a branch in this repository whose every push
+GitHub records as the gate account's, and a receipt earned at the head, with no
+docs-only carry-over. `--admin` skips every rule an admin may
+bypass, so path B needs a base with no rule besides the review count and the
+required checks that `--admin` would skip, an admin account that every source of
+the requirement exempts, and every required check passed at the head, read from
+the check runs and commit statuses of that commit. On path B, `BLOCKED` is the
+missing review the bypass stands in for, and it is the only state the exception
+adds. Nobody reviews a path B merge, so it also refuses a pull request that
+changes or renames a path of `RESERVED_PATHS`, the profile's list of the paths
+the maintainer keeps; a profile with no list gets no path B merge. `merge` takes
+the merge window before the label read and the check read, so the required checks
+are the last thing read before `gh pr merge`.
 
 **Why it exists.** A merge without `--match-head-commit` lands whatever is
 current when `gh` runs, so a push between the last check and the merge goes in
@@ -200,6 +224,13 @@ lowercase hex id or a refusal), the `reviewDecision` test, the `case` on
 `mergeStateStatus`, the board counts read with `python3`, and the final
 `gh pr merge ... --match-head-commit "$head"`. `cmd_update` uses the same
 receipt functions and exits 3 when only the author can press Update branch.
+The approval lives in one function, `approval_route`, with `base_requirement`
+for the two reads of the base, `own_ready` for the draft flag and the label, and
+`required_at_head` for the checks of path B, and `reserved_clear` for the changed
+files; `cmd_merge` and `cmd_update` both call it. The Rust twin is `Gate::approval_route` in
+`rust/crates/mx-gate/src/engine.rs`, with the parsers and the check verdict in
+`own.rs`, and `Merger` reads `--admin` off the approval witness, so no caller can
+choose it.
 
 **Pinned by.** Two suites, and they differ in whether anything runs them.
 
@@ -221,10 +252,54 @@ The pre-commit hook does not run that script (155 s), and CI runs it as its own
 job. After any change to `cmd_merge`, run `bash tests/run-characterization.sh`
 yourself and paste the summary line in the pull request.
 
+The approval rule of issue 331 is pinned by the table
+`tests/characterization/own-pr.json` (147 rows, the count checked), which
+`tests/characterization/gate-own-pr.sh` runs against the bash gate and
+`own_tests::every_row_of_the_issue_331_table_holds_for_the_rust_gate` runs against
+the Rust gate. Every condition has a row that fails when the condition is
+removed, in both gates: the mutants are `B01` to `B108` in
+`tests/characterization/mutants-own-pr.py` and `O01` to `O116` in
+`rust/crates/mx-gate/tests/mutants.py`. Replace
+the author comparison with `false` and "refused: another author still needs
+APPROVED" fails. Drop the approval at the head where the base requires a review
+and "review refused: approval at an older head, on a base that requires 1"
+fails; drop it where the base requires none and "review refused: approval at an
+older head, on a base that requires no review" fails. Count `merge_queue` as a
+rule `--admin` keeps and "path B refused: a merge queue the first read of the
+rules finds, though the second read does not" fails. Ignore `strict` in the
+classic protection and "path B refused: classic protection requires the branch
+up to date" fails. Skip the comparison of each push's actor with the account and "refused:
+another account pushed to the branch of a pull request of yours" fails. Ignore
+a `pull_request` rule parameter the gate does not know and "path B refused: a
+pull_request rule parameter the gate does not know is one --admin may skip"
+fails. Let a pull request of yours
+keep a receipt of an older head and "refused: a pull request of yours on a
+receipt earned before a later commit, though it touched no production file"
+fails. Skip `required_at_head`
+and "path B refused: a required check failed at the head" fails. A commit status in `failure` and a completed check run with no conclusion have their own rows, as does a failing check on the board of path A. Skip
+`reserved_clear` and "path B refused: it changes a path the profile reserves"
+fails; take the checks before the merge window and "path B refused: another
+actor holds the merge window, so the checks of the head are not read before it"
+fails; read the label after the checks and the two path B success rows, which
+assert that the check runs and the commit statuses are the last two reads before
+`gh pr merge`, fail. Each read that cannot be read has its own refusal row.
+
 **A change that breaks it.** Treating an empty board as green "because the
-repository has no CI"; adding `--admin` to the merge call; reading the head
-after the checks instead of before them; accepting `UNSTABLE` as a state that
-may merge.
+repository has no CI"; adding `--admin` to the merge call outside path B;
+reading the head after the checks instead of before them; accepting `UNSTABLE`
+as a state that may merge; comparing the author with the configured account
+name instead of the login `gh api user` printed; letting a pull request of
+another author, or a login that only starts with the account's, reach path A or
+B; accepting `reviewDecision` `APPROVED` without the gate account's approval at
+the head; letting path B merge a pull request that changes a reserved path, or
+one whose changed files were read for another head; reading the checks of path B
+before the merge window, so that the wait for the window ages them; reading one of the protection and the rules and not the other;
+turning the list of rule types path B may pass into a list of known blockers;
+reading `gh pr checks --required` as the list of required checks, which nothing
+documents for rulesets; deciding who owns the commits of a pull request from
+their author or committer, which anyone can write, instead of from who GitHub
+says pushed them; reading an answer the gate could not read as 0, as an
+exemption or as a passing check.
 
 ### Rule 5: every write runs as the configured account
 
@@ -280,8 +355,9 @@ notes two holes found in this class.
   writes the posting state into the prompt in both directions, quoting the live
   value.
 - `POSTING` in `scripts/render-settings.py` lists every verb the rehearsal wall
-  adds on top of the live wall, including `maintainer-merge merge`, `verify` and
-  `update`.
+  adds on top of the live wall: `gh pr review`, `gh pr comment`, `gh issue comment`
+  and the `maintainer-merge` verbs `merge`, `verify`, `update` and `approve-runs`.
+  Every other write route to GitHub is in the live wall already (Rule 10).
 - The scripts that post honour the variable themselves: `cmd_merge` and
   `cmd_update` in `bin/maintainer-merge`, `cmd_prune` and `cmd_fixup` in
   `bin/maintainer-repo`, and `file-issue`, `assign`, `release`, `offer`,
@@ -305,7 +381,7 @@ POST=off" and the characterization case in
 
 **A change that breaks it.** A new subcommand that calls `gh ... -X POST`,
 `git push` or `gh pr merge` from inside a script without a `MAINTAINER_POST`
-check; a new write verb that `POSTING` does not list; a prompt sentence that
+check; a new write verb that neither the live wall nor `POSTING` names; a prompt sentence that
 says "this profile is at POST=off".
 
 ### Rule 7: contributor code runs only in the verify container
@@ -461,6 +537,23 @@ run as ./curl is not denied" and "sh ./install.sh --uninstall walks past" fail.
 Remove the `git push` verb from a profile's `deny.json` and "magent: LOST 'git
 push'" and "magent: no absolute spelling of 'git push'" fail.
 
+**Write routes.** `deny.json` also lists the routes to GitHub that no `maintainer`
+verb owns, because the same effect has several spellings: `gh api` with a method
+flag, a field flag (which makes an implicit POST), `--input` or a `graphql` path,
+the resources that dispatch a workflow, merge a pull request or approve a run, and the
+write subcommands of `gh pr`, `gh issue`, `gh label`, `gh workflow` and `gh run`. An entry
+that holds a `*` is a wildcard verb. The renderer writes it without the `:*` suffix and
+refuses to write any rule that mixes `*` with a trailing `:*`, because Claude Code reads
+such a rule as a literal prefix and the rule denies nothing. The renderer also writes each
+verb behind the wrappers an agent uses to reach a command (`env`, `command`, `sudo`,
+`xargs`, an inline assignment, `bash -c`, `eval` and the shell keywords of a loop).
+`scripts/wall_probe.py` ports the Claude Code Bash matcher, and
+`tests/fixtures/claude-bash-matcher.json` holds the pairs measured on Claude Code 2.1.337 that
+the port is replayed against. A model that runs `gh pr edit` or a raw `POST` reads text written by
+strangers, so the wall closes the routes and leaves the work to the verbs. What the wall cannot
+see stays open: a verb of one word has no `bash -c` form, and the doctor probes the rules rendered
+from the installed `deny.json`, not the bytes of the deployed `settings.json`.
+
 Four parts of this rule have no failing case: the generator's refusal to write a
 wall with no `Read(~/` rule, its refusal when the receipt command lacks its
 absolute spelling (replace either `if` with `if False:` and both suites stay
@@ -559,8 +652,8 @@ cache they filled as memory exhaustion (comment above the verify lock). A
 person at a keyboard is not made to wait for a timer, so runs yield.
 
 **Enforced in.** `lease_gate` in `bin/maintainer-merge` calls
-`maintainer lease check <pr>` before `verify`, `verify-deps`, `merge` and
-`update`. It exits on 1 (held by someone else) and on any other status
+`maintainer lease check <pr>` before `verify`, `verify-deps`,
+`verify-workflows`, `merge` and `update`. It exits on 1 (held by someone else) and on any other status
 (unreadable), because a gate that could not ask has not said "free". `cmd_merge`
 and `cmd_verify` hold per-pull-request `flock` locks under `receipts/`, and
 `lib/run.sh` holds `run.lock`. Liveness is asked of the lock, never of a pid
@@ -592,7 +685,7 @@ maintainer ([`docs/maintainer-doctrine.md`](../maintainer-doctrine.md)); an
 agent reads every word as input, so the decision is removed from it.
 
 **Enforced in.** `pr_or_die` in `bin/maintainer-merge`, called by `receipt`,
-`verify-deps`, `verify`, `merge` and `update`; `_SAFE_NAME` in
+`verify-deps`, `verify-workflows`, `verify`, `merge` and `update`; `_SAFE_NAME` in
 `bin/maintainer` for profile and task names; `receipt_field` and the other
 Python helpers, which take paths through `sys.argv`; `sed --sandbox` (rule 8);
 `lib/preamble-core.md` for the prompt-injection doctrine. The preamble is a
@@ -653,7 +746,9 @@ bar; a prompt line that says a maintainer "may" be asked to waive a check.
 
 Where the rules live. `CODEOWNERS` names `bin/maintainer-merge`,
 `lib/profile.sh`, `scripts/render-settings.py`, `profiles/*/deny.json`,
-`lib/preamble-core.md` and `.github/` explicitly. Rules also live in
+`lib/preamble-core.md`, `.github/`, `rust/crates/mx-gate/`, `rust/crates/mx-sandbox/`,
+`rust/crates/mx-receipt/`, `rust/crates/mx-profile/` and `rust/crates/mx-run/src/`
+explicitly. Rules also live in
 `lib/run.sh`, `bin/maintainer`, `bin/maintainer-repo`, `lib/backends/*.sh`,
 `profiles/*/opencode.json`, `profiles/*/verify.d/*.sh`, `install.sh`,
 `platform/*` and the characterization cases under `tests/characterization/`.
@@ -708,7 +803,8 @@ repository keeps two, and how each is compared today.
 | Which verbs the agent may not run | `profiles/magent/deny.json`, `profiles/sysknife/deny.json`, `profiles/_template/deny.json` | None compares the three against each other. The suite loops over `profiles/*/deny.json` and checks each one. At the commit this page was written against, the three `spelled_everywhere` lists were identical. A change to one profile's list is a change to the other two unless the pull request says why not. |
 | The same verbs for the opencode backend | `deny.json` and `profiles/*/opencode.json` (default deny, an allowlist, then deny patterns; the three files are byte-identical today) | Partial: a probe of commands against the sysknife config, and the `update-branch` probes in every profile. Nothing checks that every verb in `deny.json` has a counterpart. The reviewer reads both files. |
 | The same verbs for the cursor backend | `deny.json` and the `cursor/cli-config.json` that `render-settings.py` writes | Generated from the same `deny.json`, so they cannot drift unless the generator is edited. |
-| Verbs the rehearsal adds | `POSTING` in `scripts/render-settings.py` and the `POST` checks in `bin/maintainer`, `bin/maintainer-merge` and `bin/maintainer-repo` | The rehearsal cases in `tests/run-tests.sh`. A new write verb needs both: a line in `POSTING` and a check in the script that performs it. |
+| Verbs the rehearsal adds | `POSTING` in `scripts/render-settings.py` and the `POST` checks in `bin/maintainer`, `bin/maintainer-merge` and `bin/maintainer-repo` | The rehearsal cases in `tests/run-tests.sh`, and the rehearsal-only rows of `scripts/wall_probe.py`. A new write verb needs both: a line in `POSTING` (or in `deny.json`, if the model must never run it) and a check in the script that performs it. |
+| The write routes the wall must deny | `profiles/*/deny.json`, `profiles/*/opencode.json` and the probe table in `scripts/wall_probe.py` | `tests/suites/14-wall-write-routes.sh` renders every profile and evaluates the table against the rendered rules, and `maintainer-doctor` runs the same probe against the installed profile. A route added to `deny.json` needs a row in the table, and a row needs a rule that denies it. |
 | The posting default | `${MAINTAINER_POST:-on}` and `[ "$POST" = off ]` in the two bash programs; `_setting(..., "off")` and `post != "on"` in `bin/maintainer` | Nothing compares them. `maintainer-merge` accepts only `on` and `off` and exits 64 on any other value; `maintainer-repo` and `lib/run.sh` rehearse only on the exact value `off`; `bin/maintainer` posts only on the exact value `on`. Keep the two directions in mind when you add a value. |
 | Receipt checks in merge and update | `receipt_check`, `receipt_covers`, `receipt_fresh` | One implementation, called by both on purpose. Do not copy them. |
 | Receipt format | `bin/maintainer-merge` (bash and an inline Python writer) and the Rust crate `mx-receipt` | `rust/crates/mx-receipt/tests/interop.sh` runs both directions against the real gate, with controls the gate must refuse (edited, reordered, unsigned, copied to another pull request, asserted under a run). The golden key and vector are under `tests/characterization/golden/`. |

@@ -39,7 +39,6 @@
 //! | `receipt_covers` | [`GhPort::changed_files`] and the suite agent's `suites_cover_production` |
 //! | `receipt_fresh` | [`ProductionDiff::from_git`], then [`Fresh::from_diff`] |
 //! | the claim checks of `cmd_merge` | [`GhPort::closing_issues`], [`GhPort::author`], [`Helper::holders`], [`GhPort::issue_has_label`], [`GhPort::issue_assignees`], [`GhPort::issue_commenters`] |
-//! | `[ "$review" = APPROVED ]` | [`Approved::from_decision`] |
 //! | `case "$state" in ...` | [`MergeState::clear`] |
 //! | the `gh pr checks` counts | [`CheckBoard::from_gh_json`], then [`CheckBoard::green`] |
 //! | `queue_detect` | [`GhPort::base_ref`], [`GhPort::branch_rule_types`], then [`Landing::from_rules`] |
@@ -48,6 +47,7 @@
 //! | `POST=off` | [`Posting`] and [`Merger::new`] |
 //! | `update_facts`, `update_approved_by_me` | [`GhPort::update_facts`], [`GhPort::reviews`] |
 //! | `gh api -X PUT .../update-branch` | [`GhPort::update_branch`] |
+//! | `approval_route`, `base_requirement`, `own_ready`, `required_at_head`, `update_approved_by_me` (issue 331) | [`Approved`], [`Route`], [`Readiness`], [`HeadBranch`], [`Pushers`], [`Classic`], [`Rules`], [`Bypassers`], [`judge`], [`OwnRefusal`]; the engine reads [`GhPort::author`], [`GhPort::reviews`], [`GhPort::own_facts`], [`GhPort::head_branch`], [`GhPort::branch_activity`], [`GhPort::branch_protection`], [`GhPort::all_rules`], [`GhPort::repo_admin`], [`GhPort::ruleset_bypass`], [`GhPort::user_id`], [`GhPort::check_runs`] and [`GhPort::commit_statuses`] |
 //!
 //! # Decisions
 //!
@@ -62,6 +62,7 @@ mod approve;
 mod approve_run;
 #[cfg(test)]
 mod approve_tests;
+mod approve_workflows;
 mod cli;
 mod decision;
 pub mod deps;
@@ -74,6 +75,9 @@ mod helper;
 mod identity;
 mod ids;
 mod logs;
+mod own;
+#[cfg(test)]
+mod own_tests;
 mod ports;
 mod pr;
 mod progress;
@@ -84,15 +88,26 @@ mod real_tests;
 mod staleness;
 #[cfg(test)]
 mod testkit;
+pub mod trap;
 mod update;
 mod verify;
 mod verify_run;
 #[cfg(test)]
 mod verify_tests;
+mod workflows;
+mod workflows_run;
+#[cfg(test)]
+mod workflows_tests;
+mod workflows_whole;
 
 pub use approve::{
     ApprovableRun, ApproveRefusal, DenyGlob, FilesRead, NotDocuments, PullFacts, RunId, RunsRead,
-    Sha40, check_files, documents, esc, normpath, pull_facts, pull_head, read_runs, split_globs,
+    Sha40, check_files, documents, esc, normpath, pull_facts, pull_head, pull_head_and_changed,
+    read_runs, split_globs,
+};
+pub use approve_workflows::{
+    BaseRef, TokenRead, WorkflowFault, WorkflowList, WorkflowName, check_workflow, read_token,
+    read_workflow_list,
 };
 pub use cli::{Command, CommandError, Exit, USAGE, parse_command};
 pub use decision::{Action, GateDecision, PROGRAM};
@@ -113,6 +128,11 @@ pub use ids::{
     Account, CommitId, HeadArg, IssueNumber, NoAccount, NotACommitId, PrNumber, show_receipt,
 };
 pub use logs::{first_failure_line, looks_environmental, looks_killed};
+pub use own::{
+    BaseRules, Bypass, Bypassers, Classic, HeadBranch, KNOWN_CLASSIC, KNOWN_CLASSIC_REVIEWS,
+    KNOWN_REVIEW_PARAMS, OWN_PR_LABEL, OwnRefusal, Pushers, Readiness, RequiredCheck, Route, Rules,
+    SAFE_RULE_TYPES, Skip, Unparsed, Verdict, clean, judge,
+};
 pub use ports::{
     FakeGateGit, FakeGateStage, FakeLockPort, FakeSay, GateGit, GateStage, GitCall, LockError,
     LockGuard, LockKind, LockPort, Say,
@@ -127,3 +147,6 @@ pub use staleness::{DiffFailure, Fresh, ProductionDiff};
 pub use update::UpdateRefusal;
 pub use verify::VerifyRefusal;
 pub use verify_run::VerifySettings;
+pub use workflows::{
+    LineFault, PathsRead, Pin, WorkflowRefusal, WorkflowsRead, check_workflow_files, read_paths,
+};

@@ -84,6 +84,7 @@ fn main() -> ExitCode {
         adapters: &adapters,
         backend: &mx_backends::backend_by_name,
         open_lock: &mx_run::lock::open_run_lock,
+        open_slot: &mx_run::lock::open_host_slot,
     };
     let code = mx_run::run(&invocation, &mut services);
     ExitCode::from(u8::try_from(code & 0xff).unwrap_or(1))

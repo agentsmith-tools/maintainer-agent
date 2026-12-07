@@ -103,6 +103,44 @@ tsec="$(sed -n 's/^TimeoutStartSec=//p' "$root/platform/linux/maintainer@.servic
     && ok "LOCK_WAIT ($(dget LOCK_WAIT)s) is below the unit's TimeoutStartSec (${tsec}s)" \
     || bad "LOCK_WAIT=$(dget LOCK_WAIT) is not below TimeoutStartSec=$tsec: a waiting run would be killed by systemd first"
 
+# A run that was late sleeps its catch-up offset and then spends LOCK_WAIT on the profile lock and
+# the host slot together. Two things must hold for every profile, and both depend on how many
+# timers the profiles define, so the count comes from the profiles and not from a number typed here:
+#   the spread covers the queue    spread >= timers x RUN_SECONDS / HOST_MAX_RUNS, rounded up
+#   the two fit the start budget   spread + LOCK_WAIT < TimeoutStartSec
+# RUN_SECONDS is the median run measured over 77 runs; the profiles' own comments carry it. With
+# the 7200 s of room that 10800 - 3600 leaves, 14 timers fit (7182 s) and a 15th does not (7695 s).
+RUN_SECONDS=513
+spread_ok() {  # timers, slots, spread, lock wait, start budget
+    local need=$(( ($1 * RUN_SECONDS + $2 - 1) / $2 ))
+    [ "$3" -ge "$need" ] && [ $(( $3 + $4 )) -lt "$5" ]
+}
+spread_ok 8 1 4104 3600 "$tsec" && spread_ok 14 1 7182 3600 "$tsec" \
+    && ! spread_ok 15 1 7695 3600 "$tsec" && ! spread_ok 15 1 7182 3600 "$tsec" \
+    && ! spread_ok 8 1 4103 3600 "$tsec" && spread_ok 15 2 3848 3600 "$tsec" \
+    && ok "the spread rule accepts 8 and 14 timers, refuses a 15th however the spread is set, and refuses a spread below the queue" \
+    || bad "the spread rule is wrong for 8, 14 or 15 timers against TimeoutStartSec=$tsec"
+timer_count=0
+for pe in "$root"/profiles/*/profile.env; do
+    case "$pe" in */_template/*) continue ;; esac
+    timer_count=$((timer_count + $(grep -c '^ONCALENDAR_' "$pe")))
+done
+spread_checked=0; spread_bad=""
+for pe in "$root"/profiles/*/profile.env; do
+    case "$pe" in */_template/*) continue ;; esac
+    sp="$(sed -n 's/^CATCHUP_SPREAD_SECONDS="\{0,1\}\([0-9]*\)"\{0,1\}$/\1/p' "$pe" | head -1)"
+    lwp="$(sed -n 's/^LOCK_WAIT="\{0,1\}\([0-9]*\)"\{0,1\}$/\1/p' "$pe" | head -1)"
+    slots="$(sed -n 's/^HOST_MAX_RUNS="\{0,1\}\([0-9]*\)"\{0,1\}$/\1/p' "$pe" | head -1)"
+    : "${sp:=$(dget CATCHUP_SPREAD_SECONDS)}" "${lwp:=$(dget LOCK_WAIT)}" "${slots:=$(dget HOST_MAX_RUNS)}"
+    spread_checked=$((spread_checked + 1))
+    if ! [ -n "$tsec" ] || ! spread_ok "$timer_count" "$slots" "$sp" "$lwp" "$tsec"; then
+        spread_bad="$spread_bad $(basename "$(dirname "$pe")"):$sp+$lwp"
+    fi
+done
+[ "$spread_checked" -ge 3 ] && [ "$timer_count" -ge 8 ] && [ -z "$spread_bad" ] \
+    && ok "CATCHUP_SPREAD_SECONDS covers the $timer_count timers and, with LOCK_WAIT, stays below TimeoutStartSec (${tsec}s) in all $spread_checked profiles" \
+    || bad "spread does not cover $timer_count timers or reaches TimeoutStartSec=$tsec (profiles checked: $spread_checked):$spread_bad"
+
 # The MCP verify deadline covers what the containers may legitimately use.
 mcp_deadline() {  # env assignments as arguments -> the timeout maintainer_verify really runs under
     env HOME="$gch" "$@" python3 -B -I - "$root/bin/maintainer-mcp" <<'PYEOF'
@@ -314,14 +352,16 @@ python3 "$chk" --root "$root" --only repo-names >"$stub_dir/chk.out" 2>&1 \
     || bad "bin/ or lib/ carries a name: $(head -3 "$stub_dir/chk.out" | tr '\n' ' ' | cut -c1-200)"
 # The checker must bite: plant one name in code and one in a comment.
 cm="$stub_dir/driftroot"; rm -rf "$cm"; mkdir -p "$cm"; cp -r "$root/bin" "$root/lib" "$root/profiles" "$cm/"
-printf '# sysknife#1 is cited here, in a comment, which is allowed\n' >> "$cm/lib/run.sh"
+# The scanned file is one the case writes itself, so the case reads no shipped bash program.
+printf '#!/usr/bin/env bash\n' > "$cm/bin/zz-probe"
+printf '# sysknife#1 is cited here, in a comment, which is allowed\n' >> "$cm/bin/zz-probe"
 python3 "$chk" --root "$cm" --only repo-names >/dev/null 2>&1 \
     && ok "a repository named in a comment is allowed" || bad "the checker rejects a comment"
-printf 'echo sysknife\n' >> "$cm/lib/run.sh"
+printf 'echo sysknife\n' >> "$cm/bin/zz-probe"
 python3 "$chk" --root "$cm" --only repo-names >"$stub_dir/chk.out" 2>&1 \
     && bad "the checker passed a bash line that echoes a project name" \
     || ok "the checker fails on a project name in a bash line"
-cp "$root/lib/run.sh" "$cm/lib/run.sh"
+rm "$cm/bin/zz-probe"
 printf 'x = "lacs-project/sysknife"\n' >> "$cm/bin/maintainer"
 python3 "$chk" --root "$cm" --only repo-names >/dev/null 2>&1 \
     && bad "the checker passed a python string that names a repository" \
@@ -397,7 +437,7 @@ echo "== the documentation is held to the code, by one checker =="
 # reason, is what fails. A bare non-zero exit is not evidence: argparse exits
 # non-zero for a check it has never heard of.
 chk="$root/scripts/check_drift.py"
-for name in cli-verbs config-docs env-vars doc-paths readme-counts readme-profiles changelog-links; do
+for name in cli-verbs config-docs env-vars spend-limits doc-paths readme-counts readme-profiles changelog-links; do
     if sc_case 1; then
     out="$(python3 "$chk" --root "$root" --only "$name" 2>&1)"; rc=$?
     [ "$rc" = 0 ] && grep -q "ok: $name" <<<"$out" \
@@ -406,8 +446,17 @@ for name in cli-verbs config-docs env-vars doc-paths readme-counts readme-profil
     sc_end; fi
 done
 dr="$stub_dir/driftdocs"
+# The three Rust files check_drift.py and render_figures.py read: the usage lines of the two dispatchers
+# and the list of backends.
+copy_rust_sources() {
+    local dest="$1" f
+    for f in rust/crates/mx-gate/src/cli.rs rust/crates/mx-repo/src/lib.rs rust/crates/mx-backends/src/lib.rs; do
+        mkdir -p "$dest/$(dirname "$f")"; cp "$root/$f" "$dest/$f"
+    done
+}
 drift_fresh() { rm -rf "$dr"; mkdir -p "$dr"
     cp -r "$root/bin" "$root/lib" "$root/docs" "$root/profiles" "$root/scripts" "$root/platform" "$dr/"
+    copy_rust_sources "$dr"
     cp "$root/README.md" "$root/CONTRIBUTING.md" "$root/CHANGELOG.md" "$root/install.sh" "$root/new-profile.sh" "$dr/"
     drift_pristine="$(drift_sum)"; }
 drift_sum() { (cd "$dr" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum); }
@@ -443,6 +492,14 @@ drift_fresh; sed -i 's/^| `maintainer gc \[--dry-run\]` |/| `maintainer frobnica
 drift_bites cli-verbs 'frobnicate' "a command the docs describe and the code does not have is caught"
 drift_fresh; sed -i 's/^| `maintainer-merge show \[pr\]` |/| `maintainer-merge frob <pr>` | invented |\n&/' "$dr/docs/cli.md"
 drift_bites cli-verbs 'maintainer-merge frob' "a maintainer-merge row the dispatcher does not take is caught"
+drift_fresh; sed -i 's/const USAGE: &str =/const USAGEX: \&str =/' "$dr/rust/crates/mx-repo/src/lib.rs"
+drift_bites cli-verbs 'found no .usage: maintainer-repo' "a dispatcher whose usage constant cannot be found fails closed"
+drift_fresh; rm "$dr/rust/crates/mx-gate/src/cli.rs"
+drift_bites cli-verbs 'could not read rust/crates/mx-gate/src/cli.rs' "an unreadable dispatcher source fails closed"
+drift_fresh; sed -i 's/|show \[pr\]}/}/' "$dr/rust/crates/mx-gate/src/cli.rs"
+drift_bites cli-verbs 'documents .maintainer-merge show.' "a verb the usage line dropped, which the docs still list, is caught"
+drift_fresh; sed -i 's/|release-check|/|release-checkx|/' "$dr/rust/crates/mx-repo/src/lib.rs"
+drift_bites cli-verbs 'release-checkx.*no match arm' "a usage verb with no match arm is caught"
 drift_fresh; sed -i 's/        raise SystemExit(0)$/        raise SystemExit(1)/' "$dr/bin/maintainer"
 drift_bites cli-verbs 'exits 1' "a --help that exits non-zero is caught"
 drift_fresh; sed -i 's/^| `MAINTAINER_NOTIFY` |/| `MAINTAINER_NOTIFYX` |/' "$dr/docs/configuration.md"
@@ -451,6 +508,16 @@ drift_fresh; printf '\n# reads ${MAINTAINER_ZZ_NEW:-}\nx="${MAINTAINER_ZZ_NEW:-}
 drift_bites env-vars 'MAINTAINER_ZZ_NEW' "a new MAINTAINER_ variable in code is caught"
 drift_fresh; sed -i '/^| `GH_BACKOFF` |/d' "$dr/docs/configuration.md"
 drift_bites config-docs 'GH_BACKOFF' "a key in lib/defaults.env with no row in docs/configuration.md is caught"
+drift_fresh; sed -i '/^| `COST_ALERT_PERCENT` |/d' "$dr/docs/configuration.md"
+drift_bites config-docs 'COST_ALERT_PERCENT' "a spend tunable with no row in docs/configuration.md is caught"
+drift_fresh; sed -i '/^| `COST_DAY_MAX_USD` |/d' "$dr/docs/configuration.md"
+drift_bites spend-limits 'COST_DAY_MAX_USD.*no row|no row.*COST_DAY_MAX_USD' "a spend limit the docs leave out is caught"
+drift_fresh; printf '\nCOST_MONTH_MAX_USD=500\n' >> "$dr/lib/defaults.env"
+drift_bites spend-limits 'COST_MONTH_MAX_USD.*default' "a default for a spend limit is caught, because a limit nobody chose guards nothing"
+drift_fresh; sed -i 's/^## Spend limits, which have no default$/## Limits/' "$dr/docs/configuration.md"
+drift_bites spend-limits 'no .*Spend limits.* section' "a docs page with no section for the limits is caught"
+drift_fresh; printf '| `COST_FLOOR_MAX_USD` | invented |\n' >> "$dr/docs/configuration.md"
+drift_bites spend-limits 'COST_FLOOR_MAX_USD' "a limit the docs describe and the checker does not know is caught"
 drift_fresh; sed -i 's/^VERIFY_PIDS=512$/VERIFY_PIDS=999/' "$dr/lib/defaults.env"
 drift_bites config-docs 'VERIFY_PIDS.*999|999.*VERIFY_PIDS' "a documented default that no longer matches lib/defaults.env is caught"
 drift_fresh; printf '\n# see docs/nonexistent-page.md\n' >> "$dr/bin/maintainer-repo"
@@ -458,8 +525,8 @@ drift_bites doc-paths 'nonexistent-page' "a docs/*.md path named in code that do
 drift_fresh; rm "$dr/docs/release.md"
 drift_bites doc-paths 'release.md' "deleting a doc the code points at is caught"
 drift_fresh; sed -i 's/\(<!-- fig:backends -->\)[^<]*/\13/' "$dr/README.md"
-drift_bites readme-counts 'backends' "a README backend count that disagrees with lib/backends is caught"
-drift_fresh; cp "$dr/lib/backends/codex.sh" "$dr/lib/backends/zz.sh"
+drift_bites readme-counts 'backends' "a README backend count that disagrees with mx-backends is caught"
+drift_fresh; sed -i 's|^\( *\)"opencode" => Some(Box::new(opencode::Opencode)),|&\n\1"zz" => Some(Box::new(zz::Zz)),|' "$dr/rust/crates/mx-backends/src/lib.rs"
 drift_bites readme-counts 'backends' "adding a backend without updating the README is caught"
 drift_fresh; sed -i 's/\(<!-- fig:lessons[^>]*-->\)[^<]*/\125+/' "$dr/README.md"
 drift_bites readme-counts 'lessons' "a README lesson count that disagrees with docs/lessons.md is caught"
@@ -518,6 +585,7 @@ fg="$stub_dir/figs"
 fig_sum() { (cd "$fg" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum); }
 fig_fresh() { rm -rf "$fg"; mkdir -p "$fg"
     cp -r "$root/bin" "$root/lib" "$root/docs" "$root/profiles" "$root/scripts" "$root/evals" "$fg/"
+    copy_rust_sources "$fg"
     cp "$root/README.md" "$root/CONTRIBUTING.md" "$root/CHANGELOG.md" "$fg/"
     # The copy's test count is pinned to the 1,300 band, so these cases measure
     # the renderer and not how big the real suite is today. Copied as it stood,
@@ -602,8 +670,10 @@ fig_bites 'roadmap.md:[0-9]+.*code fence' "a marker inside a tilde fence is refu
 # stripped only two files.
 fig_fresh; (cd "$fg" && sed -i 's/<!-- fig:[^>]*-->\([^<]*\)<!-- \/fig -->/\1/g' README.md CONTRIBUTING.md docs/*.md)
 fig_bites 'no figure markers' "a tree with no markers at all is refused, not passed"
-fig_fresh; rm -rf "$fg/lib/backends"
+fig_fresh; rm "$fg/rust/crates/mx-backends/src/lib.rs"
 fig_bites 'backends.*(cannot read|unreadable)' "an unreadable backends source fails closed"
+fig_fresh; sed -i 's|^\( *\)"\([a-z]*\)" => Some(Box::new(|\1"\2" => None::<Box<dyn Backend>>, // (|' "$fg/rust/crates/mx-backends/src/lib.rs"
+fig_bites 'backends.*(cannot read|unreadable)' "a backend list with no backend arm fails closed, so a count of zero is refused"
 fig_fresh; rm -rf "$fg/evals/scenarios"
 fig_bites 'evals.*(cannot read|unreadable)' "an unreadable eval source fails closed"
 fig_fresh; : > "$fg/docs/lessons.md"
@@ -686,6 +756,7 @@ board_gate() {  # $1 = the JSON gh prints for `pr checks`
       *'auth switch'*) exit 0;;
       *'api user'*) echo testuser;;
       *reviewDecision*) echo APPROVED;;
+      */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"abcdef1234\"}';;
       *headRefOid*) echo abcdef1234;;
       *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;
@@ -1210,7 +1281,7 @@ out="$(zenv bash "$root/bin/maintainer-repo" fixup '12; rm -rf x' 2>&1)"; rc=$?
 zrepo
 
 # --- the prompts, the defaults and the docs agree with the code ----------------
-for zp in sysknife magent _template; do
+for zp in sysknife magent mojo-dllm _template; do
     zf_prompt="$root/profiles/$zp/prompts/review.md"
     grep -q 'maintainer: fixup-items v1 head=' "$zf_prompt" && grep -q '`maintainer stalled`' "$zf_prompt" \
         && grep -q 'maintainer-repo fixup <pr> --dry-run' "$zf_prompt" \
@@ -1218,20 +1289,33 @@ for zp in sysknife magent _template; do
         || bad "$zp: its review prompt lacks the fixup marker or the stalled/fixup steps"
 done
 # The marker the prompts show must be one the parser accepts, or every review
-# written from them is substantive and the whole path is dead.
-python3 -B - "$root" <<'PYEOF' && ok "the marker example in the prompts parses, kinds and all" || bad "the prompts' marker example is rejected by the parser"
+# written from them is substantive and the whole path is dead. It must also name only
+# kinds the profile can finish: a profile with no FIXUP_COUNT_CMD gets a refusal for
+# test-count from `maintainer-repo fixup`, so its prompt shows rebase and doc-line and
+# says why a count is not offered (profiles/magent and profiles/mojo-dllm).
+python3 -B - "$root" <<'PYEOF' && ok "the marker example in the prompts parses, and offers only the kinds its profile can finish (4 profiles)" || bad "the prompts' marker example is rejected by the parser, or offers a kind its profile cannot finish"
 import importlib.machinery, importlib.util, re, sys
 root = sys.argv[1]
 sys.argv = ["maintainer", "--help"]
 loader = importlib.machinery.SourceFileLoader("m", root + "/bin/maintainer")
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("m", loader))
 loader.exec_module(m)
-for prof in ("sysknife", "magent", "_template"):
+ran = 0
+for prof in ("sysknife", "magent", "mojo-dllm", "_template"):
     t = open(f"{root}/profiles/{prof}/prompts/review.md").read()
     line = next(l for l in t.splitlines() if l.startswith("    <!-- maintainer: fixup-items v1"))
     line = line.strip().replace("<the 40-hex head you reviewed>", "a" * 40)
     head, items = m._fixup_items("Words.\n\n" + line)
-    assert head == "a" * 40 and [k for k, _ in items] == ["rebase", "test-count"], (prof, items)
+    env = open(f"{root}/profiles/{prof}/profile.env").read()
+    counts = any(l.startswith("FIXUP_COUNT_CMD=") for l in env.splitlines())
+    want = ["rebase", "test-count"] if prof in ("sysknife", "_template") else ["rebase", "doc-line"]
+    assert head == "a" * 40 and [k for k, _ in items] == want, (prof, items)
+    # magent and mojo-dllm declare no FIXUP_COUNT_CMD. If one ever does, its prompt has to be
+    # revisited, so the test fails until the example and the sentence about counts change with it.
+    if prof in ("magent", "mojo-dllm"):
+        assert not counts, (prof, "sets FIXUP_COUNT_CMD: say how a count is finished in its review prompt")
+    ran += 1
+assert ran == 4, ran
 PYEOF
 for zk in FIXUP_QUIET_DAYS FIXUP_NOTICE_DAYS FIXUP_MAX_LINES; do
     if sc_case 1; then

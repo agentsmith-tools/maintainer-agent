@@ -31,6 +31,7 @@ pub mod install;
 pub mod pyval;
 pub mod report;
 pub mod run;
+pub mod spend;
 pub mod text;
 
 pub use run::{NotingProc, Outcome, RunInput, SystemClock, run, run_live};

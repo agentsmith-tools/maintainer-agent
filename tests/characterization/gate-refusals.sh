@@ -199,8 +199,15 @@ cz_case "receipt kind: a dependency receipt merges even in an unattended run" ca
 
 # --- the pull request on GitHub ------------------------------------------------------
 
+# alice opened these: a pull request of the gate account's own reaches the routes of
+# issue 331 instead, and gate-own-pr.sh holds those. Their base requires one approving
+# review, where GitHub's own answer is APPROVED; on a base that requires none, an empty
+# decision is what GitHub gives after any approval, and gate-own-pr.sh holds that too.
+REQUIRES_ONE='{"required_pull_request_reviews":{"required_approving_review_count":1},"enforce_admins":{"enabled":false}}'
 case_review_not_approved() {
     cz_merge_ready 7
+    cz_gh pr-view.author alice
+    cz_gh api-protection "$REQUIRES_ONE"
     cz_gh pr-view.reviewDecision "$RV"
     cz_mm merge 7
     cz_expect_refusal 1 "maintainer-merge: #7 reviewDecision is '$RV', not APPROVED"
@@ -213,6 +220,8 @@ done
 # failing gh refuses only because an empty string is not APPROVED.
 case_review_read_fails() {
     cz_merge_ready 7
+    cz_gh pr-view.author alice
+    cz_gh api-protection "$REQUIRES_ONE"
     cz_gh pr-view.reviewDecision "" 1
     cz_mm merge 7
     cz_expect_refusal 1 "maintainer-merge: #7 reviewDecision is '', not APPROVED"
@@ -257,6 +266,7 @@ cz_case "mergeStateStatus HAS_HOOKS merges, like CLEAN" case_state_has_hooks
 # The review is read before the state, and both before the checks.
 case_review_before_state() {
     cz_merge_ready 7
+    cz_gh pr-view.author alice
     cz_gh pr-view.reviewDecision REVIEW_REQUIRED
     cz_gh pr-view.mergeStateStatus DIRTY
     cz_gh pr-checks '[{"name":"a","bucket":"fail"}]' 1
@@ -301,6 +311,7 @@ cz_case "refusal: a pull request ref that cannot be fetched exits 1" case_fetch_
 # again once the cause is fixed.
 case_receipt_kept_on_refusal() {
     cz_merge_ready 7
+    cz_gh pr-view.author alice
     cz_gh pr-view.reviewDecision REVIEW_REQUIRED
     cz_mm merge 7
     cz_expect_rc 1

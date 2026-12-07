@@ -26,6 +26,9 @@ fn mode(path: &std::path::Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
+/// The script the install hands to `bash` to read the tasks of a profile.
+const ROWS: &str = mx_install::timers::ROWS_SCRIPT;
+
 fn lock(sb: &Sandbox) -> String {
     // The state directory the scripted `bash` answers for profile sk.
     let dir = sb.home.join(".local/state/sk-maint");
@@ -83,7 +86,10 @@ fn a_plain_install_copies_every_file_with_its_mode_and_makes_the_commands_execut
     );
     assert!(sb.units().join("maintainer@.service").is_file());
     assert!(sb.units().join("maintainer@sk-review.timer").is_file());
+    assert!(sb.units().join("maintainer@sk-issues.timer").is_file());
     assert_eq!(mode(&sb.units().join("maintainer@.service")), 0o644);
+    // A redirect creates the file with 0666 minus the umask; the bash does no chmod after it.
+    assert_eq!(mode(&sb.units().join("maintainer@sk-review.timer")), 0o666 & !common::umask());
 }
 
 #[test]
@@ -190,7 +196,7 @@ fn a_tree_git_cannot_describe_is_stamped_unknown_and_a_missing_date_leaves_a_bla
             sb.co.display()
         )
     );
-    assert!(out.err.contains("install.sh: line 143: date: command not found"), "{}", out.err);
+    assert!(out.err.contains("install.sh: line 216: date: command not found"), "{}", out.err);
     assert!(!out.err.contains("fatal"), "git's own message is discarded");
 }
 
@@ -295,8 +301,11 @@ fn a_dry_run_changes_nothing_and_starts_only_the_probes() {
     assert_eq!((sb.listing(&sb.home), sb.listing(&sb.co)), before);
     assert_eq!(
         proc.log(),
-        vec!["uname -s".to_string()],
-        "a dry run asks the platform and nothing else"
+        vec![
+            format!("bash -c {ROWS} bash {}/profiles/sk/profile.env", sb.co.display()),
+            "uname -s".to_string()
+        ],
+        "a dry run sources each profile for its tasks, asks the platform and nothing else"
     );
     assert!(out.out.contains(&format!(
         "  would: mkdir -p {} {} {}\n",
@@ -309,6 +318,11 @@ fn a_dry_run_changes_nothing_and_starts_only_the_probes() {
         out.out.contains(&format!("  would mint {}/receipt.key if absent\n", sb.share().display()))
     );
     assert!(out.out.contains("  would: systemctl --user enable --now maintainer@sk-review.timer\n  enabled maintainer@sk-review.timer\n"));
+    assert!(out.out.contains(&format!(
+        "  would: write {}/maintainer@sk-review.timer from ONCALENDAR_review of profile sk\n  would: write {}/maintainer@sk-issues.timer from ONCALENDAR_issues of profile sk\n",
+        sb.units().display(),
+        sb.units().display()
+    )));
     assert!(!out.out.contains("rendered"), "no wall is generated in a dry run");
 }
 
@@ -361,7 +375,7 @@ fn a_missing_python3_is_the_same_failure_in_the_words_of_the_shell() {
     assert_eq!(
         out.err,
         format!(
-            "{}/install.sh: line 233: python3: command not found\ninstall.sh: generating the deny wall failed\n",
+            "{}/install.sh: line 306: python3: command not found\ninstall.sh: generating the deny wall failed\n",
             sb.co.display()
         )
     );
@@ -397,9 +411,10 @@ fn timers_are_stamped_before_they_are_enabled_and_each_enable_is_said() {
         proc.of("systemctl"),
         vec![
             "systemctl --user daemon-reload".to_string(),
-            "systemctl --user enable --now maintainer@sk-issues.timer".to_string(),
             "systemctl --user enable --now maintainer@sk-review.timer".to_string(),
-        ]
+            "systemctl --user enable --now maintainer@sk-issues.timer".to_string(),
+        ],
+        "the order of TASKS, not the order of the file names"
     );
     for name in ["maintainer@sk-issues.timer", "maintainer@sk-review.timer"] {
         let stamp = sb.home.join(".local/share/systemd/timers").join(format!("stamp-{name}"));
@@ -414,7 +429,7 @@ fn timers_are_stamped_before_they_are_enabled_and_each_enable_is_said() {
 fn a_failing_enable_ends_the_install_with_that_status_at_the_first_timer() {
     let sb = Sandbox::new("enablefail");
     let proc = ScriptedProc::new();
-    proc.on("systemctl --user enable --now maintainer@sk-issues.timer", Answer::err(5, "no\n"));
+    proc.on("systemctl --user enable --now maintainer@sk-review.timer", Answer::err(5, "no\n"));
     let out = run(&sb, &proc, &["--timers"]);
     assert_eq!(out.code, 5);
     assert_eq!(out.err, "no\n");
@@ -437,36 +452,311 @@ fn a_missing_systemctl_ends_the_install_with_127_after_the_files_are_deployed() 
 }
 
 #[test]
-fn no_timer_unit_in_the_checkout_exits_1_after_the_reload() {
+fn a_checkout_whose_profiles_list_no_task_exits_1_after_the_reload() {
     let sb = Sandbox::new("notimers");
-    for entry in fs::read_dir(sb.co.join("platform/linux")).unwrap().flatten() {
-        if entry.file_name().to_string_lossy().ends_with(".timer") {
-            fs::remove_file(entry.path()).unwrap();
-        }
-    }
+    set_profile(&sb, "sk", "TASKS=\"\"\n");
     let proc = ScriptedProc::new();
     let out = run(&sb, &proc, &["--timers"]);
     assert_eq!(out.code, 1);
     assert_eq!(
         out.err,
         format!(
-            "install.sh: --timers matched no unit files under {}/platform/linux\n",
+            "install.sh: --timers found no task to schedule in any profile under {}/profiles\n",
             sb.co.display()
         )
     );
     assert_eq!(proc.of("systemctl"), vec!["systemctl --user daemon-reload".to_string()]);
+    assert!(!out.out.contains("  done"));
+}
+
+fn set_profile(sb: &Sandbox, name: &str, env: &str) {
+    common::write(&sb.co.join("profiles").join(name).join("profile.env"), env, 0o644);
+}
+
+fn timer_file(sb: &Sandbox, name: &str) -> std::path::PathBuf {
+    sb.units().join(format!("maintainer@{name}.timer"))
+}
+
+/// What the install writes for `sk` and `review` in `common::PROFILE_ENV`, written out in full.
+const REVIEW_TIMER: &str = "[Unit]
+Description=maintainer: sk review (timer)
+
+[Timer]
+# Written by install.sh from ONCALENDAR_review in profiles/sk/profile.env. Change it there:
+# this file is rewritten on every install and removed when the profile stops listing the task.
+#
+# More than one OnCalendar line is a retry slot. A run that cannot reach GitHub exits 75 having
+# done nothing, and systemd does not retry a Type=oneshot unit, so the next slot is the retry.
+# min_gate in run.sh skips a slot whose task ran less than MIN_HOURS_review ago, so a spare slot
+# costs one \"skipped:\" line on a good day and runs for real after a failure.
+OnCalendar=*-*-* 11:17:00
+OnCalendar=*-*-* 16:17:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=maintainer@sk-review.service
+
+[Install]
+WantedBy=timers.target
+";
+
+#[test]
+fn a_timer_is_written_from_the_schedule_of_its_profile_byte_for_byte() {
+    let sb = Sandbox::new("timertext");
+    let out = run(&sb, &ScriptedProc::new(), &[]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    assert_eq!(fs::read_to_string(timer_file(&sb, "sk-review")).unwrap(), REVIEW_TIMER);
+    let issues = fs::read_to_string(timer_file(&sb, "sk-issues")).unwrap();
+    assert!(issues.contains("OnCalendar=*-*-* 12:17:00\nPersistent=true\n"), "{issues}");
+    assert_eq!(issues.matches("OnCalendar=").count(), 1);
 }
 
 #[test]
-fn a_timer_whose_profile_is_not_in_the_checkout_is_skipped_by_name() {
-    let sb = Sandbox::new("skipped");
-    fs::write(sb.co.join("platform/linux/maintainer@gone-ci.timer"), "[Timer]\n").unwrap();
-    let out = run(&sb, &ScriptedProc::new(), &["--timers"]);
-    assert_eq!(out.code, 0);
-    assert!(
-        out.out.contains("  skipped maintainer@gone-ci.timer (profile gone is not deployed)\n")
+fn specs_are_split_at_semicolons_and_trimmed_and_a_hyphenated_profile_names_its_unit() {
+    let sb = Sandbox::new("specs");
+    fs::remove_dir_all(sb.co.join("profiles/sk")).unwrap();
+    set_profile(
+        &sb,
+        "my-repo",
+        "STATE_DIR=\"$HOME/.local/state/my-maint\"\nTASKS=\"ci\"\nONCALENDAR_ci=\"  a ;;\tb\t; c;\"\n",
     );
-    assert!(!sb.home.join(".local/share/systemd/timers/stamp-maintainer@gone-ci.timer").exists());
+    let out = run(&sb, &ScriptedProc::new(), &[]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    let text = fs::read_to_string(timer_file(&sb, "my-repo-ci")).unwrap();
+    assert!(text.contains("OnCalendar=a\nOnCalendar=b\nOnCalendar=c\nPersistent=true\n"), "{text}");
+    assert!(text.contains("Unit=maintainer@my-repo-ci.service\n"));
+}
+
+#[test]
+fn a_timer_nobody_lists_any_more_is_stopped_and_removed_and_a_foreign_one_stays() {
+    let sb = Sandbox::new("stale");
+    fs::create_dir_all(sb.units()).unwrap();
+    for name in ["sk-old", "elsewhere-review", "_template-review", "solo"] {
+        fs::write(timer_file(&sb, name), "[Timer]\n").unwrap();
+    }
+    let proc = ScriptedProc::new();
+    let out = run(&sb, &proc, &["--timers"]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    assert!(!timer_file(&sb, "sk-old").exists());
+    for kept in ["elsewhere-review", "_template-review", "solo"] {
+        assert!(timer_file(&sb, kept).exists(), "{kept} belongs to nobody this checkout knows");
+    }
+    assert!(
+        out.out
+            .contains("  removed maintainer@sk-old.timer (profile sk no longer lists task old)\n")
+    );
+    assert_eq!(
+        proc.of("systemctl"),
+        vec![
+            "systemctl --user show-environment".to_string(),
+            "systemctl --user disable --now maintainer@sk-old.timer".to_string(),
+            "systemctl --user daemon-reload".to_string(),
+            "systemctl --user enable --now maintainer@sk-review.timer".to_string(),
+            "systemctl --user enable --now maintainer@sk-issues.timer".to_string(),
+        ]
+    );
+    assert!(
+        !sb.home.join(".local/share/systemd/timers/stamp-maintainer@sk-old.timer").exists(),
+        "a timer that is not enabled gets no stamp"
+    );
+}
+
+#[test]
+fn without_a_user_session_the_stale_timer_is_removed_and_nothing_is_disabled() {
+    let sb = Sandbox::new("nosession");
+    fs::create_dir_all(sb.units()).unwrap();
+    fs::write(timer_file(&sb, "sk-old"), "[Timer]\n").unwrap();
+    let proc = ScriptedProc::new();
+    proc.on("systemctl --user show-environment", Answer::code(1));
+    let out = run(&sb, &proc, &[]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    assert!(!timer_file(&sb, "sk-old").exists());
+    assert!(
+        out.out
+            .contains("  removed maintainer@sk-old.timer (profile sk no longer lists task old)\n")
+    );
+    assert!(!out.out.contains("could not disable"));
+    assert_eq!(proc.of("systemctl"), vec!["systemctl --user show-environment".to_string()]);
+}
+
+#[test]
+fn without_systemctl_on_the_path_the_stale_timer_is_removed_all_the_same() {
+    let sb = Sandbox::new("nosystemctl-stale");
+    fs::create_dir_all(sb.units()).unwrap();
+    fs::write(timer_file(&sb, "sk-old"), "[Timer]\n").unwrap();
+    sb.drop_tool("systemctl");
+    let proc = ScriptedProc::new();
+    let out = run(&sb, &proc, &[]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    assert!(!timer_file(&sb, "sk-old").exists());
+    assert!(proc.of("systemctl").is_empty());
+}
+
+#[test]
+fn a_refused_disable_is_said_and_the_file_goes_anyway_with_the_tools_own_message_dropped() {
+    let sb = Sandbox::new("disablefail");
+    fs::create_dir_all(sb.units()).unwrap();
+    fs::write(timer_file(&sb, "sk-old"), "[Timer]\n").unwrap();
+    let proc = ScriptedProc::new();
+    proc.on(
+        "systemctl --user disable --now maintainer@sk-old.timer",
+        Answer::err(1, "stub: disable failed\n"),
+    );
+    let out = run(&sb, &proc, &[]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    assert_eq!(out.err, "");
+    assert!(!timer_file(&sb, "sk-old").exists());
+    assert!(out.out.contains(
+        "  could not disable maintainer@sk-old.timer; removing its file anyway\n  removed maintainer@sk-old.timer (profile sk no longer lists task old)\n"
+    ));
+}
+
+#[test]
+fn a_dry_run_names_the_stale_timer_it_would_stop_and_remove_and_removes_nothing() {
+    let sb = Sandbox::new("drystale");
+    fs::create_dir_all(sb.units()).unwrap();
+    fs::write(timer_file(&sb, "sk-old"), "[Timer]\n").unwrap();
+    let proc = ScriptedProc::new();
+    let before = sb.listing(&sb.home);
+    let out = run(&sb, &proc, &["--dry-run"]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    assert_eq!(sb.listing(&sb.home), before);
+    assert!(out.out.contains(&format!(
+        "  would: systemctl --user disable --now maintainer@sk-old.timer\n  would: rm -f {}\n  removed maintainer@sk-old.timer (profile sk no longer lists task old)\n",
+        timer_file(&sb, "sk-old").display()
+    )));
+    assert!(proc.of("systemctl").is_empty(), "a dry run asks systemd nothing");
+}
+
+#[test]
+fn a_hyphenated_profile_owns_the_timers_up_to_the_last_hyphen_of_their_name() {
+    let sb = Sandbox::new("hyphen-stale");
+    fs::remove_dir_all(sb.co.join("profiles/sk")).unwrap();
+    set_profile(&sb, "my-repo", "STATE_DIR=\"$HOME/s\"\nTASKS=\"ci\"\nONCALENDAR_ci=\"x\"\n");
+    fs::create_dir_all(sb.units()).unwrap();
+    fs::write(timer_file(&sb, "my-repo-old"), "[Timer]\n").unwrap();
+    let out = run(&sb, &ScriptedProc::new(), &[]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    assert!(!timer_file(&sb, "my-repo-old").exists());
+    assert!(out.out.contains(
+        "  removed maintainer@my-repo-old.timer (profile my-repo no longer lists task old)\n"
+    ));
+}
+
+#[test]
+fn a_task_a_timer_cannot_carry_refuses_with_64_before_anything_is_written() {
+    let sb = Sandbox::new("badtask");
+    set_profile(
+        &sb,
+        "sk",
+        "STATE_DIR=\"$HOME/s\"\nTASKS=\"review ci-fast\"\nONCALENDAR_review=\"x\"\nONCALENDAR_ci_fast=\"y\"\n",
+    );
+    let proc = ScriptedProc::new();
+    let before = (sb.listing(&sb.home), sb.listing(&sb.co));
+    let out = run(&sb, &proc, &["--timers"]);
+    assert_eq!(out.code, 64);
+    assert_eq!(out.out, "");
+    assert_eq!(
+        out.err,
+        "install.sh: profile sk lists the task 'ci-fast', which is not a name a timer can carry.\n            A task name may hold letters, digits and underscores only: run.sh reads\n            MODEL_<task>, and run-instance.sh splits the unit <profile>-<task> on the\n            last hyphen. Rename the task in profiles/sk/profile.env.\n"
+    );
+    assert_eq!((sb.listing(&sb.home), sb.listing(&sb.co)), before);
+    assert!(proc.of("systemctl").is_empty());
+}
+
+#[test]
+fn a_task_with_no_schedule_refuses_with_64_and_names_the_variable_to_set() {
+    let sb = Sandbox::new("nosched");
+    set_profile(&sb, "sk", "STATE_DIR=\"$HOME/s\"\nTASKS=\"review ci\"\nONCALENDAR_review=\"x\"\n");
+    let before = sb.listing(&sb.home);
+    let out = run(&sb, &ScriptedProc::new(), &["--dry-run"]);
+    assert_eq!(out.code, 64);
+    assert_eq!(out.out, "");
+    assert_eq!(
+        out.err,
+        "install.sh: profile sk lists the task 'ci' but sets no ONCALENDAR_ci.\n            Name when it fires in profiles/sk/profile.env, for example\n            ONCALENDAR_ci=\"*-*-* 09:17:00\", or take the task out of TASKS.\n"
+    );
+    assert_eq!(sb.listing(&sb.home), before);
+}
+
+#[test]
+fn the_template_is_never_scheduled() {
+    let sb = Sandbox::new("template-skipped");
+    // The template lists tasks and sets no schedule; a run that read it would be refused.
+    let out = run(&sb, &ScriptedProc::new(), &[]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    let names: Vec<String> = fs::read_dir(sb.units())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!names.iter().any(|n| n.contains("_template")), "{names:?}");
+}
+
+#[test]
+fn the_timer_refusals_come_before_the_lock_is_asked_and_a_missing_flock_comes_before_them() {
+    let sb = Sandbox::new("order");
+    set_profile(&sb, "sk", "STATE_DIR=\"$HOME/.local/state/sk-maint\"\nTASKS=\"ci\"\n");
+    let lock_path = lock(&sb);
+    let proc = ScriptedProc::new();
+    proc.on(&format!("flock -n {lock_path} true"), Answer::code(1));
+    let out = run(&sb, &proc, &[]);
+    assert_eq!(out.code, 64, "{}", out.err);
+    assert!(proc.of("flock").is_empty(), "the lock is not asked for a run that is refused");
+    sb.drop_tool("flock");
+    let out = run(&sb, &ScriptedProc::new(), &[]);
+    assert_eq!(out.code, 1);
+    assert!(out.err.starts_with("install.sh: flock is required"));
+}
+
+#[test]
+fn a_timer_that_cannot_be_written_ends_the_install_with_1_on_line_344() {
+    let sb = Sandbox::new("writefail");
+    fs::create_dir_all(sb.units()).unwrap();
+    std::os::unix::fs::symlink(sb.dir.join("no-such-dir/target"), timer_file(&sb, "sk-review"))
+        .unwrap();
+    let out = run(&sb, &ScriptedProc::new(), &[]);
+    assert_eq!(out.code, 1);
+    assert_eq!(
+        out.err,
+        format!(
+            "{}/install.sh: line 344: {}: No such file or directory\n",
+            sb.co.display(),
+            timer_file(&sb, "sk-review").display()
+        )
+    );
+    assert!(!out.out.contains("  done"));
+}
+
+#[test]
+fn other_profiles_are_read_in_glob_order_and_a_task_that_is_not_listed_has_no_timer() {
+    let sb = Sandbox::new("order-rows");
+    set_profile(
+        &sb,
+        "a",
+        "STATE_DIR=\"$HOME/a\"\nTASKS=\"y x\"\nONCALENDAR_x=\"1\"\nONCALENDAR_y=\"2\"\nONCALENDAR_z=\"3\"\n",
+    );
+    set_profile(&sb, "a-b", "STATE_DIR=\"$HOME/ab\"\nTASKS=\"w\"\nONCALENDAR_w=\"4\"\n");
+    let proc = ScriptedProc::new();
+    let out = run(&sb, &proc, &["--timers"]);
+    assert_eq!(out.code, 0, "{}", out.err);
+    let enables: Vec<String> = proc
+        .of("systemctl")
+        .into_iter()
+        .filter(|c| c.contains(" enable "))
+        .map(|c| c.rsplit(' ').next().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        enables,
+        vec![
+            "maintainer@a-b-w.timer",
+            "maintainer@a-y.timer",
+            "maintainer@a-x.timer",
+            "maintainer@sk-review.timer",
+            "maintainer@sk-issues.timer",
+        ],
+        "profiles by the bytes of their path (a-b before a), tasks in TASKS order"
+    );
+    assert!(!timer_file(&sb, "a-z").exists());
 }
 
 #[test]

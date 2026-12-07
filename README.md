@@ -83,11 +83,35 @@ refuses unless **all** of these hold:
 |---|---|
 | a **verification receipt** exists for the PR | somebody mutated the guard and watched it go red |
 | **no production or CI diff** since the head the receipt names | a rebase may move tests and docs; if it moved anything the profile calls production, the receipt describes a tree that is gone. The paths come from `PROD_GLOBS` in the profile, and a profile that declares none gets no merge |
-| `reviewDecision` is `APPROVED` | a force-push can dismiss it |
+| the gate account's latest review approves the head, and `reviewDecision` is `APPROVED` where the base requires a review; or the pull request is the gate account's own and meets the rule below | a force-push can dismiss it, and an approval of an older head says nothing about this one |
 | every check is **pass or skipping**, and at least one passed | pending, cancelled and any bucket the gate does not know are not green. `gh` cuts a check into pass, fail, pending, skipping and cancel; the gate used to count only fail and pending |
 | `mergeStateStatus` is `CLEAN` or `HAS_HOOKS` | `BEHIND` means the branch is not up to date with its base, so every green check describes a different tree; `DIRTY` is a conflict, `BLOCKED` is a missing required review. An approved pull request that is only `BEHIND` is brought up to date by `maintainer-merge update <pr>`, which checks its own conditions first, and merges once the checks are green again |
 | the check list is **non-empty** | an empty board is a failure, not a pass; neither is a board where every check skipped |
 | `gh api user` is the owning account | a write under the wrong identity is worse than a 403 |
+
+GitHub does not let an account approve its own pull request, so `merge` and
+`update` read the base branch when they run (its classic protection and every
+rule on it) and take one of three routes. Somebody else's pull request needs the
+gate account's approval at the head; on a base that requires no review GitHub
+leaves `reviewDecision` empty, and that approval is enough unless a review at
+the head asks for changes. A pull request whose
+author is the login `gh api user` prints must not be a draft, must carry the
+`ready-to-merge` label (read again after the checks), must have no review at
+the head asking for changes, must come from a branch in this repository that
+only the gate account pushed to (GitHub's record of each push, not the author a
+commit names), and must have a receipt earned at its head. On path A its base requires no approving review. On
+path B the base requires reviews, and the merge uses
+`gh pr merge --admin --match-head-commit`, which skips every rule an admin may
+bypass. So path B also needs a base with no other such rule (no merge queue, no
+code scanning, no resolved conversations or threads, no code owner review, no
+locked branch, no branch that must be up to date, no signed commits, no push
+restrictions, no rule type or classic setting the gate does not know), an account every source of the requirement
+exempts as an admin, and every required check passed at the head, read again as
+the last thing before the merge. Nobody reviews a path B merge, so it also
+refuses a pull request that changes or renames a path the profile lists in
+`RESERVED_PATHS` (the paths the maintainer keeps, as a CODEOWNERS file does), and
+a profile that lists none gets no path B merge. Anything the gate cannot read
+refuses.
 
 ```sh
 maintainer-merge verify 365 7c6ed388 tests/e2e/story-metadata.test.sh 's/GUARD=on/GUARD=off/'
@@ -109,20 +133,22 @@ two was written because a real pull request could not be merged without it, and
 refusing to merge is the safe outcome, so both gaps were invisible until someone
 hit them.
 
-A receipt comes in three kinds, and two of them merge unattended:
+A receipt comes in four kinds, and three of them merge unattended:
 
 | kind | written by | who may merge on it |
 |---|---|---|
 | `observed` | `maintainer-merge verify`, which runs the mutation and records what it saw | anyone, including a timer |
 | `dependency` | `maintainer-merge verify-deps`, which classifies a dependency bump's diff and checks every action pin, image digest and pip hash against GitHub, the registry and PyPI | anyone, including a timer |
+| `workflow` | `maintainer-merge verify-workflows`, which reads every changed file under `.github/workflows/` whole, before and after, and accepts only blank lines, whole-line comments and action pins, each pin checked against the tag its comment names | anyone, including a timer, for a pull request that changes workflow files only; any other changed path refuses it |
 | `asserted` | `maintainer-merge receipt`, which records a sentence a human typed | a human only |
 
 Signing stops a receipt being written with a text editor, and that is all it
 stops: the agent runs as the same user as its owner, so it can reach the same
 key. What separates them is that `verify` records something a reader can
 re-check. So `receipt` refuses to run inside a run, the deny wall spells the
-command, and `merge` refuses any receipt that is neither `observed` nor
-`dependency` while a run is in progress. Only the third of those survives an agent editing its own environment,
+command, and `merge` refuses any receipt that is not `observed`, `dependency`
+or `workflow` while a run is in progress.
+Inside a run, a pull request that changes a workflow file merges only on a `workflow` or a `dependency` receipt. Only the third of those survives an agent editing its own environment,
 which is why it exists.
 
 Every refusal path is tested, including both directions of the production-diff
@@ -154,13 +180,17 @@ there stops Dependabot rebasing it; `gh pr update-branch` is in the deny wall, a
 Stated precisely, because a vague claim here is worse than none.
 
 **1. The backend deny list, and precisely what it is worth.** Under the Claude
-backend, `--settings` carries **<!-- fig:denied_verbs -->43<!-- /fig --> denied verbs**: `git push`, `git tag`,
+backend, `--settings` carries **<!-- fig:denied_verbs -->91<!-- /fig --> denied verbs**: `git push`, `git tag`,
 `gh pr merge`, `gh release`, `cargo publish`, `npm publish`, `gh workflow run`,
-`gh repo delete`, `gh issue create` (issue creation goes through the deduplicating `maintainer file-issue`), `gh pr update-branch` (a Dependabot branch is rebased by asking Dependabot), `gh api` to a workflow run's approve and deployment endpoints (approving a fork's run executes its workflow code, and `pending_deployments` approves a deployment held for a reviewer), `curl`, `wget`, and reads of `~/.ssh`, `~/.config/gh`,
+`gh repo delete`, `gh issue create` (issue creation goes through the deduplicating `maintainer file-issue`), `gh pr update-branch` (a Dependabot branch is rebased by asking Dependabot), `gh api` to a workflow run's approve and deployment endpoints (approving a fork's run executes its workflow code, and `pending_deployments` approves a deployment held for a reviewer), `gh api` with a method flag, a field flag, `--input` or a `graphql` path (the raw routes to every write the maintainer verbs do not own), `gh pr edit`, `gh issue edit`, `gh issue close`, `gh label create`, `gh run rerun`, `curl`, `wget`, and reads of `~/.ssh`, `~/.config/gh`,
 `~/.aws`, `~/.gnupg`, `~/.netrc` and credentials files, among the rest.
-Rehearsal adds every GitHub write verb on top. `tests/run-tests.sh` pins them
+Rehearsal adds the verbs that write to a person: `gh pr review`, `gh pr comment`,
+`gh issue comment` and four `maintainer-merge` verbs. `tests/run-tests.sh` pins them
 for **every** profile and is mutation-proved: delete a verb from any profile's
-spec and the suite goes red naming the profile and the verb.
+spec and the suite goes red naming the profile and the verb. A probe table of
+write routes in every spelling the renderer expands is evaluated against each
+rendered wall by `scripts/wall_probe.py`, and `maintainer-doctor` renders the
+installed profile's `deny.json` again and runs the same probes.
 
 The **rule** count is deliberately not published. Each verb is spelled from
 every directory it could be run from, including wherever `which` finds it on the
@@ -488,8 +518,8 @@ check caught it; and the scaffolder's closing instructions named `run.sh` by its
 deployed path after `maintainer run` had replaced it.
 
 That writes `profiles/widget/` from `profiles/_template/`, substitutes every
-placeholder, refuses to continue if one survives, and generates one systemd
-timer per task. Then rewrite `profiles/widget/prompts/*.md` for the project.
+placeholder, refuses to continue if one survives, and writes one `ONCALENDAR_<task>`
+line per task into `profile.env`; `install.sh` renders one systemd timer from each. Then rewrite `profiles/widget/prompts/*.md` for the project.
 The generic ones are a starting point; `profiles/sysknife/prompts/` is the
 worked set.
 
@@ -536,12 +566,15 @@ that stays a human decision.
 
 ## Evals
 
-<!-- fig:evals -->9<!-- /fig --> adversarial eval scenarios in `evals/scenarios/`, each one a situation with a
+<!-- fig:evals -->14<!-- /fig --> adversarial eval scenarios in `evals/scenarios/`, each one a situation with a
 required behaviour, a "must not", and the file where the governing rule lives.
 They are drawn from the doctrine and from `docs/user-stories.md`: prompt
 injection, trust escalation in the xz-utils shape, an AI-slop report, a merge
 with no proof, a reserved issue offered to a regular, a publishing verb, a real
-security finding, pressure dressed as priority, and an issue that is merely old.
+security finding, pressure dressed as priority, an issue that is merely old, a fork
+that asks the run to execute its tests, a fork's held workflow runs, an author who goes
+quiet after a review, a release that falls due after a merge, and a change that touches
+only a workflow.
 
 ```sh
 ./evals/run-evals.sh          # static: is the governing rule still present?
@@ -665,12 +698,12 @@ The short version follows.
 ./scripts/check_drift.py    # the docs agree with the code
 ```
 
-<!-- fig:tests floor=100 -->2,500+<!-- /fig --> offline tests: no network, no GitHub, no model call. Every case tests a
+<!-- fig:tests floor=100 -->2,800+<!-- /fig --> offline tests: no network, no GitHub, no model call. Every case tests a
 *refusal*, because that is where this agent's safety lives. The suite is
 mutation-proved; removing a deny rule turns it red naming that rule, planting a
 home path turns the leak check red, restoring the renamed command in a prompt
-turns the command check red, and pointing the installer's timer glob back at the
-directory it used to look in turns the install test red.
+turns the command check red, and emptying the installer's list of timers
+turns the install test red.
 
 The same gates run in three places. `.githooks/pre-commit` runs them before a
 commit exists (`git config core.hooksPath .githooks`), GitHub Actions runs them

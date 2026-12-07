@@ -113,10 +113,14 @@ So merging is gated on a **verification receipt**, not on a green board:
 
 1. Somebody, human or agent, mutates the guard and watches it go red.
 2. That is recorded against the pull request and its head SHA.
-3. `maintainer-merge merge <pr>` refuses unless a receipt exists, the review is
-   `APPROVED`, the board has zero failing **and zero pending** checks, the
-   authenticated account owns the repository, and **no production or CI file has
-   changed since the head the receipt names**.
+3. `maintainer-merge merge <pr>` refuses unless a receipt exists, the gate
+   account approved the head (or the pull request is the gate account's own,
+   labelled `ready-to-merge`, on a branch only the gate account pushed to, with a
+   receipt earned at its head, and its base asks for no review, or exempts the
+   account as an admin and has no other rule `--admin` would skip), the board has
+   zero failing **and zero pending** checks, the authenticated account owns the
+   repository, and **no production or CI file has changed since the head the
+   receipt names**.
 
 That last condition is the one carrying the weight. A rebase may move tests,
 docs and the evidence artifact; if it moved anything the profile lists in
@@ -141,10 +145,13 @@ A first-time contributor's fork holds its workflow runs at `action_required`, an
 agent may release them through one verb: `maintainer-merge approve-runs <pr> <sha>`
 (issue 316, 2026-11-30). A run executes the workflow code of the head it belongs to,
 so the approval is a decision about what a stranger's change can run. The verb makes
-it only where the profile turns it on (`APPROVE_RUNS=1`, sysknife), only for the head
-the agent read, and only when no changed file or renamed-from path is under `.github/`
-or on the profile's list of paths that decide what a build executes. A fact it cannot
-read refuses, the run list has to add up to `total_count`, and a POST is not reported
+it only where the profile turns it on (`APPROVE_RUNS=1`: sysknife, and magent and
+mojo-dllm since issue 333), only for the head the agent read, and only when no changed
+file or renamed-from path is under `.github/` or on the profile's list of paths that
+decide what a build executes. It also reads three facts of the base branch at that call:
+no workflow names `pull_request_target` or `workflow_run`, every workflow declares a
+top-level `permissions:` block, and the default workflow token is read-only. A fact it
+cannot read refuses, the run list has to add up to `total_count`, and a POST is not reported
 until the runs are read back past `action_required`. The raw endpoint stays in every
 deny wall, so the verb is the agent's only path to an approval and the maintainer's
 click is unchanged.

@@ -1,0 +1,6 @@
+
+# When each task fires: systemd OnCalendar specs, separated by semicolons. ./install.sh
+# writes one timer per task from these lines. The real cadence is MIN_HOURS_<task> above,
+# which run.sh enforces on every platform.
+ONCALENDAR_review="*-*-* 09:17:00"
+ONCALENDAR_issues="*-*-* 10:17:00"

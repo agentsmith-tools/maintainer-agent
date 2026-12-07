@@ -41,8 +41,8 @@ P = "crates/mx-ports/src/"
 # id, file, old text (exactly once), new text, what it breaks
 MUTANTS = [
     ("M01", R + "cadence.rs", "    if last > now {", "    if false {", "D12 undone: a stamp from the future skips the run"),
-    ("M02", R + "cadence.rs", "if age_hours < min_hours {", "if age_hours <= min_hours {", "a stamp exactly as old as the minimum skips"),
-    ("M03", R + "cadence.rs", "let age_hours = (now - last) / SECONDS_PER_HOUR;", "let age_hours = (now - last + 3599) / SECONDS_PER_HOUR;", "the age rounds up instead of down"),
+    ("M02", R + "cadence.rs", "    if age >= min_secs || age.saturating_add(facts.tolerance) >= min_secs {", "    if age > min_secs || age.saturating_add(facts.tolerance) > min_secs {", "a stamp exactly as old as the minimum skips"),
+    ("M03", R + "cadence.rs", "Decision::Skip { age_hours: age / SECONDS_PER_HOUR, min_hours }", "Decision::Skip { age_hours: (age + 3599) / SECONDS_PER_HOUR, min_hours }", "the age rounds up instead of down"),
     ("M04", R + "cadence.rs", "    if facts.forced {", "    if false {", "MAINTAINER_FORCE=1 does not force"),
     ("M05", R + "cadence.rs", "        return Decision::Refuse { min_hours: facts.min_hours.clone() };", "        return Decision::Run;", "D11 undone: a minimum that is not a number runs"),
     ("M06", R + "cadence.rs", "Some(b'-') => (true, &trimmed[1..]),", "Some(b'-') => (false, &trimmed[1..]),", "a negative minimum reads as positive"),
@@ -68,7 +68,7 @@ MUTANTS = [
     ("M26", R + "pass.rs", "|| byte == b'_')", "|| byte == b'_' || byte == b'-')", "a hyphenated task passes the model lookup"),
     ("M27", R + "pass.rs", "            self.gate(None)?;", "            let _ = self.gate(None);", "the first cadence gate does not skip"),
     ("M28", R + "pass/locked.rs", 'self.gate(Some("after waiting for the lock"))?;', 'let _ = self.gate(Some("after waiting for the lock"));', "the second cadence gate does not skip"),
-    ("M29", R + "pass/locked.rs", "        self.write_lease();\n        self.confirm_account()?;\n        self.pin_token()?;\n", "        self.confirm_account()?;\n        self.pin_token()?;\n        self.write_lease();\n", "the lease is written after the pin instead of before the identity"),
+    ("M29", R + "pass/locked.rs", "        self.write_lease();\n        // The host slot, after the profile lock and the lease, so `maintainer status` already\n        // names the run that waits for one. Then the disk floor, read now and not before the\n        // wait: a run that queued for an hour decides on the disk of the moment it would start\n        // spending (magent#361).\n        self.take_host_slot()?;\n        self.disk_floor()?;\n        self.confirm_account()?;\n        self.pin_token()?;\n", "        self.take_host_slot()?;\n        self.disk_floor()?;\n        self.confirm_account()?;\n        self.pin_token()?;\n        self.write_lease();\n", "the lease is written after the pin instead of before the slot and the identity"),
     ("M30", R + "pass/locked.rs", "        self.arm_scrub_trap(&token);\n", "", "the exit scrub is never armed"),
     ("M31", R + "pass/locked.rs", "if !identity::token_can_be_scrubbed(&token) {", "if false {", "D15 undone: a short token runs"),
     ("M32", R + "pass/locked.rs", '        self.export("GH_TOKEN", &token);\n', "", "the token is never pinned into GH_TOKEN"),
@@ -115,7 +115,7 @@ MUTANTS = [
     ("M81", R + "trap.rs", "const FATAL: [i32; 6] = [SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM];", "const FATAL: [i32; 5] = [SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2];", "SIGALRM is not handled"),
     ("M82", R + "trap.rs", "            drop(emulate_default_handler(signal));\n", "", "the process exits with 128 + n instead of dying of the signal"),
     ("M83", R + "exec.rs", "pub const CALL_TIMEOUT: Duration = Duration::from_hours(3);", "pub const CALL_TIMEOUT: Duration = Duration::from_hours(30);", "one call may run for 30 hours"),
-    ("M84", P + "real_pipe.rs", "        let deadline = Instant::now() + spec.timeout;", "        let deadline = Instant::now() + spec.timeout * 2;", "the deadline is doubled"),
+    ("M84", P + "real_pipe.rs", "        let deadline = Deadline::after(spec.timeout);", "        let deadline = Deadline::after(spec.timeout.saturating_mul(2));", "the deadline is doubled"),
     ("M85", R + "pass/setup.rs", 'format!("{home}/.local/bin:{home}/.cargo/bin:{old}")', 'format!("{home}/.cargo/bin:{home}/.local/bin:{old}")', "the cargo bin comes before the local bin on PATH"),
     ("M86", R + "pass/close.rs", 'self.var_or("PROSE_STYLE", "stop-slop") != "raw"', 'self.var_or("PROSE_STYLE", "stop-slop").to_lowercase() != "raw"', "RAW counts as raw"),
     ("M87", R + "exec.rs", "    text.trim_end_matches('\\n').to_string()", "    text.trim_end().to_string()", "command substitution strips trailing blanks too"),
@@ -129,6 +129,68 @@ MUTANTS = [
     ("M58", P + "real_pipe.rs", "OpenOptions::new().create(true).append(true).open(path)", "OpenOptions::new().create(true).write(true).truncate(true).open(path)", "an appended file is truncated"),
     ("M59", P + "real_pipe.rs", '.env("LC_ALL", plain_locale(self.locale.as_deref()));', '.env("LC_ALL", "C");', "the locale of the caller is not passed"),
     ("M60", P + "real_pipe.rs", "        command.arg0(name).args(&stage.argv.as_slice()[1..]).env_clear();", "        command.arg0(name).args(&stage.argv.as_slice()[1..]);", "a stage inherits the whole environment"),
+    # magent#361: the cadence gate in seconds, the host slot, the disk floor, the catch-up spread and the second failure file.
+    ("M91", R + "cadence.rs", "    if age >= min_secs || age.saturating_add(facts.tolerance) >= min_secs {", "    if age / SECONDS_PER_HOUR >= min_hours {", "the gate compares whole hours again, so a 2 h minimum skips at 1 h 56 m"),
+    ("M92", R + "cadence.rs", "age.saturating_add(facts.tolerance) >= min_secs", "age >= min_secs", "the timer's tolerance is ignored"),
+    ("M93", R + "limits.rs", "    jitter.0.saturating_add(jitter.1.unwrap_or(0))\n}\n\n/// Whether a start", "    jitter.0\n}\n\n/// Whether a start", "the gate counts the delay and not the accuracy"),
+    ("M94", R + "limits.rs", "pub const DEFAULT_ACCURACY_SECONDS: i64 = 60;", "pub const DEFAULT_ACCURACY_SECONDS: i64 = 0;", "an unreadable accuracy counts as 0 for the catch-up, not systemd's 60 s"),
+    ("M95", R + "limits.rs", "    late > jitter.0.saturating_add(jitter.1.unwrap_or(DEFAULT_ACCURACY_SECONDS))", "    late >= jitter.0.saturating_add(jitter.1.unwrap_or(DEFAULT_ACCURACY_SECONDS))", "a start exactly on the jitter is a catch-up"),
+    ("M96", R + "pass/host_limits.rs", "            if self.flock_slot(&[\"-n\"]) {\n                return Ok(());", "            if self.flock_slot(&[\"-n\"]) {\n                self.host_slot = None;\n                return Ok(());", "the slot is released the moment it is taken"),
+    ("M97", R + "pass/host_limits.rs", "        self.disk_floor_one(\"the state directory\", &state, min_free_gib)?;", "        self.disk_floor_one(\"the state directory\", Path::new(\"/\"), min_free_gib)?;", "the floor of the state directory is read on /"),
+    ("M98", R + "pass/host_limits.rs", "self.shell_value(\"TMPDIR\").unwrap_or_else(|| \"/tmp\".to_string())", "\"/tmp\".to_string()", "the floor is read on /tmp whatever TMPDIR says"),
+    ("M99", R + "limits.rs", "    u128::from(avail_kib) >= u128::from(min_free_gib) * KIB_PER_GIB", "    u128::from(avail_kib) > u128::from(min_free_gib) * KIB_PER_GIB", "exactly MIN_FREE_GIB free stops the run"),
+    ("M100", R + "limits.rs", "pub const KIB_PER_GIB: u128 = 1_048_576;", "pub const KIB_PER_GIB: u128 = 1_000_000;", "a GiB is a million KiB"),
+    ("M101", R + "pass/setup.rs", "        if !self.show {\n            self.host_limits_check()?;\n        }\n", "", "the host limits are never checked"),
+    ("M102", R + "pass/setup.rs", "        if !self.show {\n            self.host_limits_check()?;\n        }\n", "        self.host_limits_check()?;\n", "a preview checks the host limits"),
+    ("M103", R + "pass/locked.rs", "        self.disk_floor()?;\n", "", "the disk floor is never read"),
+    ("M104", R + "pass/locked.rs", "        self.take_host_slot()?;\n", "", "no host slot is taken"),
+    ("M105", R + "pass/locked.rs", "        self.catchup_wait()?;\n", "", "a catch-up never waits"),
+    ("M106", R + "pass/host_limits.rs", "            self.lock_deadline = self.now().saturating_add(wait);", "            self.lock_deadline = self.now();", "the deadline is read as now, so the slot never waits"),
+    ("M107", R + "pass/host_limits.rs", "        let left = self.lock_deadline.saturating_sub(self.now());", "        let left = self.lock_wait.parse::<i64>().unwrap_or(0);", "the wait for the slot spends a whole LOCK_WAIT again"),
+    ("M108", R + "pass/setup.rs", "        if self.write_second_failure(&second, &line) {", "        if !line.is_empty() && false {", "the second failure file is never written"),
+    ("M109", R + "pass/setup.rs", "            .shell_value(\"XDG_RUNTIME_DIR\")\n            .or_else(|| self.shell_value(\"TMPDIR\"))", "            .shell_value(\"TMPDIR\")\n            .or_else(|| self.shell_value(\"XDG_RUNTIME_DIR\"))", "the second failure file prefers TMPDIR to the runtime directory"),
+    ("M110", R + "pass/setup.rs", "        if self.exec.capture(&[&helper, \"failed\", &task, message, &log], &[]).ok() {\n            return;\n        }", "        if false {\n            return;\n        }", "the second failure file is written even when the helper recorded the marker"),
+    ("M111", R + "limits.rs", "    u64::try_from(hash % u128::from(max_runs.max(1))).unwrap_or(0) + 1", "    u64::try_from(hash % u128::from(max_runs.max(1))).unwrap_or(0)", "the queue slot is 0-based"),
+    ("M112", R + "limits.rs", "hash % (u128::from(spread) + 1)", "hash % (u128::from(spread) + 2)", "the offset can exceed the spread"),
+    ("M113", R + "limits.rs", "(hash ^ u32::from(byte)).wrapping_mul(FNV_PRIME)", "hash.wrapping_mul(FNV_PRIME) ^ u32::from(byte)", "the hash is FNV-1, not FNV-1a"),
+    ("M114", R + "limits.rs", "    while !exists(&probe) && probe != Path::new(\"/\") && probe != Path::new(\".\") {", "    while false && !exists(&probe) && probe != Path::new(\"/\") && probe != Path::new(\".\") {", "df is asked about a path that does not exist"),
+    ("M115", R + "pass/host_limits.rs", "        for slot in 1..=max_runs {", "        for slot in 1..max_runs {", "the last slot is never tried"),
+    ("M116", R + "limits.rs", "    let avail_kib = fields.get(3).and_then(|field| digits(field));", "    let avail_kib = fields.get(2).and_then(|field| digits(field));", "the Used column is read as the free space"),
+    ("M117", R + "limits.rs", "    if rest > half || (rest == half && tenths % 2 == 1) {", "    if rest >= half {", "free space rounds half up, not half to even"),
+    ("M118", R + "limits.rs", "    if text.starts_with('0') {\n        return None;\n    }", "", "a leading zero is a whole number"),
+    ("M119", R + "limits.rs", "    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {", "    if !text.bytes().all(|byte| byte.is_ascii_digit()) {", "an empty limit is read as the largest number"),
+    ("M120", R + "pass/host_limits.rs", "            row.mount,\n            path.display()\n        ));\n        Err(Stop(75))", "            row.mount,\n            path.display()\n        ));\n        Err(Stop(1))", "a disk below the floor exits 1, not 75"),
+    ("M121", R + "pass/host_limits.rs", "self.exec.capture(&[\"df\", \"-Pk\", \"--\", &probe.to_string_lossy()], &[])", "self.exec.capture(&[\"df\", \"-k\", \"--\", &probe.to_string_lossy()], &[])", "df is not asked for the portable format"),
+    ("M122", R + "pass/host_limits.rs", "        if self.host().on_path(\"podman\") {", "        if !self.host().on_path(\"podman\") {", "the podman storage is checked only where there is no podman"),
+    ("M123", R + "pass/host_limits.rs", "            Some(dir) => PathBuf::from(dir),\n            None => {", "            Some(_) => PathBuf::from(self.exec.env.get(\"HOME\").unwrap_or_default()).join(\".local/state\"),\n            None => {", "the slots ignore XDG_RUNTIME_DIR"),
+    ("M124", R + "lock.rs", "pub const SLOT_FD: i32 = 8;", "pub const SLOT_FD: i32 = 7;", "the slot lives on descriptor 7"),
+    ("M125", R + "pass/host_limits.rs", "        // The descriptor is the slot: a slot still open would read as a taken descriptor.\n        self.host_slot = None;\n", "", "a slot still open is not released before the next is opened"),
+    ("M126", R + "pass/host_limits.rs", "            && self.flock_slot(&[\"-w\", &left.to_string()])", "            && self.flock_slot(&[\"-n\"])", "the queue for the slot does not wait"),
+    ("M127", R + "pass/setup.rs", "                self.bash_error(294, &what);\n", "", "the failure file that cannot be opened is not named"),
+    ("M128", "../lib/failure-shapes.json", '"id": "enospc",\n      "class": "needs_human",', '"id": "enospc",\n      "class": "transient",', "a full disk is classed as a cause the next slot retries"),
+    ("M129", R + "pass/host_limits.rs", "        if min_free.len() > limits::MIN_FREE_GIB_DIGITS {", "        if false && min_free.len() > limits::MIN_FREE_GIB_DIGITS {", "a floor above the cap is not refused"),
+    # the spend guard (magent#358)
+    ("B01", R + "pass/spend.rs", '        (0, "ok") | (3, "stop") => {}', '        (0, "ok") | (3, "stop") | (0, "stop") => {}', "a 0 that says stop is read as a clear"),
+    ("B02", R + "pass/spend.rs", "        if message.is_empty() {", "        if false {", "a stop with no sentence stops anyway, with nothing to record"),
+    ("B03", R + "pass/spend.rs", "    if !is_cap_shape(&cap) {", "    if false {", "an ok with no cap lets the run start uncapped"),
+    ("B04", R + "pass/spend.rs", '                self.export("MAINTAINER_RUN_BUDGET_USD", &cap);\n', "", "the cap never reaches the backend"),
+    ("B05", R + "pass/locked.rs", "        self.spend_guard()?;\n", "", "no model task asks the guard"),
+    ("B06", R + "pass/locked.rs", "        self.spend_guard()?;\n        self.write_lease();\n", "        self.write_lease();\n        self.spend_guard()?;\n", "the lease is written before the guard decides"),
+    ("B07", R + "pass.rs", "        self.judge_spend();\n", "", "no run is judged for what it spent"),
+    ("B08", R + "pass/spend.rs", "                self.record_budget_stop(&message);\n                self.cost_raise(&answer, &message);\n                Err(Stop(75))", "                self.record_budget_stop(&message);\n                self.cost_raise(&answer, &message);\n                Err(Stop(1))", "a stop exits 1 and raises the unit's failure popup"),
+    ("B09", R + "pass/spend.rs", "        Stop(78)\n", "        Stop(1)\n", "a refusal exits 1, not 78"),
+    ("B10", R + "pass/spend.rs", '        if level == "100" {', '        if level == "10" {', "the stop popup is never critical"),
+    ("B11", R + "pass/spend.rs", '        } else if !level.is_empty() && level != "none" {', "        } else if !level.is_empty() {", "an alert of none raises a popup"),
+    ("B12", R + "pass/spend.rs", '            self.append_log(&format!("{text}\\n"));\n', "", "the 80 percent text is not in the log"),
+    ("B13", R + "pass/spend.rs", "        self.tee(message);\n        self.record_failure(message);", "        self.tee(message);", "a stop leaves no failure marker"),
+    ("B14", R + "pass/spend.rs", "        self.tee(message);\n        self.record_failure(message);", "        self.record_failure(message);", "a stop is not on standard error or in the log"),
+    ("B15", R + "humanise.rs", '} else if raw.starts_with("cost guard:") {', '} else if raw.contains("cost guard:") {', "a message that merely mentions the guard gets its fix"),
+    ("B16", R + "pass/spend.rs", "        .find_map(|line| line.strip_prefix(prefix.as_str()))", "        .filter_map(|line| line.strip_prefix(prefix.as_str()))\n        .last()", "the last field wins, not the first"),
+    ("B17", R + "pass/spend.rs", '        let first = answer.lines().next().unwrap_or("");', '        let first = answer.lines().last().unwrap_or("");', "the reason is the last line, not the first"),
+    ("B18", R + "pass/spend.rs", '        if !self.host().on_path("python3") {', "        if false {", "a search path with no python3 reads the clock and asks"),
+    ("B19", R + "pass/spend.rs", "        argv.extend([self.profile.clone(), self.task.clone()]);", "        argv.extend([self.task.clone(), self.profile.clone()]);", "the guard is told the task as the profile"),
+    ("B20", R + "pass/spend.rs", '                self.cost_raise(&answer, "");\n', "", "the 80 percent alert is never raised"),
+    ("B21", R + "pass/spend.rs", "    if !std::fs::metadata(&guard).is_ok_and(|meta| meta.is_file()) {", "    if false {", "a tree with no guard script starts the run"),
 ]
 
 
@@ -188,6 +250,39 @@ def cargo_test(copy, target, timeout):
     if "Compiling mx-run" not in out and "Compiling mx-ports" not in out:
         return "NOT_REBUILT", names, passed, failed, out
     return ("RED" if failed else "GREEN"), names, passed, failed, out
+
+
+def first_failure_kind(out, name):
+    """How the named test failed: `assert` for an assertion macro, else the first line of its panic.
+
+    `assert!(cond, "message")` panics with the message alone, so the macro is read from the source
+    line the panic names, not from the text.
+    """
+    if name == "-":
+        return "-"
+    short = name.split("::")[-1]
+    match = re.search(r"^---- (?:\S*::)?%s stdout ----\n(.*?)(?=^---- |^failures:|\Z)" % re.escape(short), out, re.M | re.S)
+    if not match:
+        return "unread"
+    block = match.group(1)
+    lines = block.splitlines()
+    panic = next((i for i, line in enumerate(lines) if "panicked at" in line), None)
+    if panic is None or panic + 1 >= len(lines):
+        return "unread"
+    message = lines[panic + 1].strip()
+    if message.startswith("assertion"):
+        return "assert"
+    where = re.search(r"panicked at (\S+?):(\d+):\d+:", lines[panic])
+    if where:
+        for base in (RUST, RUST / "crates" / "mx-run", RUST / "crates" / "mx-ports"):
+            source = base / where.group(1)
+            if source.is_file():
+                text = source.read_text().splitlines()
+                at = int(where.group(2)) - 1
+                if 0 <= at < len(text) and text[at].lstrip().startswith(("assert!(", "assert_eq!(", "assert_ne!(")):
+                    return "assert"
+                break
+    return "panic: " + message[:60]
 
 
 def check_anchors():
@@ -251,16 +346,23 @@ def main():
             outcome = status
             survivors.append((mid, status))
         first = names[0] if names else "-"
-        rows.append((mid, rel.split("/")[-1], note, outcome, failed, first))
-        print("%-4s %-14s %-8s %3d red  %s  [%s]" % (mid, rel.split("/")[-1], outcome, failed, first, note), flush=True)
+        how = first_failure_kind(out, first)
+        # Put the file back from the pristine copy and compare it with the checkout's: the
+        # mutant must leave nothing behind that the next mutant, or the green control, could see.
+        shutil.copy2(pristine / "rust" / rel, path)
+        restored = "match" if sha(path) == before_hash == sha(RUST / rel) else "MISMATCH"
+        if restored != "match":
+            survivors.append((mid, "restore " + restored))
+        rows.append((mid, rel.split("/")[-1], note, outcome, failed, first, how, restored))
+        print("%-4s %-14s %-8s %3d red  %s  (%s)  restore %s  [%s]" % (mid, rel.split("/")[-1], outcome, failed, first, how, restored, note), flush=True)
     after = control("after")
     live_after = tree_hash(RUST)
     pristine_after = tree_hash(pristine)
     print()
-    print("| # | File | Mutation | Result | Tests red | First named test that went red |")
-    print("|---|---|---|---|---|---|")
-    for mid, name, note, outcome, failed, first in rows:
-        print("| %s | %s | %s | %s | %d | `%s` |" % (mid, name, note, outcome, failed, first))
+    print("| # | File | Mutation | Result | Tests red | First named test that went red | How it failed | Restore hash |")
+    print("|---|---|---|---|---|---|---|---|")
+    for mid, name, note, outcome, failed, first, how, restored in rows:
+        print("| %s | %s | %s | %s | %d | `%s` | %s | %s |" % (mid, name, note, outcome, failed, first, how, restored))
     print()
     print("mutants: %d run, %d killed, %d not killed %s" % (len(rows), killed, len(survivors), survivors))
     print("mutants: pristine control %d passed before, %d after; checkout tree hash %s; pristine copy hash %s"

@@ -10,10 +10,12 @@ use crate::console::{Console, Exit, Flow};
 use crate::env::Env;
 use crate::machine::{Machine, glob_children};
 use crate::plan::{Cmd, Layout, OnFail, Plan, RustProgram, Step};
+use crate::timers;
 use crate::tools::{self, COMMAND, QUICK};
 use crate::util::{basename, cat, parent_name, raw};
 use mx_ports::Proc;
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 /// What touches the machine.
 pub trait Sink {
@@ -31,6 +33,17 @@ pub trait Sink {
     fn swap(&mut self, program: &RustProgram, con: &mut Console) -> Flow;
     /// The stamp of a Rust install.
     fn write_rust_stamp(&mut self, programs: &[RustProgram], con: &mut Console) -> Flow;
+    /// A timer file, written from the schedule its profile gives the task.
+    fn write_timer(
+        &mut self,
+        path: &Path,
+        profile: &OsStr,
+        task: &[u8],
+        specs: &[u8],
+        con: &mut Console,
+    ) -> Flow;
+    /// Stops the timer of a task that is no longer listed, when there is a user session to ask.
+    fn disable_stale(&mut self, name: &OsStr, con: &mut Console) -> Flow;
 }
 
 /// Performs `plan`. Returns the status the program ends with.
@@ -55,11 +68,15 @@ pub fn apply(plan: &Plan, sink: &mut dyn Sink, layout: &Layout, con: &mut Consol
             Step::LandingCheck => sink.landing_check(con)?,
             Step::Swap(program) => sink.swap(program, con)?,
             Step::WriteRustStamp(programs) => sink.write_rust_stamp(programs, con)?,
+            Step::WriteTimer { path, profile, task, specs } => {
+                sink.write_timer(path, profile, task, specs, con)?;
+            }
+            Step::DisableStale { name } => sink.disable_stale(name, con)?,
             Step::NoTimersEnabled => {
                 let line = cat(&[
-                    b"install.sh: --timers matched no unit files under ",
+                    b"install.sh: --timers found no task to schedule in any profile under ",
                     raw(layout.root.as_os_str()),
-                    b"/platform/linux",
+                    b"/profiles",
                 ]);
                 con.echo_err(&line)?;
                 return Err(Exit(1));
@@ -147,6 +164,28 @@ impl Sink for DrySink<'_> {
     fn write_rust_stamp(&mut self, _programs: &[RustProgram], con: &mut Console) -> Flow {
         con.say(&cat(&[b"would write ", raw(self.layout.share.as_os_str()), b"/RUST_STAMP"]))
     }
+
+    fn write_timer(
+        &mut self,
+        path: &Path,
+        profile: &OsStr,
+        task: &[u8],
+        _specs: &[u8],
+        con: &mut Console,
+    ) -> Flow {
+        con.say(&cat(&[
+            b"would: write ",
+            raw(path.as_os_str()),
+            b" from ONCALENDAR_",
+            task,
+            b" of profile ",
+            raw(profile),
+        ]))
+    }
+
+    fn disable_stale(&mut self, name: &OsStr, con: &mut Console) -> Flow {
+        con.say(&cat(&[b"would: systemctl --user disable --now ", raw(name)]))
+    }
 }
 
 /// The three commands that put a Rust build in place: save the bash original, make the
@@ -232,7 +271,7 @@ impl Sink for LiveSink<'_> {
         // file that cannot be opened ends the run before git or date is asked.
         let path = self.layout.share.join("VERSION");
         if let Err(error) = self.machine.write(&path, b"") {
-            return self.redirect_failed(con, 190, &path, &error);
+            return self.redirect_failed(con, 263, &path, &error);
         }
         let root = self.layout.root.to_string_lossy().into_owned();
         let version = self
@@ -249,7 +288,7 @@ impl Sink for LiveSink<'_> {
             }
             tools::Ran::Missing => {
                 con.echo_err(
-                    format!("{}: line 143: date: command not found", self.script()).as_bytes(),
+                    format!("{}: line 216: date: command not found", self.script()).as_bytes(),
                 )?;
                 Vec::new()
             }
@@ -268,7 +307,7 @@ impl Sink for LiveSink<'_> {
         ]);
         match self.machine.write(&path, &text) {
             Ok(()) => Ok(()),
-            Err(error) => self.redirect_failed(con, 190, &path, &error),
+            Err(error) => self.redirect_failed(con, 263, &path, &error),
         }
     }
 
@@ -279,11 +318,11 @@ impl Sink for LiveSink<'_> {
         }
         let key = match self.machine.random_hex() {
             Ok(key) => key,
-            Err(error) => return self.redirect_failed(con, 200, &path, &error),
+            Err(error) => return self.redirect_failed(con, 273, &path, &error),
         };
         // The file is mode 600 from the moment it exists; the key is never printed.
         if let Err(error) = self.machine.write_private(&path, key.as_bytes()) {
-            return self.redirect_failed(con, 200, &path, &error);
+            return self.redirect_failed(con, 273, &path, &error);
         }
         con.say(b"minted a receipt-signing key")
     }
@@ -310,7 +349,7 @@ impl Sink for LiveSink<'_> {
                 }
                 tools::Ran::Missing => {
                     con.echo_err(
-                        format!("{}: line 233: python3: command not found", self.script())
+                        format!("{}: line 306: python3: command not found", self.script())
                             .as_bytes(),
                     )?;
                     127
@@ -355,6 +394,36 @@ impl Sink for LiveSink<'_> {
             &hash.as_bytes()[..12],
             b")",
         ]))
+    }
+
+    fn write_timer(
+        &mut self,
+        path: &Path,
+        profile: &OsStr,
+        task: &[u8],
+        specs: &[u8],
+        con: &mut Console,
+    ) -> Flow {
+        // `render_timer ... > "$units/$name"` is line 344 of install.sh.
+        match self.machine.write(path, &timers::render(profile, task, specs)) {
+            Ok(()) => Ok(()),
+            Err(error) => self.redirect_failed(con, 344, path, &error),
+        }
+    }
+
+    fn disable_stale(&mut self, name: &OsStr, con: &mut Console) -> Flow {
+        // Only a live user session is asked, and what the call prints is thrown away. A
+        // refusal is said and the file goes anyway: the next install should not find it.
+        if !crate::probe::systemd_user_session(self.machine, self.proc, self.env) {
+            return Ok(());
+        }
+        let name = name.to_string_lossy().into_owned();
+        let call =
+            tools::spec(self.env, "systemctl", &["--user", "disable", "--now", &name], COMMAND);
+        if !tools::call(self.proc, &call).succeeded() {
+            con.say(format!("could not disable {name}; removing its file anyway").as_bytes())?;
+        }
+        Ok(())
     }
 
     fn write_rust_stamp(&mut self, programs: &[RustProgram], con: &mut Console) -> Flow {

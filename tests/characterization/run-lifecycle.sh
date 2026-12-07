@@ -54,17 +54,20 @@ case_success_log_order() {
     {
         printf '=== run.sh fx/review %s ===\n' "$RZ_ISO"
         printf 'maintainer=9.9.9 backend=claude model=opus log=%s\n' "$LOG"
+        printf 'cost guard: ok, this run may spend 25.00 USD (basis ceiling:0), the last 24 hours cost 0.000000 of 200.00 USD, the month 0.000000 of 2000.00 USD\n'
         printf 'gh identity: fxacct\n'
         printf 'gh identity pinned by token for the whole run: fxacct\n'
         printf '=== maintainer %s ===\nskill        fixture-skill\n' "$RZ_RUNID"
         printf 'agent says hello\n'
+        # The stub backend sends no result event, so the run has a command record and no usage record.
+        printf 'suspect: %s: no usage record\n' "$RZ_RUNID"
         printf 'finished %s\n' "$RZ_RUNID"
         printf '\n=== digest ===\ndigest-line-from-helper\n'
         printf '=== done %s ===\n' "$RZ_ISO"
     } > "$want"
     cz_expect_file_equals "$LOG" "$want" "the log"
 }
-cz_case "success: the log holds exactly the header, pin lines, helper start, agent text, finish, digest and done, in that order" case_success_log_order
+cz_case "success: the log holds exactly the header, cost guard line, pin lines, helper start, agent text, suspect line, finish, digest and done, in that order" case_success_log_order
 
 case_digest_notice() {
     setup
@@ -509,9 +512,9 @@ case_marker_fails() {
     rz_run fx review
     cz_expect_rc 1
     cz_expect_stderr "gh is authenticated as 'someone-else', not fxacct; refusing to run. See $LOG
-run.sh: could not even record the failure marker"
+run.sh: could not even record the failure marker; wrote it to $RZ_RUNTIME/maintainer-failed.log instead"
 }
-cz_case "alert: a helper that cannot record the marker adds one stderr line and the exit code stays 1" case_marker_fails
+cz_case "alert: a helper that cannot record the marker adds one stderr line naming the second place and the exit code stays 1" case_marker_fails
 
 case_marker_fails_transient() {
     setup
@@ -520,7 +523,7 @@ case_marker_fails_transient() {
     rz_run fx review
     cz_expect_rc 75
     cz_expect_stderr "another run held the lock for over 3600s, so this one never started
-run.sh: could not even record the failure marker"
+run.sh: could not even record the failure marker; wrote it to $RZ_RUNTIME/maintainer-failed.log instead"
 }
 cz_case "alert: the same marker failure on a transient alert keeps exit 75" case_marker_fails_transient
 

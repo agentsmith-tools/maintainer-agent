@@ -1,0 +1,9 @@
+{
+  "pr": 9,
+  "head": "cc5e01302bbd828fbf516fca54e1a6e12738de7c",
+  "kind": "asserted",
+  "proof": "emoji \ud83d\ude00 and \ud835\udd18 beyond the BMP",
+  "recorded_at": "2026-12-07T01:53:17.986144+00:00",
+  "recorded_by": "interop-user",
+  "signature": "b7d0fa475144705e06faead9e06bba9b63eb28b3bf32a0a8ca47398152776326"
+}

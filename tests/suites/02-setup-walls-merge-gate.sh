@@ -219,7 +219,7 @@ python3 - "$shapes" <<'PYEOF' && ok "every shape names an id, a class, a pattern
 import json, sys, re
 d = json.load(open(sys.argv[1]))
 classes = set(d["classes"])
-assert classes == {"transient", "needs_human"}, classes
+assert classes == {"transient", "needs_human", "budget"}, classes
 seen = set()
 for sh in d["shapes"]:
     for k in ("id", "class", "pattern", "means"):
@@ -228,7 +228,7 @@ for sh in d["shapes"]:
     assert sh["id"] not in seen, f"duplicate id {sh['id']}"
     seen.add(sh["id"])
     re.compile(sh["pattern"])            # it has to be a usable pattern
-    if sh["class"] == "needs_human":
+    if sh["class"] in ("needs_human", "budget"):
         assert sh.get("fix"), f"{sh['id']} tells nobody what to do"
 PYEOF
 # No number in the classifier that the table could carry instead.
@@ -525,6 +525,7 @@ make_stub gh "case \"\$*\" in
   *'auth switch'*) exit 0;;
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
+  */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"abcdef1234\"}';;
   *headRefOid*) echo abcdef1234;;
   *baseRefName*) echo main;;
   *mergeStateStatus*) echo CLEAN;;
@@ -538,6 +539,7 @@ make_stub gh "case \"\$*\" in
   *'auth switch'*) exit 0;;
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
+  */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"abcdef1234\"}';;
   *headRefOid*) echo abcdef1234;;
   *baseRefName*) echo main;;
   *mergeStateStatus*) echo CLEAN;;
@@ -557,6 +559,7 @@ make_stub gh "case \"\$*\" in
   *'auth switch'*) exit 0;;
   *'api user'*) echo testuser;;
   *reviewDecision*) echo APPROVED;;
+  */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"abcdef1234\"}';;
   *headRefOid*) echo abcdef1234;;
   *baseRefName*) echo main;;
   *mergeStateStatus*) echo CLEAN;;
@@ -646,6 +649,7 @@ gate_case() {  # $1 pr, $2 head, $3 expect-substring, $4 label
       *'auth switch'*) exit 0;;
       *'api user'*) echo testuser;;
       *reviewDecision*) echo APPROVED;;
+      */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"$2\"}';;
       *headRefOid*) echo $2;;
       *baseRefName*) echo main;;
       *mergeStateStatus*) echo CLEAN;;
@@ -672,6 +676,7 @@ ms_case() {  # $1 = mergeStateStatus, $2 = expected substring
       *'auth switch'*) exit 0;;
       *'api user'*) echo testuser;;
       *reviewDecision*) echo APPROVED;;
+      */reviews*) echo '{\"user\":{\"login\":\"testuser\"},\"state\":\"APPROVED\",\"commit_id\":\"$verified\"}';;
       *headRefOid*) echo $verified;;
       *baseRefName*) echo main;;
       *mergeStateStatus*) echo $1;;
@@ -723,6 +728,11 @@ case "$*" in
   # means a branch with no queue; the planned queue cases live in suite 11 and the
   # characterization cases, which drive the same gate with a gh that can say "queue".
   *baseRefName*) echo main; exit 0 ;;
+  # The branch protection, read for an empty reviewDecision: no file is GitHub's 404.
+  *"/protection"*)
+      if [ -f "$D/protection" ]; then cat "$D/protection"; exit 0; fi
+      echo "gh: Branch not protected (HTTP 404)" >&2; exit 1 ;;
+  *"rules/branches/"*"--jq .[]") cat "$D/rule-rows" 2>/dev/null; exit 0 ;;
   *"rules/branches/"*) cat "$D/rules" 2>/dev/null; exit 0 ;;
   *"pr view"*)
       if [ -f "$D/put-done" ]; then
@@ -756,6 +766,8 @@ ut_reset() {  # $1 = pr number, $2 = the head the receipt is for and the PR is a
     ut_pr BEHIND APPROVED contrib false false false "$h" > "$ut/d/pr.json"
     printf '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"%s"}\n' "$h" > "$ut/d/reviews"
     ut_pr BLOCKED APPROVED contrib false false false "$ut_head" > "$ut/d/after.1"
+    # A base that requires one review, so an empty reviewDecision is GitHub saying no.
+    echo '{"required_pull_request_reviews":{"required_approving_review_count":1}}' > "$ut/d/protection"
     git -C "$gr" update-ref "refs/pull/$pr/head" "$h"
     rm -rf "$MAINTAINER_STATE/leases" "$MAINTAINER_STATE/receipts/$pr.json"
     PATH="$ut_bin:$stub_dir:$PATH" bash "$mg" receipt "$pr" "$h" "mutation proved" >/dev/null 2>&1
