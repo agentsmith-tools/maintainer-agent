@@ -175,8 +175,9 @@ say "compile-fail codes: ok ($cf_n examples, each fails with the code in its tag
 # 8. the gate's tests read frozen messages, and nothing else of the bash gate. While the bash gate
 # stands, the frozen text must equal it: a run with MX_RECORD_GOLDEN=1 reads bin/maintainer-merge,
 # compares it with the golden files and fails when they differ (it never rewrites them without
-# MX_RECORD_GOLDEN_REPLACE=1). The step leaves with the bash gate, in the change that deletes it.
-out="$(cd "$ws" && MX_RECORD_GOLDEN=1 cargo test --locked --offline -p mx-gate --lib -p mx-sandbox --test bash_text 2>&1)"; rc=$?
+# MX_RECORD_GOLDEN_REPLACE=1). An ambient MX_RECORD_GOLDEN_REPLACE=1 would make the run rewrite a stale
+# golden file and pass, so the step unsets it. The step leaves with the bash gate, in the change that deletes it.
+out="$(cd "$ws" && env -u MX_RECORD_GOLDEN_REPLACE MX_RECORD_GOLDEN=1 cargo test --locked --offline -p mx-gate --lib -p mx-sandbox --test bash_text 2>&1)"; rc=$?
 if ! counts="$(tally <<<"$out")"; then fail "golden (could not read the result lines)" "$out"; fi
 read -r results passed failed ignored <<<"$counts"
 [ "$rc" = 0 ] && [ "${failed:-1}" = 0 ] \

@@ -748,7 +748,16 @@ case "$state" in ''|Z|X) echo suite=gone ;; *) echo suite=alive ;; esac
         gate = gate.display(),
         state = world.state.display(),
     );
-    run_program(&world.search, world.env(), "/bin/sh", &["-c", &script])
+    run_signal_script(&world.search, world.env(), &script)
+}
+
+/// Runs a shell script with SIGHUP, SIGINT and SIGTERM at their default action. A caller that started the
+/// test run with `nohup`, or from a job that ignores SIGHUP, hands that to every child, and a program
+/// that was started with a signal ignored keeps ignoring it, as bash does (see `trap`): the gate would
+/// then not end on the signal the test sends. The launcher resets the three before the shell starts.
+fn run_signal_script(search: &str, env: Vec<(String, String)>, script: &str) -> Run {
+    const LAUNCHER: &str = "import os, signal, sys\nfor n in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):\n    signal.signal(n, signal.SIG_DFL)\nos.execv('/bin/sh', ['sh', '-c', sys.argv[1]])";
+    run_program(search, env, "/usr/bin/python3", &["-I", "-c", LAUNCHER, script])
 }
 
 fn scratch_entries(world: &World) -> usize {
@@ -801,7 +810,7 @@ wait "$pid"; echo "rc=$?"
         gate = gate.display(),
         hang = hang.display(),
     );
-    let run = run_program(&w.search, w.env(), "/bin/sh", &["-c", &script]);
+    let run = run_signal_script(&w.search, w.env(), &script);
     assert_eq!(run.code, 0, "{run:?}");
     assert!(run.stdout.contains("rc=143\n"), "the gate must end by the signal: {run:?}");
     let calls = std::fs::read_to_string(w.root.join("helper.log")).unwrap();

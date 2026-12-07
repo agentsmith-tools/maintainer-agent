@@ -21,9 +21,10 @@ HOLD=25
 cat > "$CZ_ROOT/launch.py" <<'PY'
 import signal, subprocess, sys
 pidfile, rcfile, *argv = sys.argv[1:]
-# A background job of a shell ignores SIGINT, and the gate would inherit that: restore the default.
+# A background job of a shell ignores SIGINT, and a caller under nohup ignores SIGHUP; the gate would
+# inherit both and keep ignoring them, as bash does: restore the default of the three signals.
 child = subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL,
-                         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+                         preexec_fn=lambda: [signal.signal(n, signal.SIG_DFL) for n in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)],
                          stdout=open(pidfile + ".out", "w"), stderr=open(pidfile + ".err", "w"))
 open(pidfile, "w").write(str(child.pid))
 code = child.wait()
