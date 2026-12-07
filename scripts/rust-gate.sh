@@ -9,6 +9,9 @@
 #      the workspace lints
 #   6. the receipt interop run: the bash gate and mx-receipt write receipts and
 #      each verifies the other's (rust/crates/mx-receipt/tests/interop.sh)
+#   7. the compile_fail examples fail with the code in their tag
+#   8. the tests on a copy of the tree without the 20 bash programs the Rust
+#      programs replace: no test may read one of them
 # Each step prints one `[rust-gate]` line. Exit 0 with `no rust workspace` only
 # when rust/Cargo.toml does not exist: a missing tool or a missing file inside an
 # existing workspace is a failure, never a skip.
@@ -31,7 +34,11 @@ fail() {
 }
 
 probe=""
-cleanup() { [ -z "$probe" ] || rm -rf "$probe"; }
+unanchored=""
+cleanup() {
+    [ -z "$probe" ] || rm -rf "$probe"
+    [ -z "$unanchored" ] || rm -rf "$unanchored" "$unanchored.target"
+}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -54,20 +61,25 @@ out="$(cargo clippy --workspace --all-targets --locked -- -D warnings 2>&1)"; rc
 [ "$rc" = 0 ] || fail "clippy (exited $rc)" "$out"
 say "clippy: ok"
 
+# Sums cargo's "test result:" lines from the text on stdin: `results passed failed ignored`.
+tally() {
+    awk '
+        /^test result: / {
+            results++
+            for (i = 2; i <= NF; i++) {
+                if ($i == "passed;")  passed  += $(i - 1)
+                if ($i == "failed;")  failed  += $(i - 1)
+                if ($i == "ignored;") ignored += $(i - 1)
+            }
+        }
+        END { printf "%d %d %d %d", results, passed, failed, ignored }
+    '
+}
+
 # 3. tests. The count comes from cargo's own "test result:" lines, summed.
 out="$(cargo test --workspace --locked 2>&1)"; rc=$?
 [ "$rc" = 0 ] || fail "test (cargo test exited $rc)" "$out"
-if ! counts="$(awk '
-    /^test result: / {
-        results++
-        for (i = 2; i <= NF; i++) {
-            if ($i == "passed;")  passed  += $(i - 1)
-            if ($i == "failed;")  failed  += $(i - 1)
-            if ($i == "ignored;") ignored += $(i - 1)
-        }
-    }
-    END { printf "%d %d %d %d", results, passed, failed, ignored }
-' <<<"$out")"; then
+if ! counts="$(tally <<<"$out")"; then
     fail "test (could not read the result lines)" "$out"
 fi
 read -r results passed failed ignored <<<"$counts"
@@ -156,3 +168,77 @@ read -r cf_n cf_f <<<"$summary"
 [ "${cf_n:-0}" -gt 0 ] || fail "compile-fail codes (no summary line, so no example was checked)" "$out"
 [ "${cf_f:-1}" = 0 ] || fail "compile-fail codes ($cf_f failed)" "$out"
 say "compile-fail codes: ok ($cf_n examples, each fails with the code in its tag)"
+
+# 8. no test may read one of the 20 bash programs the Rust programs replace. A test that
+# does passes here, where the files stand, and goes red the day they are deleted. Copy the
+# tree (every file git lists, as rust/scripts/assemble-tree.sh does), delete the 20, and run
+# the workspace's tests on the copy. The list is the one in the plan of 2026-12-06 (class a).
+# It leaves with the files, in the change that deletes them.
+anchored=(
+    bin/maintainer-doctor bin/maintainer-merge bin/maintainer-repo evals/run-evals.sh install.sh
+    lib/backends/claude.sh lib/backends/codex.sh lib/backends/cursor.sh lib/backends/opencode.sh
+    lib/profile.sh lib/run.sh new-profile.sh platform/linux/alert.sh platform/linux/run-instance.sh
+    platform/macos/install-launchd.sh platform/posix/install-cron.sh scripts/check_claims.sh
+    scripts/shellcheck-sweep.sh scripts/verify-action-pins.sh tests/containment-probe.sh
+)
+# Crates whose tests still read bin/maintainer-merge. They are left out of the run on the
+# copy until their tests read frozen files, and the next step fails once they pass without
+# it, so the exclusion cannot outlive the fix. Emptying this list is the end of the ratchet.
+still_anchored=(mx-gate mx-sandbox)
+
+[ "${#anchored[@]}" = 20 ] || fail "unanchored (the list names ${#anchored[@]} files, not 20)"
+unanchored="$(mktemp -d "${TMPDIR:-/tmp}/rust-gate-unanchored.XXXXXX")" || fail "unanchored (cannot make a scratch directory)"
+listing="$unanchored.list"
+git -C "$root" ls-files -z --cached --others --exclude-standard > "$listing"; rc=$?
+[ "$rc" = 0 ] || { rm -f "$listing"; fail "unanchored (git ls-files exited $rc)"; }
+present="$unanchored.present"
+while IFS= read -r -d '' rel; do
+    if [ -f "$root/$rel" ]; then printf '%s\0' "$rel"; fi
+done < "$listing" > "$present"
+rm -f "$listing"
+[ -s "$present" ] || { rm -f "$present"; fail "unanchored (no file to copy, so there is no tree to test)"; }
+( cd "$root" && xargs -0 -a "$present" cp -a --parents -t "$unanchored" ); rc=$?
+rm -f "$present"
+[ "$rc" = 0 ] || fail "unanchored (copying the tree exited $rc)"
+# The copy builds in a target directory of its own. A test binary holds the path of the tree it
+# was built from in env!("CARGO_MANIFEST_DIR"). Built into the shared directory, the copy's binaries
+# would replace the real tree's (and point at a directory this script deletes), and the real tree's
+# would be reused here (and read the files that are not deleted, so every test would pass).
+# The touch makes every source newer than any build, so nothing is reused from elsewhere.
+find "$unanchored" -type f -exec touch {} + || fail "unanchored (cannot touch the copied files)"
+export CARGO_TARGET_DIR="$unanchored.target"
+for rel in "${anchored[@]}"; do
+    [ -f "$unanchored/$rel" ] || fail "unanchored ($rel is not in the copy, so the list of files to delete is stale)"
+    rm -f -- "$unanchored/$rel" || fail "unanchored (cannot delete $rel)"
+    [ ! -e "$unanchored/$rel" ] || fail "unanchored ($rel is still in the copy)"
+done
+# Checked again where cargo starts, apart from the loop above: a copy that still holds one of the 20
+# files would make every test that reads it pass.
+for rel in "${anchored[@]}"; do
+    [ ! -e "$unanchored/$rel" ] || fail "unanchored ($rel is present in the copy where cargo test starts)"
+done
+skip=()
+for crate in "${still_anchored[@]}"; do skip+=(--exclude "$crate"); done
+out="$(cd "$unanchored/rust" && cargo test --workspace --locked --offline --no-fail-fast "${skip[@]}" 2>&1)"; rc=$?
+if ! counts="$(tally <<<"$out")"; then fail "unanchored (could not read the result lines)" "$out"; fi
+read -r results passed failed ignored <<<"$counts"
+[ "${results:-0}" -gt 0 ] || fail "unanchored (cargo printed no 'test result:' line, so nothing ran)" "$out"
+[ "${failed:-1}" = 0 ] && [ "$rc" = 0 ] \
+    || fail "unanchored (cargo exited $rc, $failed failed: a test reads a file of the 20 that are deleted in this copy)" "$out"
+[ "${ignored:-1}" = 0 ] || fail "unanchored ($ignored ignored; an ignored test reads as green)" "$out"
+[ "${passed:-0}" -gt "$MIN_TESTS" ] || fail "unanchored (only ${passed:-0} tests ran; more than $MIN_TESTS must)" "$out"
+say "unanchored: ok ($passed passed, $failed failed, $ignored ignored, in $results test binaries, with 20 bash programs deleted)"
+
+# The crates left out above must still fail on the copy. One that passes has lost its anchor,
+# and the exclusion has to go.
+if [ "${#still_anchored[@]}" -gt 0 ]; then
+    pkgs=()
+    for crate in "${still_anchored[@]}"; do pkgs+=(-p "$crate"); done
+    out="$(cd "$unanchored/rust" && cargo test --locked --offline --no-fail-fast "${pkgs[@]}" 2>&1)"; rc=$?
+    if ! counts="$(tally <<<"$out")"; then fail "unanchored ratchet (could not read the result lines)" "$out"; fi
+    read -r results passed failed ignored <<<"$counts"
+    [ "${results:-0}" -gt 0 ] || fail "unanchored ratchet (cargo printed no 'test result:' line)" "$out"
+    [ "$rc" != 0 ] && [ "${failed:-0}" -gt 0 ] \
+        || fail "unanchored ratchet (${still_anchored[*]} pass without the 20 files, so remove them from still_anchored)" "$out"
+    say "unanchored ratchet: ok (${still_anchored[*]} still read a deleted file: $failed failed, to be fixed before the list is emptied)"
+fi

@@ -181,8 +181,8 @@ pub(crate) fn shell_quote(word: &str) -> String {
     out
 }
 
-/// `${N:?name}`: bash names its own file and the line of the read (bash 1260, 1395, 2106, 2647, 3081, 3450
-/// and 4263), so the Rust program does the same with the line of each. A change that moves those
+/// `${N:?name}`: bash names its own file and the line of the read (bash 1260, 1395, 2106, 2647, 3081, 3553
+/// and 4370), so the Rust program does the same with the line of each. A change that moves those
 /// lines of `bin/maintainer-merge` moves these numbers, and the test below, which reads them from
 /// the bash gate, fails until they move too.
 fn missing_argument(argv0: &str, args: &[String], position: u8, name: &str) -> Exit {
@@ -191,8 +191,8 @@ fn missing_argument(argv0: &str, args: &[String], position: u8, name: &str) -> E
         Some("verify-deps") => 1395,
         Some("verify" | "verify-part") => 2106,
         Some("merge") => 2647,
-        Some("approve-runs") => 3450,
-        Some("verify-workflows") => 4263,
+        Some("approve-runs") => 3553,
+        Some("verify-workflows") => 4370,
         _ => 3081,
     };
     Exit { code: 1, stderr: format!("{argv0}: line {line}: {position}: {name}\n") }

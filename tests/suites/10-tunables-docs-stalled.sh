@@ -352,14 +352,16 @@ python3 "$chk" --root "$root" --only repo-names >"$stub_dir/chk.out" 2>&1 \
     || bad "bin/ or lib/ carries a name: $(head -3 "$stub_dir/chk.out" | tr '\n' ' ' | cut -c1-200)"
 # The checker must bite: plant one name in code and one in a comment.
 cm="$stub_dir/driftroot"; rm -rf "$cm"; mkdir -p "$cm"; cp -r "$root/bin" "$root/lib" "$root/profiles" "$cm/"
-printf '# sysknife#1 is cited here, in a comment, which is allowed\n' >> "$cm/lib/run.sh"
+# The scanned file is one the case writes itself, so the case reads no shipped bash program.
+printf '#!/usr/bin/env bash\n' > "$cm/bin/zz-probe"
+printf '# sysknife#1 is cited here, in a comment, which is allowed\n' >> "$cm/bin/zz-probe"
 python3 "$chk" --root "$cm" --only repo-names >/dev/null 2>&1 \
     && ok "a repository named in a comment is allowed" || bad "the checker rejects a comment"
-printf 'echo sysknife\n' >> "$cm/lib/run.sh"
+printf 'echo sysknife\n' >> "$cm/bin/zz-probe"
 python3 "$chk" --root "$cm" --only repo-names >"$stub_dir/chk.out" 2>&1 \
     && bad "the checker passed a bash line that echoes a project name" \
     || ok "the checker fails on a project name in a bash line"
-cp "$root/lib/run.sh" "$cm/lib/run.sh"
+rm "$cm/bin/zz-probe"
 printf 'x = "lacs-project/sysknife"\n' >> "$cm/bin/maintainer"
 python3 "$chk" --root "$cm" --only repo-names >/dev/null 2>&1 \
     && bad "the checker passed a python string that names a repository" \
@@ -444,8 +446,17 @@ for name in cli-verbs config-docs env-vars spend-limits doc-paths readme-counts 
     sc_end; fi
 done
 dr="$stub_dir/driftdocs"
+# The three Rust files check_drift.py and render_figures.py read: the usage lines of the two dispatchers
+# and the list of backends.
+copy_rust_sources() {
+    local dest="$1" f
+    for f in rust/crates/mx-gate/src/cli.rs rust/crates/mx-repo/src/lib.rs rust/crates/mx-backends/src/lib.rs; do
+        mkdir -p "$dest/$(dirname "$f")"; cp "$root/$f" "$dest/$f"
+    done
+}
 drift_fresh() { rm -rf "$dr"; mkdir -p "$dr"
     cp -r "$root/bin" "$root/lib" "$root/docs" "$root/profiles" "$root/scripts" "$root/platform" "$dr/"
+    copy_rust_sources "$dr"
     cp "$root/README.md" "$root/CONTRIBUTING.md" "$root/CHANGELOG.md" "$root/install.sh" "$root/new-profile.sh" "$dr/"
     drift_pristine="$(drift_sum)"; }
 drift_sum() { (cd "$dr" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum); }
@@ -481,6 +492,14 @@ drift_fresh; sed -i 's/^| `maintainer gc \[--dry-run\]` |/| `maintainer frobnica
 drift_bites cli-verbs 'frobnicate' "a command the docs describe and the code does not have is caught"
 drift_fresh; sed -i 's/^| `maintainer-merge show \[pr\]` |/| `maintainer-merge frob <pr>` | invented |\n&/' "$dr/docs/cli.md"
 drift_bites cli-verbs 'maintainer-merge frob' "a maintainer-merge row the dispatcher does not take is caught"
+drift_fresh; sed -i 's/const USAGE: &str =/const USAGEX: \&str =/' "$dr/rust/crates/mx-repo/src/lib.rs"
+drift_bites cli-verbs 'found no .usage: maintainer-repo' "a dispatcher whose usage constant cannot be found fails closed"
+drift_fresh; rm "$dr/rust/crates/mx-gate/src/cli.rs"
+drift_bites cli-verbs 'could not read rust/crates/mx-gate/src/cli.rs' "an unreadable dispatcher source fails closed"
+drift_fresh; sed -i 's/|show \[pr\]}/}/' "$dr/rust/crates/mx-gate/src/cli.rs"
+drift_bites cli-verbs 'documents .maintainer-merge show.' "a verb the usage line dropped, which the docs still list, is caught"
+drift_fresh; sed -i 's/|release-check|/|release-checkx|/' "$dr/rust/crates/mx-repo/src/lib.rs"
+drift_bites cli-verbs 'release-checkx.*no match arm' "a usage verb with no match arm is caught"
 drift_fresh; sed -i 's/        raise SystemExit(0)$/        raise SystemExit(1)/' "$dr/bin/maintainer"
 drift_bites cli-verbs 'exits 1' "a --help that exits non-zero is caught"
 drift_fresh; sed -i 's/^| `MAINTAINER_NOTIFY` |/| `MAINTAINER_NOTIFYX` |/' "$dr/docs/configuration.md"
@@ -506,8 +525,8 @@ drift_bites doc-paths 'nonexistent-page' "a docs/*.md path named in code that do
 drift_fresh; rm "$dr/docs/release.md"
 drift_bites doc-paths 'release.md' "deleting a doc the code points at is caught"
 drift_fresh; sed -i 's/\(<!-- fig:backends -->\)[^<]*/\13/' "$dr/README.md"
-drift_bites readme-counts 'backends' "a README backend count that disagrees with lib/backends is caught"
-drift_fresh; cp "$dr/lib/backends/codex.sh" "$dr/lib/backends/zz.sh"
+drift_bites readme-counts 'backends' "a README backend count that disagrees with mx-backends is caught"
+drift_fresh; sed -i 's|^\( *\)"opencode" => Some(Box::new(opencode::Opencode)),|&\n\1"zz" => Some(Box::new(zz::Zz)),|' "$dr/rust/crates/mx-backends/src/lib.rs"
 drift_bites readme-counts 'backends' "adding a backend without updating the README is caught"
 drift_fresh; sed -i 's/\(<!-- fig:lessons[^>]*-->\)[^<]*/\125+/' "$dr/README.md"
 drift_bites readme-counts 'lessons' "a README lesson count that disagrees with docs/lessons.md is caught"
@@ -566,6 +585,7 @@ fg="$stub_dir/figs"
 fig_sum() { (cd "$fg" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum); }
 fig_fresh() { rm -rf "$fg"; mkdir -p "$fg"
     cp -r "$root/bin" "$root/lib" "$root/docs" "$root/profiles" "$root/scripts" "$root/evals" "$fg/"
+    copy_rust_sources "$fg"
     cp "$root/README.md" "$root/CONTRIBUTING.md" "$root/CHANGELOG.md" "$fg/"
     # The copy's test count is pinned to the 1,300 band, so these cases measure
     # the renderer and not how big the real suite is today. Copied as it stood,
@@ -650,8 +670,10 @@ fig_bites 'roadmap.md:[0-9]+.*code fence' "a marker inside a tilde fence is refu
 # stripped only two files.
 fig_fresh; (cd "$fg" && sed -i 's/<!-- fig:[^>]*-->\([^<]*\)<!-- \/fig -->/\1/g' README.md CONTRIBUTING.md docs/*.md)
 fig_bites 'no figure markers' "a tree with no markers at all is refused, not passed"
-fig_fresh; rm -rf "$fg/lib/backends"
+fig_fresh; rm "$fg/rust/crates/mx-backends/src/lib.rs"
 fig_bites 'backends.*(cannot read|unreadable)' "an unreadable backends source fails closed"
+fig_fresh; sed -i 's|^\( *\)"\([a-z]*\)" => Some(Box::new(|\1"\2" => None::<Box<dyn Backend>>, // (|' "$fg/rust/crates/mx-backends/src/lib.rs"
+fig_bites 'backends.*(cannot read|unreadable)' "a backend list with no backend arm fails closed, so a count of zero is refused"
 fig_fresh; rm -rf "$fg/evals/scenarios"
 fig_bites 'evals.*(cannot read|unreadable)' "an unreadable eval source fails closed"
 fig_fresh; : > "$fg/docs/lessons.md"

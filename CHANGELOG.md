@@ -71,6 +71,24 @@ middle digit.
   profiles define and holds `CATCHUP_SPREAD_SECONDS` at or above the queue (timers x 513 s / `HOST_MAX_RUNS`)
   and below `TimeoutStartSec` once `LOCK_WAIT` is added: 14 timers fit, a 15th does not.
 
+- **The magent and mojo-dllm profiles approve a first-time contributor's workflow runs, and `approve-runs` checks the base branch first.** ([#333](https://github.com/agentsmith-tools/maintainer-agent/issues/333))
+  Only the sysknife profile set `APPROVE_RUNS`, so a fork pull request to either other repository waited for a
+  person until the next look. Before it lists a run, `maintainer-merge approve-runs` now reads three facts of
+  the base branch at that call, and a repository that fails one is refused even when no run waits. No workflow
+  file under `.github/workflows` may name `pull_request_target` or `workflow_run` (a text match in any letter case,
+  so a comment trips it). Every workflow file must start a line with `permissions:` in column 0, so a block inside
+  a job does not count. The default workflow token (`actions/permissions/workflow`) must be `read`. A listing that
+  cannot be read or holds no workflow file, an entry that is not a plain file, a file that cannot be read and a
+  setting that is neither `read` nor `write` refuse with exit 3 and name what could not be read. The Rust gate
+  does the same, and the shared characterization table and the differential scenarios hold one row for each
+  fact that flips an approval to a refusal and for each unreadable answer.
+  `maintainer-doctor` reports the same three facts of main for every profile that sets `APPROVE_RUNS=1`,
+  sysknife included, one line each. A failed or unreadable fact is a warning, because the verb refuses and nothing
+  else breaks. Both profiles set `APPROVE_RUNS=1` and an `APPROVE_RUNS_DENY_GLOBS` that keeps the default whole and
+  adds what the profile's own tree builds and runs around the tests; each `profile.env` carries the derivation and
+  the date the three facts were read (2026-12-06: 6 workflows for magent, 4 for mojo-dllm, default token `read`
+  in both). The two review prompts no longer tell the run that the verb refuses every pull request.
+
 - **A spend limit per run, per day and per month.** ([#358](https://github.com/agentsmith-tools/maintainer-agent/issues/358))
   Nothing bounded what an unattended pass could spend, and a run that made no model call read the same as a
   cheap one. `lib/run.sh` now asks `scripts/cost-guard.py` before every model task. The guard sums
@@ -257,6 +275,14 @@ middle digit.
   characterization cases and the Rust tests, with no row that only one language runs.
 
 ### Fixed
+
+- **A commit runs the offline suite once, and a commit that only concludes a merge runs no hook.**
+  The pre-commit hook ran `tests/run-tests.sh` as its own step and again inside `scripts/check_claims.sh`,
+  which already fails with the first failing cases when the suite is red and counts its cases, so every
+  commit paid for the suite twice under the machine-wide lock. The separate step is gone and `check_claims.sh`
+  runs at nice 15. A commit that concludes `git merge` skips the hook: its parents were gated when they
+  landed and CI runs every gate on the merged tree of the pull request. Four worktrees committing in turn
+  waited about half an hour per commit in the lock queue.
 
 - **The Rust gate names the bash line of a missing argument again.** `missing_argument` held the line numbers
   of an older `bin/maintainer-merge` (406, 465, 1242, 1783 and 2155), and the generated differential showed

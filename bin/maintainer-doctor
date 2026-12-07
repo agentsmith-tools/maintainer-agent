@@ -282,6 +282,129 @@ for w, r in sorted(latest.items()):
     fi
 fi
 
+# Issue 333: a profile that sets APPROVE_RUNS=1 lets `maintainer-merge approve-runs` approve a first-time
+# contributor's workflow runs, which is safe only while three facts of the base branch hold: no workflow file
+# names `pull_request_target` or `workflow_run`, every workflow file has a top-level `permissions:` block, and the
+# default workflow token is read-only. The verb reads them at every call and refuses when one fails. This reads
+# them once, for main, and reports each, so a repository that changed under the profile shows before a pull
+# request waits on it. A failed or unreadable fact is a warning, because the verb refuses and nothing breaks; an
+# ok line is printed only for a fact that was read in every file it covers. The three programs are the verb's,
+# copied byte for byte (tests/suites/12-approve-runs.sh compares them).
+DOCTOR_PY_PRELUDE='
+import json, re, sys
+
+def esc(s, n=120):
+    out = []
+    for c in str(s):
+        o = ord(c)
+        if 0x20 <= o < 0x7f and c != "\\":
+            out.append(c)
+        elif o < 0x100:
+            out.append("\\x%02x" % o)
+        elif o < 0x10000:
+            out.append("\\u%04x" % o)
+        else:
+            out.append("\\U%08x" % o)
+    t = "".join(out)
+    return t if len(t) <= n else t[:n] + "..."
+'
+APPROVE_PY_WFLIST='
+try:
+    items = json.loads(sys.stdin.read())
+    if not isinstance(items, list):
+        raise ValueError("not a list")
+    rows = []
+    for it in items:
+        if not isinstance(it, dict) or not isinstance(it["name"], str) or not isinstance(it["type"], str):
+            raise ValueError("not an entry")
+        rows.append((it["name"], it["type"]))
+except Exception:
+    sys.exit(1)
+rows.sort()
+names = []
+for n, t in rows:
+    if not re.search(r"\.ya?ml\Z", n, re.I | re.A):
+        continue
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", n):
+        print("bad=" + esc(n)); print("why=its name is not a plain file name"); sys.exit(4)
+    if t != "file":
+        print("bad=" + esc(n)); print("why=its type is %s, not file" % esc(t, 30)); sys.exit(4)
+    names.append(n)
+if not names:
+    sys.exit(5)
+for n in names:
+    print("wf=" + n)
+'
+APPROVE_PY_WFCHECK='
+data = sys.stdin.buffer.read()
+low = data.lower()
+for w in (b"pull_request_target", b"workflow_run"):
+    if w in low:
+        print(w.decode()); sys.exit(3)
+if not re.search(rb"(?m)^permissions:(?:[ \t\r]|$)", data):
+    sys.exit(4)
+'
+APPROVE_PY_TOKEN='
+try:
+    v = json.loads(sys.stdin.read())["default_workflow_permissions"]
+except Exception:
+    sys.exit(1)
+sys.exit(0 if v == "read" else 3 if v == "write" else 1)
+'
+if [ "${APPROVE_RUNS:-0}" = 1 ] && [ -n "${REPO_SLUG:-}" ] && command -v gh >/dev/null; then
+    _aw_unread() { yellow "approve-runs: could not read $1, so whether the verb can approve a run is unknown" "$2"; }
+    _aw_dir=".github/workflows"
+    _aw_listing="repos/$REPO_SLUG/contents/$_aw_dir?ref=main"
+    _aw_rc=0
+    if _aw_json="$(gh api "$_aw_listing" 2>/dev/null)"; then
+        _aw_out="$(python3 -I -c "${DOCTOR_PY_PRELUDE}${APPROVE_PY_WFLIST}" <<<"$_aw_json" 2>/dev/null)" || _aw_rc=$?
+    else _aw_rc=1; fi
+    case "$_aw_rc" in
+        0) ;;
+        4) _aw_unread "$_aw_dir/$(sed -n 's/^bad=//p' <<<"$_aw_out") on main ($(sed -n 's/^why=//p' <<<"$_aw_out"))" "gh api $_aw_listing" ;;
+        5) _aw_unread "a workflow file in $_aw_dir on main of $REPO_SLUG (it lists none)" "gh api $_aw_listing" ;;
+        *) _aw_unread "the list of workflow files of $REPO_SLUG on main ($_aw_dir)" "gh api $_aw_listing" ;;
+    esac
+    if [ "$_aw_rc" = 0 ]; then
+        _aw_read=0; _aw_trigger=0; _aw_noperm=0; _aw_unreadable=0
+        while IFS= read -r _aw_name; do
+            [ -n "$_aw_name" ] || continue
+            _aw_file="$_aw_dir/$_aw_name"
+            _aw_path="repos/$REPO_SLUG/contents/$_aw_file?ref=main"
+            if ! _aw_json="$(gh api -H "Accept: application/vnd.github.raw+json" "$_aw_path" 2>/dev/null)"; then
+                _aw_unread "$_aw_file on main" "gh api $_aw_path"; _aw_unreadable=1; continue
+            fi
+            _aw_rc=0; _aw_word="$(python3 -I -c "${DOCTOR_PY_PRELUDE}${APPROVE_PY_WFCHECK}" <<<"$_aw_json" 2>/dev/null)" || _aw_rc=$?
+            case "$_aw_rc" in
+                0) _aw_read=$((_aw_read+1)) ;;
+                3) yellow "approve-runs: $_aw_file on main names $_aw_word, so the verb refuses every pull request" \
+                          "remove that trigger from the workflow; the verb stays refused while one workflow names it"
+                   _aw_trigger=1 ;;
+                4) yellow "approve-runs: $_aw_file on main has no top-level permissions: block, so the verb refuses every pull request" \
+                          "add a top-level permissions: block to that workflow"
+                   _aw_noperm=1; _aw_read=$((_aw_read+1)) ;;
+                *) _aw_unread "$_aw_file on main" "gh api $_aw_path"; _aw_unreadable=1 ;;
+            esac
+        done <<<"$(sed -n 's/^wf=//p' <<<"$_aw_out")"
+        if [ "$_aw_trigger$_aw_unreadable" = 00 ]; then
+            green "approve-runs: no workflow file on main of $REPO_SLUG names pull_request_target or workflow_run ($_aw_read read)"
+            [ "$_aw_noperm" = 0 ] \
+                && green "approve-runs: every workflow file on main of $REPO_SLUG has a top-level permissions: block ($_aw_read read)"
+        fi
+    fi
+    _aw_token="repos/$REPO_SLUG/actions/permissions/workflow"
+    _aw_rc=0
+    if _aw_json="$(gh api "$_aw_token" 2>/dev/null)"; then
+        python3 -I -c "${DOCTOR_PY_PRELUDE}${APPROVE_PY_TOKEN}" <<<"$_aw_json" >/dev/null 2>&1 || _aw_rc=$?
+    else _aw_rc=1; fi
+    case "$_aw_rc" in
+        0) green "approve-runs: the default workflow token of $REPO_SLUG is read-only" ;;
+        3) yellow "approve-runs: the default workflow token of $REPO_SLUG is write, so the verb refuses every pull request" \
+                  "set the default workflow permissions of $REPO_SLUG to read (Settings, Actions, General)" ;;
+        *) _aw_unread "the default workflow token of $REPO_SLUG (actions/permissions/workflow)" "gh api $_aw_token" ;;
+    esac
+fi
+
 head_ "Scheduler"
 case "$(uname -s)" in
   Linux)

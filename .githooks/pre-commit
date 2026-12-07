@@ -3,6 +3,14 @@
 # solo maintainer's gate should run before the commit exists rather than after.
 set -uo pipefail
 root="$(git rev-parse --show-toplevel)"
+# A commit that concludes a merge adds nothing a second local run could see:
+# the parents were gated when they landed, and CI runs every gate on the merged
+# tree of the pull request. Waiting in the machine-wide queue for it cost half
+# an hour per merge. A conflict resolution is still checked by CI.
+if [ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ]; then
+    printf '[pre-commit] merge commit: skipped, CI runs every gate on the merged tree\n'
+    exit 0
+fi
 # One gate run per machine at a time, across every worktree. The suite and the
 # linter sweep are heavy (the sweep alone peaks near 8 GB), and four commits
 # in four worktrees at once took the laptop to a global OOM. The script re-runs
@@ -31,7 +39,10 @@ step "syntax: every shell script"  bash -c '
         esac
     done
     exit $rc'
-step "offline test suite"          nice -n 15 bash "$root/tests/run-tests.sh"
+# The offline suite runs once, inside "README numbers are derived" below:
+# check_claims.sh runs it, fails with the first failing cases when it is red,
+# and counts its cases. A separate step here ran the same suite twice.
+
 # Every profile, with the ambient MAINTAINER_PROFILE cleared. git runs hooks
 # with the caller's environment, and new-profile.sh tells the adopter to export
 # that variable, so the hook once validated whichever profile happened to be
@@ -45,5 +56,5 @@ done
 step "shellcheck sweep"            nice -n 15 bash "$root/scripts/shellcheck-sweep.sh"
 step "docs match the code"          python3 "$root/scripts/check_drift.py"
 step "figures are rendered"         python3 "$root/scripts/render_figures.py" --check --no-tests
-step "README numbers are derived"  bash "$root/scripts/check_claims.sh"
+step "README numbers are derived"  nice -n 15 bash "$root/scripts/check_claims.sh"
 exit "$fail"

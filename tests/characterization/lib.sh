@@ -156,6 +156,14 @@ elif [[ "$*" =~ ^api\ repos/([^/\ ]+)/([^/\ ]+)/git/tags/([0-9a-f]+)\ --jq\  ]];
 # the answer is the file's bytes, so a case writes it without a trailing newline of its own.
 elif [[ "$*" =~ ^api\ -H\ Accept:\ application/vnd\.github\.raw\+json\ repos/[^/\ ]+/[^/\ ]+/contents/([^?\ ]+)\?ref=[0-9a-f]{40}$ ]]; then
     key="api-contents.${BASH_REMATCH[1]//\//%}"
+# The three reads of the workflow invariants of `approve-runs` (issue 333): the workflow files of the base
+# branch as a directory listing, one of them whole at that branch (answered per file name; a ref that is a
+# commit is the `verify-workflows` read above, so it is tried first), and the default workflow token
+# setting of the repository.
+elif [[ "$*" =~ ^api\ repos/[^/\ ]+/[^/\ ]+/contents/\.github/workflows\?ref=[^\ ]+$ ]]; then key="api-wfdir"
+elif [[ "$*" =~ ^api\ -H\ Accept:\ application/vnd\.github\.raw\+json\ repos/[^/\ ]+/[^/\ ]+/contents/\.github/workflows/([A-Za-z0-9._-]+)\?ref=[A-Za-z0-9._/-]+$ ]]; then
+    key="api-wf.${BASH_REMATCH[1]}"
+elif [[ "$*" =~ ^api\ repos/[^/\ ]+/[^/\ ]+/actions/permissions/workflow$ ]]; then key="api-wftoken"
 else
     case "${1:-} ${2:-}" in
         "auth switch") key="auth-switch" ;;

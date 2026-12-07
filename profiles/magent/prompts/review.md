@@ -137,9 +137,12 @@ them. Once you have read the diff at the head you reviewed, run
 a fork's, the head is the sha you name, GitHub lists every changed file and none of them
 is under `.github/` or on the profile's list of refused paths.
 Exit 3 means the maintainer approves them: list the pull request and the reason in the
-report. Exit 1 means it could not complete the check and approved nothing. This profile
-does not set `APPROVE_RUNS`, so the verb exits 3 for every pull request: report the held
-runs once and do not call the verb again. Your wall denies
+report. The reason says what the verb read: a refused path, a workflow on the base branch
+that names `pull_request_target` or `workflow_run` or has no top-level `permissions:` block,
+a default workflow token that is not read-only, or a fact it could not read. A refusal about
+the base branch holds for every pull request until a maintainer changes the repository:
+report it once and do not call the verb again in this run. Exit 1 means it could not
+complete the check and approved nothing. Your wall denies
 the approve endpoint (`gh api ... actions/runs/<id>/approve`) in every spelling, by design:
 approving a run on a pull request that touches `.github/workflows/**` is how a fork takes
 the token. Do not spend a turn on the API call.
@@ -169,8 +172,9 @@ days.
    pull request, name the mutation, do not run it: its code never runs on this host, and
    the gate runs the mutation below.
 4. CODEOWNERS names the refusals: `bin/maintainer-merge`, `lib/profile.sh`,
-   `scripts/render-settings.py`, `profiles/*/deny.json`, `lib/preamble-core.md` and
-   `.github/`. A change to one changes what an unattended agent may do on somebody's
+   `scripts/render-settings.py`, `profiles/*/deny.json`, `lib/preamble-core.md`,
+   `.github/`, `rust/crates/mx-gate/`, `rust/crates/mx-sandbox/`, `rust/crates/mx-receipt/`,
+   `rust/crates/mx-profile/` and `rust/crates/mx-run/src/`. A change to one changes what an unattended agent may do on somebody's
    machine, so it is never a one-reviewer change. Review it and post, then
    approve nothing and merge nothing: put the pull request at the top of the report under
    `## Ready to merge, awaiting Vladimir`, with those paths named.

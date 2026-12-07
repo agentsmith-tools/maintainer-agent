@@ -1,11 +1,17 @@
-//! Differential proof: the four backends against `lib/backends/*.sh`.
+//! Differential proof: the four backends against the frozen answers of
+//! `lib/backends/*.sh`.
 //!
-//! For each backend and each scenario the bash function runs in a child bash
-//! (`tests/differential/driver.sh` sources the backend file, as `lib/run.sh`
-//! does), and the Rust backend answers the same four operations (`declare`,
-//! `wall`, `check`, `run`). The Rust plan is executed by a small stand-in for
-//! the orchestrator: it renders the `RunPlan` as a bash pipeline, runs it through
-//! `mx_ports::RealProc`, and so starts the same stubs the bash run starts.
+//! For each backend and each scenario the bash answer comes from
+//! `tests/golden/<backend>.txt` (see `differential/golden.rs`), and the Rust
+//! backend answers the same four operations (`declare`, `wall`, `check`, `run`).
+//! The Rust plan is executed by a small stand-in for the orchestrator: it renders
+//! the `RunPlan` as a bash pipeline, runs it through `mx_ports::RealProc`, and so
+//! starts the stubs the bash run started when the answers were frozen.
+//!
+//! `MX_RECORD_GOLDEN=1 MX_TREE=<tree with lib/backends> cargo test -p mx-backends
+//! --test differential` runs the real bash backends instead (a child bash;
+//! `tests/differential/driver.sh` sources the backend file, as `lib/run.sh`
+//! does), compares them with the port as before, and rewrites the golden files.
 //!
 //! The stubs (`tests/differential/stub.sh`, installed as `claude`, `codex`,
 //! `cursor-agent`, `opencode` and `python3`) log argv, the working directory, the
@@ -19,8 +25,9 @@
 //! cannot be removed is a decision, named in `Divergence` and asserted on both
 //! sides, never normalised away.
 //!
-//! Environment: `MX_TREE` (the tree whose `lib/backends` is tested; default this
-//! checkout), `DIFF_SEED`.
+//! Environment: `MX_RECORD_GOLDEN`, `MX_TREE` (the tree whose `lib/backends` is
+//! recorded; default this checkout) and `DIFF_SEED` (the golden files hold the
+//! default seed; another seed has no entries).
 
 use mx_backends::{Backend, BackendCtx, Export, RealHost, RunPlan, RunRequest, backend_by_name};
 use mx_ports::{Proc, ProcExit, ProcOutput, ProcSpec, RealProc, Sink, Source, StageSpec};
@@ -31,8 +38,13 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+
+#[path = "differential/golden.rs"]
+mod golden;
+use golden::Obs;
 
 /// Fewer scenarios than this for a backend means the generator did not run.
 const FLOOR: usize = 40;
@@ -501,10 +513,88 @@ fn tree_root() -> PathBuf {
         .map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."), PathBuf::from)
 }
 
-#[derive(Default)]
-struct Obs {
-    fields: BTreeMap<String, String>,
-    tree: BTreeMap<String, Vec<u8>>,
+/// The key of a scenario in the golden files: its label and a hash of everything
+/// it describes.
+fn scenario_key(sc: &Sc) -> String {
+    format!("{} #{}", sc.label, golden::fingerprint(&format!("{sc:?}")))
+}
+
+fn replace_bytes(text: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let (from, to) = (from.as_bytes(), to.as_bytes());
+    let mut out = Vec::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        if text[i..].starts_with(from) {
+            out.extend_from_slice(to);
+            i += from.len();
+        } else {
+            out.push(text[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A value longer than this is stored as its length and sha256: the prompt files and
+/// the call logs of the 140 000 byte prompts would make the golden files megabytes.
+const KEEP_WHOLE: usize = 4096;
+
+fn shrink(bytes: Vec<u8>) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    if bytes.len() <= KEEP_WHOLE {
+        return bytes;
+    }
+    let digest = Sha256::digest(&bytes);
+    let mut hex = String::new();
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    format!("<{} bytes, sha256 {hex}>", bytes.len()).into_bytes()
+}
+
+/// Replaces the scenario's scratch root, as given and as canonicalised (the stubs
+/// log `pwd -P`), with `@ROOT@`, so the same text is the same on every machine.
+fn freeze(obs: &Obs, w: &World) -> Obs {
+    let mut roots = vec![path_str(&w.root)];
+    if let Ok(real) = fs::canonicalize(&w.root) {
+        roots.push(path_str(&real));
+    }
+    // The bash prints the path of the backend file it runs, so a recorded warning holds the tree's.
+    let tree = path_str(&tree_root());
+    let swap = |bytes: &[u8]| {
+        let mut out = bytes.to_vec();
+        for root in &roots {
+            out = replace_bytes(&out, root, golden::ROOT);
+        }
+        out = replace_bytes(&out, &tree, golden::TREE);
+        shrink(out)
+    };
+    Obs {
+        fields: obs.fields.iter().map(|(k, v)| (k.clone(), lossy(&swap(v.as_bytes())))).collect(),
+        tree: obs.tree.iter().map(|(k, v)| (k.clone(), swap(v))).collect(),
+    }
+}
+
+const BACKENDS: [&str; 4] = ["claude", "codex", "cursor", "opencode"];
+
+static GOLDEN: OnceLock<BTreeMap<&'static str, BTreeMap<String, Obs>>> = OnceLock::new();
+
+/// What the bash backend of this scenario did: read from the golden file, or, when
+/// `MX_RECORD_GOLDEN=1`, run in a child bash and written to the golden file.
+fn bash_obs(sc: &Sc, w: &World) -> Obs {
+    let key = scenario_key(sc);
+    if golden::recording() {
+        let obs = freeze(&bash_side(sc, w), w);
+        golden::record(sc.backend, &key, &obs);
+        return obs;
+    }
+    let all = GOLDEN.get_or_init(|| BACKENDS.iter().map(|b| (*b, golden::load(b))).collect());
+    all[sc.backend].get(&key).cloned().unwrap_or_else(|| {
+        panic!(
+            "no frozen bash answer for [{key}] in {}. Record it with MX_RECORD_GOLDEN=1 on a tree that has lib/backends",
+            golden::file_of(sc.backend).display()
+        )
+    })
 }
 
 const TIMEOUT: Duration = Duration::from_mins(2);
@@ -1066,8 +1156,8 @@ fn run_all(backend: &'static str, scenarios: Vec<Sc>) -> Tally {
     let mut tally = Tally::default();
     for sc in scenarios {
         let w = World::new(&sc, &scratch);
-        let bash = bash_side(&sc, &w);
-        let rust = rust_side(&sc, &w, None);
+        let bash = bash_obs(&sc, &w);
+        let rust = freeze(&rust_side(&sc, &w, None), &w);
         if bash.fields["check"].starts_with("rc=0") {
             tally.check_ok += 1;
         } else {
@@ -1715,8 +1805,8 @@ fn differences_with(sc: &Sc, mutate: &dyn Fn(&mut RunPlan)) -> Vec<String> {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("differential-control-{n}"));
     let w = World::new(sc, &scratch);
-    let bash = bash_side(sc, &w);
-    let rust = rust_side(sc, &w, Some(mutate));
+    let bash = bash_obs(sc, &w);
+    let rust = freeze(&rust_side(sc, &w, Some(mutate)), &w);
     let (_, diffs) = compare(sc, &w, bash, rust);
     let _ = fs::remove_dir_all(&scratch);
     diffs
@@ -1870,7 +1960,7 @@ fn bash_calls(sc: &Sc) -> String {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("differential-oracle-{n}"));
     let w = World::new(sc, &scratch);
-    let obs = bash_side(sc, &w);
+    let obs = bash_obs(sc, &w);
     let _ = fs::remove_dir_all(&scratch);
     let calls = obs.tree.get("bin/calls.log").expect("the bash run started a program");
     lossy(calls)

@@ -97,9 +97,8 @@ def check_repo_names(root: Path) -> list[str]:
     pat = re.compile(r"(?<![A-Za-z0-9])(" + "|".join(sorted(map(re.escape, names), key=len, reverse=True))
                      + r")(?![A-Za-z0-9])", re.I)
     files = [p for p in sorted((root / "bin").glob("*")) if p.is_file()]
-    files += [p for p in sorted((root / "lib").rglob("*.sh")) if p.is_file()]
     if not files:
-        return ["found no files under bin/ or lib/ to scan"]
+        return ["found no files under bin/ to scan"]
     problems = []
     for f in files:
         src = f.read_text(errors="replace")
@@ -151,10 +150,35 @@ def _run_py(root: Path, *args: str) -> tuple[int, str, str]:
     return p.returncode, p.stdout, p.stderr
 
 
-def _case_verbs(text: str, after: str) -> list[str]:
-    """The labels of the dispatcher `case` that follows `after` in a bash script."""
-    i = text.find(after)
-    return re.findall(r"^    ([a-z][a-z-]*)\)", text[i:], re.M) if i >= 0 else []
+# The two Rust dispatchers whose verbs docs/cli.md lists. Each source file holds a
+# `USAGE` constant of the form `usage: <tool> {verb <args>|verb|...}`, which is
+# also what the program prints when it is given a verb it does not take.
+_DISPATCHERS = {
+    "maintainer-merge": "rust/crates/mx-gate/src/cli.rs",
+    "maintainer-repo": "rust/crates/mx-repo/src/lib.rs",
+}
+
+
+def _usage_verbs(root: Path, tool: str, rel: str) -> tuple[list[str], list[str]]:
+    """(the verbs `tool` takes, the problems found while reading them), from the
+    USAGE constant in `rel`. Each verb must also stand as a match arm in the same
+    file, so a verb that only the usage line names is a problem. An unreadable file
+    and a constant that yields no verb are problems: nothing read is not a pass."""
+    try:
+        text = _read(root, rel)
+    except OSError as e:
+        return [], [f"could not read {rel}, the dispatcher of {tool}: {e}"]
+    m = re.search(r'const USAGE: &str =\s*"usage: ' + re.escape(tool) + r" \{(.*?)\}\"", text, re.S)
+    if not m:
+        return [], [f"found no `usage: {tool} {{...}}` constant in {rel}"]
+    verbs = [w.group(0) for alt in m.group(1).split("|") if (w := re.match(r"[a-z][a-z-]*", alt.strip()))]
+    problems = []
+    if not verbs:
+        problems.append(f"found no dispatcher verbs for {tool} in {rel}")
+    for verb in verbs:
+        if not re.search(rf'^\s*(?:b?"[a-z-]+"\s*\|\s*)*b?"{re.escape(verb)}"\s*(?:\|\s*b?"[a-z-]+"\s*)*=>', text, re.M):
+            problems.append(f"{rel} lists `{tool} {verb}` in its usage line and has no match arm for it")
+    return verbs, problems
 
 
 def check_cli_verbs(root: Path) -> list[str]:
@@ -182,11 +206,10 @@ def check_cli_verbs(root: Path) -> list[str]:
             problems.append(f"docs/cli.md has no command-table row for `maintainer {verb}`")
     for verb in sorted(rows - set(table)):
         problems.append(f"docs/cli.md documents `maintainer {verb}`, which is not a verb")
-    for tool, after in (("maintainer-merge", "_executed || return 0"), ("maintainer-repo", 'case "${1:-}" in')):
-        verbs = _case_verbs(_read(root, f"bin/{tool}"), after)
+    for tool, rel in _DISPATCHERS.items():
+        verbs, found = _usage_verbs(root, tool, rel)
+        problems += found
         doc_rows = set(re.findall(rf"^\| `{tool} ([a-z][a-z-]*)[ `]", cli, re.M))
-        if not verbs:
-            problems.append(f"found no dispatcher verbs in bin/{tool}")
         for verb in verbs:
             if verb not in doc_rows:
                 problems.append(f"docs/cli.md has no row for `{tool} {verb}`")
@@ -293,7 +316,7 @@ def check_readme_counts(root: Path) -> list[str]:
     # The table has one column per backend as well as the sentence stating how many.
     hdr = re.search(r"^## Backends\n.*?^\| \| (.+?) \|\n", _read(root, "README.md"), re.S | re.M)
     if hdr and len([c for c in hdr.group(1).split("|") if c.strip()]) != actual:
-        problems.append(f"README's backends table has {len(hdr.group(1).split('|'))} columns, lib/backends has {actual}")
+        problems.append(f"README's backends table has {len(hdr.group(1).split('|'))} columns, mx-backends has {actual}")
     problems += render_figures.check(root, None, names={"backends", "lessons"})
     return problems
 

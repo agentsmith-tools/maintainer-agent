@@ -207,6 +207,15 @@ from inside the script, after these checks:
   neither `filename` nor `previous_filename` is in a `.github` directory (at the root
   or below another directory) or matches a glob of `APPROVE_RUNS_DENY_GLOBS`. Paths are compared in lower case in their raw and their
   normalised form. A rename away from a refused path counts as touching it.
+- The base branch passes three reads, made at this call and before the run list, so a
+  repository that fails one is refused even when no run waits. No workflow file under
+  `.github/workflows` names `pull_request_target` or `workflow_run` (a text match in any
+  letter case, so a comment trips it). Every workflow file has a top-level `permissions:`
+  block: a line that starts with `permissions:` in column 0, so a block inside a job does
+  not count. The default workflow token of the repository (`actions/permissions/workflow`)
+  is `read`. The verb refuses with exit 3, and names what it could not read, when the listing cannot
+  be read or names no workflow file, when a workflow entry is not a plain file, when a
+  workflow file cannot be read, and when the setting is neither `read` nor `write`.
 - The held runs of that head are read whole: the number read equals `total_count`.
   Only a run of that head, of event `pull_request`, from the pull request's own head
   repository is approved. The others are listed and left to the maintainer.
@@ -221,8 +230,9 @@ The verb reads paths, not contents. A pull request that changes only sources, te
 docs still has its own code run by CI once approved, and the verb does not judge that
 code. What limits it is the workflow token: the profile enables the verb only where
 no workflow uses `pull_request_target` or `workflow_run`, each declares its
-permissions, and the default token is read-only (the sysknife `profile.env` records
-what was read and when).
+permissions, and the default token is read-only. The verb checks those three facts at
+every call, `maintainer-doctor` reports them for every profile that sets
+`APPROVE_RUNS=1`, and each `profile.env` records what was read and when.
 
 ## The merge window
 

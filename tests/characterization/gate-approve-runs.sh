@@ -18,10 +18,10 @@ H8="${H:0:8}"
 # json_list ARGS...: a JSON array of strings, built by python so no path needs quoting here.
 json_list() { python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@"; }
 
-# ar_pr HEAD STATE CHANGED HEAD_REPO BASE_REPO: what `gh api repos/o/r/pulls/7` prints.
+# ar_pr HEAD STATE CHANGED HEAD_REPO BASE_REPO [BASE_REF]: what `gh api repos/o/r/pulls/7` prints.
 ar_pr() {
-    printf '{"number":7,"state":"%s","merged":false,"changed_files":%s,"head":{"sha":"%s","ref":"fix","repo":{"full_name":"%s"}},"base":{"ref":"main","repo":{"full_name":"%s"}}}' \
-        "$2" "$3" "$1" "$4" "$5"
+    printf '{"number":7,"state":"%s","merged":false,"changed_files":%s,"head":{"sha":"%s","ref":"fix","repo":{"full_name":"%s"}},"base":{"ref":"%s","repo":{"full_name":"%s"}}}' \
+        "$2" "$3" "$1" "$4" "${6-main}" "$5"
 }
 
 # ar_files PATH...: what `gh api --paginate repos/o/r/pulls/7/files?per_page=100` prints. A path of
@@ -51,6 +51,31 @@ ar_page() {
     printf '{"total_count":%s,"workflow_runs":[%s]}' "$total" "$runs"
 }
 
+# The workflow invariants of issue 333, which the verb reads of the base branch before it lists a run. A healthy
+# repository has workflow files that each declare a top-level `permissions:` block and name neither
+# `pull_request_target` nor `workflow_run`, and a read-only default workflow token.
+WF_OK=$'name: ci\non:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  test:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: make test'
+# ar_listing NAME[:TYPE]...: what `gh api repos/o/r/contents/.github/workflows?ref=main` prints. TYPE is file unless given.
+ar_listing() {
+    python3 -I -c '
+import hashlib, json, sys
+out = []
+for a in sys.argv[1:]:
+    name, _, kind = a.partition(":")
+    out.append({"name": name, "path": ".github/workflows/" + name, "type": kind or "file",
+                "sha": hashlib.sha1(name.encode()).hexdigest()})
+print(json.dumps(out))' "$@"
+}
+AR_TOKEN_READ='{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}'
+# ar_workflows_ready: ci.yml and docs.yaml, healthy, and a read-only token. README.md is listed and has no answer
+# of its own, so a program that reads a file that is no workflow makes a call nobody planned and fails the case.
+ar_workflows_ready() {
+    cz_gh api-wfdir "$(ar_listing ci.yml docs.yaml README.md)"
+    cz_gh api-wf.ci.yml "$WF_OK"
+    cz_gh api-wf.docs.yaml "$WF_OK"
+    cz_gh api-wftoken "$AR_TOKEN_READ"
+}
+
 # ar_ready [PATH...]: pull request 7, a fork, open, at H, with the given changed files (default two
 # harmless ones), and one run held for approval. The profile allows the verb.
 ar_ready() {
@@ -61,6 +86,7 @@ ar_ready() {
     cz_gh api-files "$(ar_files "${files[@]}")"
     cz_gh api-runs "$(ar_page 1 "$(ar_run 101 "$H" pull_request "$FORK")")"
     cz_gh api-approve "{}"
+    ar_workflows_ready
     cz_set MAINTAINER_APPROVE_RUNS 1
     cz_set MAINTAINER_UPDATE_READBACK_WAIT 0
 }
@@ -74,6 +100,11 @@ A_PULL="$(cz_argv api repos/o/r/pulls/7)"
 A_FILES="$(cz_argv api --paginate 'repos/o/r/pulls/7/files?per_page=100')"
 A_RUNS="$(cz_argv api --paginate "repos/o/r/actions/runs?head_sha=$H&status=action_required&per_page=100")"
 a_post() { cz_argv api -X POST "repos/o/r/actions/runs/$1/approve"; }
+# The three reads of the workflow invariants: the listing, each workflow file whole in name order, the token setting.
+a_wfdir() { cz_argv api "repos/o/r/contents/.github/workflows?ref=${1:-main}"; }
+a_wf() { cz_argv api -H 'Accept: application/vnd.github.raw+json' "repos/o/r/contents/.github/workflows/$1?ref=${2:-main}"; }
+A_TOKEN="$(cz_argv api repos/o/r/actions/permissions/workflow)"
+A_INV=("$(a_wfdir)" "$(a_wf ci.yml)" "$(a_wf docs.yaml)" "$A_TOKEN")
 
 expect_no_approval() { cz_expect_gh_count "/approve" 0; }
 
@@ -88,7 +119,7 @@ case_approves_one_run() {
         "  approved run 101 of #7 at $H8 (changed files checked: 2)" \
         "  #7: runs approved: 1; read back, none of them is at action_required"
     cz_expect_stderr_empty
-    cz_expect_gh_log "$A_SWITCH" "$A_USER" "$A_PULL" "$A_FILES" "$A_PULL" "$A_RUNS" "$(a_post 101)" "$A_RUNS"
+    cz_expect_gh_log "$A_SWITCH" "$A_USER" "$A_PULL" "$A_FILES" "$A_PULL" "${A_INV[@]}" "$A_RUNS" "$(a_post 101)" "$A_RUNS"
     cz_expect_no_file "$CZ_STATE/leases/window.json"
 }
 cz_case "approve-runs: one held run, no refused path: one POST for that run id, the read-back shows it started, exit 0, no window taken" case_approves_one_run
@@ -312,7 +343,7 @@ case_accepts_complete_pages() {
     cz_gh_seq api-runs 2 "$(ar_page 0)"
     cz_mm approve-runs 7 "$H"
     cz_expect_rc 0
-    cz_expect_gh_log "$A_SWITCH" "$A_USER" "$A_PULL" "$A_FILES" "$A_PULL" "$A_RUNS" "$(a_post 101)" "$(a_post 102)" "$(a_post 103)" "$A_RUNS"
+    cz_expect_gh_log "$A_SWITCH" "$A_USER" "$A_PULL" "$A_FILES" "$A_PULL" "${A_INV[@]}" "$A_RUNS" "$(a_post 101)" "$(a_post 102)" "$(a_post 103)" "$A_RUNS"
 }
 cz_case "approve-runs: pages that add up to total_count are read whole, and each run is approved once, lowest id first" case_accepts_complete_pages
 
@@ -403,7 +434,7 @@ case_post_off() {
         "           it would approve run 101: gh api -X POST repos/o/r/actions/runs/101/approve"
     cz_expect_stderr_empty
     expect_no_approval
-    cz_expect_gh_log "$A_SWITCH" "$A_USER" "$A_PULL" "$A_FILES" "$A_PULL" "$A_RUNS"
+    cz_expect_gh_log "$A_SWITCH" "$A_USER" "$A_PULL" "$A_FILES" "$A_PULL" "${A_INV[@]}" "$A_RUNS"
 }
 cz_case "approve-runs: POST=off prints the run ids it would approve, reads everything, approves none" case_post_off
 
@@ -598,5 +629,289 @@ case_profile_list_is_used() {
     cz_expect_stderr_first "maintainer-merge: will not approve runs of #7: it changes scripts/x.sh, which matches the refused pattern scripts/**."
 }
 cz_case "approve-runs: a list set in the profile widens what is refused, separated by commas or spaces" case_profile_list_is_used
+
+# --- 9. the workflow invariants of the base branch (issue 333) ---------------------------------------------
+#
+# Approving a fork's run is safe while an approved run holds no secret and no write token. That holds when no workflow
+# is triggered by `pull_request_target` or `workflow_run`, every workflow file declares a top-level `permissions:` block,
+# and the repository's default workflow token is read-only. The verb reads all three of the base branch at call time, after
+# the file list and before the run list, and refuses with exit 3 naming the file when one fails or cannot be read. One row
+# per invariant that flips the verb from approving to refusing, then the unreadable answers. AR_INV_RAN counts the rows
+# that ran: a row that stops running is a failure and not a smaller number of passes.
+AR_INV_RAN=0
+INV_TAIL="  A maintainer reads that workflow before any run is approved."
+INV_TOKEN_TAIL="  A maintainer reads that setting before any run is approved."
+inv_started() { AR_INV_RAN=$((AR_INV_RAN + 1)); }
+# The verb stopped before it listed a run: nothing was approved and no run list was read.
+expect_inv_stopped() { cz_expect_stdout_empty; expect_no_approval; cz_expect_gh_count "head_sha=" 0; }
+inv_unreadable() { printf 'maintainer-merge: will not approve runs of #7: could not read %s, so I cannot say what an approved fork run could hold. Nothing was approved.' "$1"; }
+
+case_inv_pull_request_target() {
+    inv_started; ar_ready
+    cz_gh api-wf.docs.yaml $'name: docs\non:\n  pull_request_target:\npermissions:\n  contents: read'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr \
+        "maintainer-merge: will not approve runs of #7: .github/workflows/docs.yaml on main names pull_request_target, so an approved fork run could hold a secret or a write token." \
+        "$INV_TAIL"
+    expect_inv_stopped
+    cz_expect_gh_count "permissions/workflow" 0
+}
+cz_case "approve-runs: a workflow with a pull_request_target trigger is exit 3 naming the file; no token or run is read and none approved" case_inv_pull_request_target
+
+case_inv_workflow_run() {
+    inv_started; ar_ready
+    cz_gh api-wf.ci.yml $'name: ci\non:\n  workflow_run:\n    workflows: [build]\npermissions:\n  contents: read'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr \
+        "maintainer-merge: will not approve runs of #7: .github/workflows/ci.yml on main names workflow_run, so an approved fork run could hold a secret or a write token." \
+        "$INV_TAIL"
+    expect_inv_stopped
+}
+cz_case "approve-runs: a workflow with a workflow_run trigger is exit 3 naming the file" case_inv_workflow_run
+
+case_inv_trigger_in_a_comment() {
+    inv_started; ar_ready
+    cz_gh api-wf.ci.yml $'name: ci\n# this once ran on pull_request_target\non:\n  pull_request:\npermissions:\n  contents: read'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr_first "maintainer-merge: will not approve runs of #7: .github/workflows/ci.yml on main names pull_request_target, so an approved fork run could hold a secret or a write token."
+    expect_inv_stopped
+}
+cz_case "approve-runs: the trigger word in a comment trips the text match, the safe direction" case_inv_trigger_in_a_comment
+
+case_inv_trigger_in_capitals() {
+    inv_started; ar_ready
+    cz_gh api-wf.ci.yml $'name: ci\non:\n  Pull_Request_Target:\npermissions:\n  contents: read'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr_first "maintainer-merge: will not approve runs of #7: .github/workflows/ci.yml on main names pull_request_target, so an approved fork run could hold a secret or a write token."
+    expect_inv_stopped
+}
+cz_case "approve-runs: the trigger word is matched in any case" case_inv_trigger_in_capitals
+
+case_inv_permissions_only_in_a_job() {
+    inv_started; ar_ready
+    cz_gh api-wf.ci.yml $'name: ci\non:\n  pull_request:\njobs:\n  test:\n    permissions:\n      contents: read\n    runs-on: ubuntu-latest'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr \
+        "maintainer-merge: will not approve runs of #7: .github/workflows/ci.yml on main has no top-level permissions: block, so its token takes the repository default." \
+        "$INV_TAIL"
+    expect_inv_stopped
+    cz_expect_gh_count "permissions/workflow" 0
+}
+cz_case "approve-runs: a workflow whose only permissions: block is inside a job has no top-level block, exit 3 naming the file" case_inv_permissions_only_in_a_job
+
+case_inv_permissions_in_a_comment() {
+    inv_started; ar_ready
+    cz_gh api-wf.docs.yaml $'name: docs\non:\n  pull_request:\n#permissions:\n#  contents: read\njobs:\n  docs:\n    runs-on: ubuntu-latest'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr_first "maintainer-merge: will not approve runs of #7: .github/workflows/docs.yaml on main has no top-level permissions: block, so its token takes the repository default."
+    expect_inv_stopped
+}
+cz_case "approve-runs: a commented-out permissions: block is no block" case_inv_permissions_in_a_comment
+
+case_inv_permissions_word_without_a_value_gap() {
+    inv_started; ar_ready
+    cz_gh api-wf.docs.yaml $'name: docs\non:\n  pull_request:\npermissions:read\njobs:\n  docs:\n    runs-on: ubuntu-latest'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr_first "maintainer-merge: will not approve runs of #7: .github/workflows/docs.yaml on main has no top-level permissions: block, so its token takes the repository default."
+    expect_inv_stopped
+}
+cz_case "approve-runs: a line that starts with permissions: and no space after the colon is not the key" case_inv_permissions_word_without_a_value_gap
+
+case_inv_permissions_with_crlf_lines() {
+    inv_started; ar_ready; ar_ready_readback_clears
+    cz_gh api-wf.docs.yaml $'name: docs\r\non:\r\n  pull_request:\r\npermissions:\r\n  contents: read\r\njobs:\r\n  docs:\r\n    runs-on: ubuntu-latest'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 0
+    cz_expect_gh_count "/approve" 1
+}
+cz_case "approve-runs: a workflow file with CRLF line ends and a permissions: block is accepted" case_inv_permissions_with_crlf_lines
+
+case_inv_permissions_empty_mapping() {
+    inv_started; ar_ready; ar_ready_readback_clears
+    cz_gh api-wf.docs.yaml $'name: docs\non:\n  pull_request:\npermissions: {}\njobs:\n  docs:\n    runs-on: ubuntu-latest'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 0
+    cz_expect_gh_count "/approve" 1
+}
+cz_case "approve-runs: permissions: {} on the top level is a block, the strictest one, and is accepted" case_inv_permissions_empty_mapping
+
+case_inv_token_is_write() {
+    inv_started; ar_ready
+    cz_gh api-wftoken '{"default_workflow_permissions":"write","can_approve_pull_request_reviews":false}'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr \
+        "maintainer-merge: will not approve runs of #7: the default workflow token of o/r is write, not read (actions/permissions/workflow), so an approved fork run could hold a write token." \
+        "$INV_TOKEN_TAIL"
+    expect_inv_stopped
+}
+cz_case "approve-runs: a default workflow token that is not read-only is exit 3 naming the setting" case_inv_token_is_write
+
+case_inv_token_unreadable() {
+    inv_started; ar_ready
+    cz_gh api-wftoken "gh: Resource not accessible by integration (HTTP 403)" 1
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr "$(inv_unreadable 'the default workflow token of o/r (actions/permissions/workflow)')"
+    expect_inv_stopped
+}
+cz_case "approve-runs: a default token setting that cannot be read is exit 3, not a pass" case_inv_token_unreadable
+
+for body in '{}' '[]' 'not json' '{"default_workflow_permissions":null}' '{"default_workflow_permissions":["read"]}' '{"default_workflow_permissions":"Read"}'; do
+    case_inv_token_odd_answer() {
+        inv_started; ar_ready
+        cz_gh api-wftoken "$body"
+        cz_mm approve-runs 7 "$H"
+        cz_expect_rc 3
+        cz_expect_stderr "$(inv_unreadable 'the default workflow token of o/r (actions/permissions/workflow)')"
+        expect_inv_stopped
+    }
+    cz_case "approve-runs: the token answer '$body' is not the value read, so it refuses as unreadable" case_inv_token_odd_answer
+done
+
+case_inv_listing_unreadable() {
+    inv_started; ar_ready
+    cz_gh api-wfdir "gh: Not Found (HTTP 404)" 1
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr "$(inv_unreadable 'the list of workflow files of o/r on main (.github/workflows)')"
+    expect_inv_stopped
+    cz_expect_gh_count "permissions/workflow" 0
+}
+cz_case "approve-runs: a workflow directory that cannot be listed is exit 3" case_inv_listing_unreadable
+
+case_inv_listing_not_a_list() {
+    inv_started; ar_ready
+    cz_gh api-wfdir '{"message":"Not Found"}'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr "$(inv_unreadable 'the list of workflow files of o/r on main (.github/workflows)')"
+    expect_inv_stopped
+}
+cz_case "approve-runs: an answer that is not a list of directory entries is unreadable" case_inv_listing_not_a_list
+
+case_inv_listing_holds_no_workflow() {
+    inv_started; ar_ready
+    cz_gh api-wfdir "$(ar_listing README.md notes.txt)"
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr "$(inv_unreadable 'a workflow file in .github/workflows on main (it lists none)')"
+    expect_inv_stopped
+    cz_expect_gh_count "permissions/workflow" 0
+}
+cz_case "approve-runs: a listing with no .yml or .yaml file proves nothing and refuses" case_inv_listing_holds_no_workflow
+
+case_inv_file_unreadable() {
+    inv_started; ar_ready
+    cz_gh api-wf.docs.yaml "gh: HTTP 502" 1
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr "$(inv_unreadable '.github/workflows/docs.yaml on main')"
+    expect_inv_stopped
+}
+cz_case "approve-runs: a workflow file that cannot be read is exit 3 naming it" case_inv_file_unreadable
+
+case_inv_file_is_a_symlink() {
+    inv_started; ar_ready
+    cz_gh api-wfdir "$(ar_listing ci.yml docs.yaml:symlink)"
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr "$(inv_unreadable '.github/workflows/docs.yaml on main (its type is symlink, not file)')"
+    expect_inv_stopped
+}
+cz_case "approve-runs: a workflow entry that is not a plain file is exit 3 naming it" case_inv_file_is_a_symlink
+
+case_inv_file_name_is_odd() {
+    inv_started; ar_ready
+    cz_gh api-wfdir "$(ar_listing ci.yml $'a b\n.yml')"
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr "$(inv_unreadable '.github/workflows/a b\x0a.yml on main (its name is not a plain file name)')"
+    cz_check "stderr lines" "$(wc -l < "$CZ_CASE/stderr" | tr -d ' ')" 1
+    expect_inv_stopped
+}
+cz_case "approve-runs: a workflow name with a space or a newline is never put in a URL, and is printed escaped" case_inv_file_name_is_odd
+
+case_inv_first_file_in_name_order_is_named() {
+    inv_started; ar_ready
+    cz_gh api-wfdir "$(ar_listing docs.yaml ci.yml)"
+    cz_gh api-wf.ci.yml $'name: ci\non:\n  pull_request:\njobs: {}'
+    cz_gh api-wf.docs.yaml $'name: docs\non:\n  pull_request_target:\njobs: {}'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr_first "maintainer-merge: will not approve runs of #7: .github/workflows/ci.yml on main has no top-level permissions: block, so its token takes the repository default."
+    cz_expect_gh_count "docs.yaml" 0
+    expect_inv_stopped
+}
+cz_case "approve-runs: workflow files are read in name order whatever order GitHub lists them, and the first failure is the one named" case_inv_first_file_in_name_order_is_named
+
+case_inv_reads_the_base_branch_of_the_pull_request() {
+    inv_started; ar_ready; ar_ready_readback_clears
+    cz_gh api-pull "$(ar_pr "$H" open 2 "$FORK" o/r release/1.2)"
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 0
+    cz_expect_gh_log "$A_SWITCH" "$A_USER" "$A_PULL" "$A_FILES" "$A_PULL" \
+        "$(a_wfdir release/1.2)" "$(a_wf ci.yml release/1.2)" "$(a_wf docs.yaml release/1.2)" "$A_TOKEN" \
+        "$A_RUNS" "$(a_post 101)" "$A_RUNS"
+}
+cz_case "approve-runs: the workflows are read on the base branch of the pull request, not on a fixed name" case_inv_reads_the_base_branch_of_the_pull_request
+
+for bad_base in 'a b' 'x;y' ''; do
+    case_inv_base_branch_not_plain() {
+        inv_started; ar_ready
+        cz_gh api-pull "$(ar_pr "$H" open 2 "$FORK" o/r "$bad_base")"
+        cz_mm approve-runs 7 "$H"
+        cz_expect_rc 1
+        cz_expect_stderr_first "maintainer-merge: could not read 'base_ref' of #7 from GitHub, so I will not approve its runs"
+        expect_inv_stopped
+        cz_expect_gh_count "contents" 0
+    }
+    cz_case "approve-runs: the base branch name '$bad_base' is not read into a URL; the verb refuses naming base_ref" case_inv_base_branch_not_plain
+done
+
+case_inv_a_rehearsal_refuses_too() {
+    inv_started; ar_ready
+    cz_set MAINTAINER_POST off
+    cz_gh api-wftoken '{"default_workflow_permissions":"write"}'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr_first "maintainer-merge: will not approve runs of #7: the default workflow token of o/r is write, not read (actions/permissions/workflow), so an approved fork run could hold a write token."
+    expect_inv_stopped
+}
+cz_case "approve-runs: POST=off refuses what a live call refuses, so a rehearsal never reports a run it would approve on a broken repository" case_inv_a_rehearsal_refuses_too
+
+case_inv_checked_when_nothing_is_held() {
+    inv_started; ar_ready
+    cz_gh api-runs "$(ar_page 0)"
+    cz_gh api-wftoken '{"default_workflow_permissions":"write"}'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr_first "maintainer-merge: will not approve runs of #7: the default workflow token of o/r is write, not read (actions/permissions/workflow), so an approved fork run could hold a write token."
+    expect_inv_stopped
+}
+cz_case "approve-runs: the invariants are read before the run list, so a repository that fails one is refused even when no run waits" case_inv_checked_when_nothing_is_held
+
+case_inv_come_after_the_file_list() {
+    inv_started; ar_ready .github/x.yml
+    cz_gh api-wftoken '{"default_workflow_permissions":"write"}'
+    cz_mm approve-runs 7 "$H"
+    cz_expect_rc 3
+    cz_expect_stderr_first "maintainer-merge: will not approve runs of #7: it changes .github/x.yml, which matches the refused pattern .github/**."
+    cz_expect_gh_count "contents" 0
+    cz_expect_gh_count "permissions/workflow" 0
+    expect_inv_stopped
+}
+cz_case "approve-runs: a refused path is named before the invariants are read, so the first reason a maintainer sees is the pull request's" case_inv_come_after_the_file_list
+
+# One case that counts the rows above, so a row that stopped running, or a loop that ran no iteration, fails here.
+case_inv_every_row_ran() { cz_check "the workflow-invariant rows that ran" "$AR_INV_RAN" 31; }
+cz_case "approve-runs: all 31 rows of the workflow invariants ran" case_inv_every_row_ran
 
 cz_finish

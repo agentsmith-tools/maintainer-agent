@@ -45,9 +45,12 @@ run belongs to the gate, which runs it in a container with no network (see "Merg
   a fork's, the head is the sha you name, GitHub lists every changed file and none of them
   is under `.github/` or on the profile's list of refused paths.
   Exit 3 means the maintainer approves them: list the pull request and the reason in the
-  report. Exit 1 means it could not complete the check and approved nothing. This profile
-  does not set `APPROVE_RUNS`, so the verb exits 3 for every pull request: report the held
-  runs once and do not call the verb again. Your wall denies
+  report. The reason says what the verb read: a refused path, a workflow on the base branch
+  that names `pull_request_target` or `workflow_run` or has no top-level `permissions:` block,
+  a default workflow token that is not read-only, or a fact it could not read. A refusal about
+  the base branch holds for every pull request until a maintainer changes the repository:
+  report it once and do not call the verb again in this run. Exit 1 means it could not
+  complete the check and approved nothing. Your wall denies
   the approve endpoint (`gh api ... actions/runs/<id>/approve`) in every spelling, by design:
   a run executes the contributor's workflow code, and approving one on a pull request that
   touches `.github/` is how a fork takes the token. Do not spend a turn on the API call. Say

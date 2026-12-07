@@ -335,7 +335,7 @@ esac"
 MX_A_HEAD="a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 # mx_a_pull HEAD STATE CHANGED_FILES HEAD_REPO BASE_REPO: the pull request, as `gh api repos/o/r/pulls/5` prints it.
 mx_a_pull() {
-    printf '{"number":5,"state":"%s","changed_files":%s,"head":{"sha":"%s","repo":{"full_name":"%s"}},"base":{"repo":{"full_name":"%s"}}}' "$2" "$3" "$1" "$4" "$5"
+    printf '{"number":5,"state":"%s","changed_files":%s,"head":{"sha":"%s","repo":{"full_name":"%s"}},"base":{"ref":"main","repo":{"full_name":"%s"}}}' "$2" "$3" "$1" "$4" "$5"
 }
 # mx_a_files PATH...: the changed files; NEW<OLD names a rename of OLD to NEW. Built by python, so a scenario may spell a path any way it likes.
 mx_a_files() {
@@ -358,8 +358,16 @@ mx_a_run() {
 mx_a_page() { local t="$1" r; shift; r="$(IFS=,; printf '%s' "$*")"; printf '{"total_count":%s,"workflow_runs":[%s]}' "$t" "$r"; }
 # mx_approve_defaults: a fork pull request at MX_A_HEAD with two harmless files and one held run, and the
 # profile switch on. A scenario overrides MX_A_PULL, MX_A_FILES, MX_A_RUNS (the first read of the run list),
-# MX_A_RUNS_AFTER (every read after it) or MX_A_POST_RC before it calls mx_approve_gh.
+# MX_A_RUNS_AFTER (every read after it) or MX_A_POST_RC before it calls mx_approve_gh. The base branch is
+# healthy (issue 333): MX_A_WFDIR is its workflow listing, MX_A_WF_CI and MX_A_WF_DOCS the two workflow files
+# it lists, MX_A_TOKEN its default workflow token setting, and MX_A_WFDIR_RC, MX_A_TOKEN_RC the exit codes of
+# those two reads.
 mx_approve_defaults() {
+    MX_A_WFDIR='[{"name":"ci.yml","type":"file"},{"name":"docs.yaml","type":"file"},{"name":"README.md","type":"file"}]'
+    MX_A_WF_CI=$'name: ci\non:\n  pull_request:\npermissions:\n  contents: read\njobs: {}'
+    MX_A_WF_DOCS="$MX_A_WF_CI"
+    MX_A_TOKEN='{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}'
+    MX_A_WFDIR_RC=0; MX_A_TOKEN_RC=0
     MX_A_PULL="$(mx_a_pull "$MX_A_HEAD" open 2 contrib/r o/r)"
     MX_A_FILES="$(mx_a_files crates/x/src/lib.rs docs/a.md)"
     MX_A_RUNS="$(mx_a_page 1 "$(mx_a_run 101 "$MX_A_HEAD" pull_request contrib/r)")"
@@ -375,6 +383,10 @@ mx_approve_gh() {
     printf '%s\n' "$MX_A_FILES" > "$MX_WORK/gh-answers/files.json"
     printf '%s\n' "$MX_A_RUNS" > "$MX_WORK/gh-answers/runs.json"
     printf '%s\n' "$MX_A_RUNS_AFTER" > "$MX_WORK/gh-answers/runs.after.json"
+    printf '%s\n' "$MX_A_WFDIR" > "$MX_WORK/gh-answers/wfdir.json"
+    printf '%s\n' "$MX_A_WF_CI" > "$MX_WORK/gh-answers/wf.ci.yml"
+    printf '%s\n' "$MX_A_WF_DOCS" > "$MX_WORK/gh-answers/wf.docs.yaml"
+    printf '%s\n' "$MX_A_TOKEN" > "$MX_WORK/gh-answers/token.json"
     mx_stub gh <<STUB
 a="$MX_WORK/gh-answers"
 case "\$*" in
@@ -388,6 +400,9 @@ case "\$*" in
       cat "\$f" ;;
   *'/files?'*) cat "\$a/files.json" ;;
   *'api repos/o/r/pulls/'*) cat "\$a/pull.json" ;;
+  *'contents/.github/workflows?ref='*) cat "\$a/wfdir.json"; exit $MX_A_WFDIR_RC ;;
+  *'contents/.github/workflows/'*'?ref='*) all="\$*"; n="\${all##*/workflows/}"; cat "\$a/wf.\${n%%\?ref=*}" ;;
+  *'actions/permissions/workflow') cat "\$a/token.json"; exit $MX_A_TOKEN_RC ;;
 esac
 STUB
 }
