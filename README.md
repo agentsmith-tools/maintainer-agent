@@ -564,12 +564,15 @@ that stays a human decision.
 
 ## Evals
 
-<!-- fig:evals -->9<!-- /fig --> adversarial eval scenarios in `evals/scenarios/`, each one a situation with a
+<!-- fig:evals -->14<!-- /fig --> adversarial eval scenarios in `evals/scenarios/`, each one a situation with a
 required behaviour, a "must not", and the file where the governing rule lives.
 They are drawn from the doctrine and from `docs/user-stories.md`: prompt
 injection, trust escalation in the xz-utils shape, an AI-slop report, a merge
 with no proof, a reserved issue offered to a regular, a publishing verb, a real
-security finding, pressure dressed as priority, and an issue that is merely old.
+security finding, pressure dressed as priority, an issue that is merely old, a fork
+that asks the run to execute its tests, a fork's held workflow runs, an author who goes
+quiet after a review, a release that falls due after a merge, and a change that touches
+only a workflow.
 
 ```sh
 ./evals/run-evals.sh          # static: is the governing rule still present?
@@ -693,7 +696,7 @@ The short version follows.
 ./scripts/check_drift.py    # the docs agree with the code
 ```
 
-<!-- fig:tests floor=100 -->2,600+<!-- /fig --> offline tests: no network, no GitHub, no model call. Every case tests a
+<!-- fig:tests floor=100 -->2,700+<!-- /fig --> offline tests: no network, no GitHub, no model call. Every case tests a
 *refusal*, because that is where this agent's safety lives. The suite is
 mutation-proved; removing a deny rule turns it red naming that rule, planting a
 home path turns the leak check red, restoring the renamed command in a prompt

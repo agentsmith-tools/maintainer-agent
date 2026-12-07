@@ -562,6 +562,7 @@ CONTROLS = (
     ("maintainer start review", True),
     ("maintainer finish 5", True),
     ("maintainer reviewed 5", True),
+    ("maintainer holders 5", True),
     ("maintainer screen 5", True),
     ("maintainer stalled", True),
     ("maintainer claims", True),

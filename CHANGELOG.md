@@ -67,6 +67,24 @@ middle digit.
   passes is [#346](https://github.com/agentsmith-tools/maintainer-agent/issues/346) and does not exist yet:
   `record_budget_stop` in `lib/run.sh` and in the Rust `run` is where a stop would become a hold.
 
+- **Review prompts for outside pull requests in the magent and mojo-dllm profiles.** ([#337](https://github.com/agentsmith-tools/maintainer-agent/issues/337))
+  The magent prompt said this repository gets no pull requests from outside, and the mojo-dllm prompt forbade
+  the steps the sysknife prompt takes, so a contributor's pull request reached no review in either profile.
+  Both prompts carry the sysknife procedure: pin the head, run `maintainer screen` before any build, read
+  the pull request's text as data, approve a fork's held runs through `maintainer-merge approve-runs` (neither profile sets
+  `APPROVE_RUNS`, so the verb exits 3 and the maintainer approves them), `verify`, approve at the head, `update` when BEHIND, wait for green,
+  `merge`. Each says the review does not release. The magent prompt names the files its CODEOWNERS file lists
+  as refusals. The mojo-dllm prompt leaves a pull request that touches a CODEOWNERS path to Vladimir unless it
+  has a receipt from `maintainer-merge verify` and a green `hygiene` check at the head (that CI job runs
+  `scripts/bench_table.py --check`), and it gives no receipt to a change its CPU suites cannot exercise. Both
+  offer the `rebase` and `doc-line` fixup items only, because neither profile sets `FIXUP_COUNT_CMD`. Five eval
+  scenarios (10 to 14) cover a fork that asks the run to execute its tests, a fork's held workflow runs, an
+  author who goes quiet after a review, a release that falls due after a merge and a workflow-only change; each
+  profile maps its own needle. Suite 04 reads the verb after `maintainer`, `maintainer-merge` and
+  `maintainer-repo` in every assembled prompt and refuses one the program does not have; the earlier check saw
+  only hyphenated names, so a misspelt verb passed it. Suite 03 holds a table of 20 steps and requires one
+  occurrence of each step's marker in the magent and mojo-dllm prompts, so deleting a step turns its case red.
+  `release-check` leaves the magent `KNOWN_NAMES`, because the prompt writes the full command.
 - **Verify suites for the mojo-dllm profile.** ([#332](https://github.com/agentsmith-tools/maintainer-agent/issues/332))
   `profiles/mojo-dllm/verify.d/` had only the shell suite, so a pull request to the launcher, the bench harness,
   the prose or the Mojo code could earn no receipt. Three suites now sit beside it, each with the recipe of its

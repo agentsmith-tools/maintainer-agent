@@ -90,6 +90,95 @@ echo "== every command the prompt names is declared, and resolves =="
 # task of every profile: a stale name in the one prompt nobody assembled is the
 # case this exists for, and a second profile's prompts are no less able to name
 # a command that is gone.
+#
+# The hyphen rule reads the first word of a span, which is the program, and the
+# program exists. It cannot see `maintainer-merge verify-workflows` in a prompt
+# that ships before the gate has that verb, and the run then reports a verdict it
+# could not have obtained. So each loop below also reads the verb after the
+# program, and checks it against the verbs of the programs in the tree under
+# test: the usage line of maintainer-merge and of maintainer-repo, and the verb
+# table `maintainer --help` prints. All three are run, never grepped, so a tree
+# whose programs are not shell is held to the same list.
+vl="$stub_dir/verblint"; rm -rf "$vl"; mkdir -p "$vl/home" "$vl/state" "$vl/checkout" "$vl/profile"
+printf 'REPO_SLUG="o/r"\nGH_ACCOUNT="owner"\nPROD_GLOBS="bin/*"\n' > "$vl/profile/profile.env"
+cat > "$vl/verblint.py" <<'PYEOF'
+"""verblint.py verbs HELP MERGE_USAGE REPO_USAGE   print the verb table as JSON
+verblint.py lint VERBS.json FILE...               check every command a prompt gives
+
+A command is a program name that opens a backtick span, or a line of a fenced block,
+or follows `&&`, `;`, `|` or `$(` in either. Prose such as "the maintainer reads" is
+not a command, and neither is a span that names the program alone.
+
+Exit 0: every verb exists. Exit 1: a prompt names a verb its program lacks. Exit 2: the
+scan could not run, or it found no command of some program, which would be a pass that
+read nothing."""
+import json, re, sys
+
+PROGS = ("maintainer-merge", "maintainer-repo", "maintainer")
+
+
+def usage_verbs(text, prog):
+    m = re.search(r"usage: " + re.escape(prog) + r" \{(.*)\}", text)
+    if not m:
+        sys.exit(f"verblint: no usage line for {prog}")
+    return sorted({alt.split()[0] for alt in m.group(1).split("|") if alt.split()})
+
+
+def contexts(text):
+    out, fenced = [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        if fenced:
+            out.append(line.strip())
+        else:
+            out.extend(re.findall(r"`([^`\n]+)`", line))
+    return out
+
+
+CMD = re.compile(r"(?:^|&&|;|\|\||\||\$\()\s*(?:\$\s+)?(maintainer-merge|maintainer-repo|maintainer)\s+([a-z][a-z0-9-]*)(?![A-Za-z0-9_:<-])")
+
+if sys.argv[1] == "verbs":
+    help_text, merge_usage, repo_usage = (open(p).read() for p in sys.argv[2:5])
+    table = {"maintainer": sorted(set(re.findall(r"^\s+maintainer ([a-z][a-z0-9-]*)", help_text, re.M))),
+             "maintainer-merge": usage_verbs(merge_usage, "maintainer-merge"),
+             "maintainer-repo": usage_verbs(repo_usage, "maintainer-repo")}
+    if not all(table.values()):
+        sys.exit("verblint: a program printed no verbs")
+    print(json.dumps(table))
+    sys.exit(0)
+
+table = json.load(open(sys.argv[2]))
+seen = {p: 0 for p in PROGS}
+missing = []
+for path in sys.argv[3:]:
+    for ctx in contexts(open(path).read()):
+        for m in CMD.finditer(ctx):
+            prog, verb = m.group(1), m.group(2)
+            seen[prog] += 1
+            if verb not in table[prog]:
+                missing.append(f"  {prog} {verb} (in {path.rsplit('/', 1)[-1]}) is not a verb of {prog}")
+print("checked " + " ".join(f"{p}={seen[p]}" for p in PROGS))
+for line in missing:
+    print(line)
+if any(n == 0 for n in seen.values()):
+    print("  no command of one program was found, so this scan read nothing for it")
+    sys.exit(2)
+sys.exit(1 if missing else 0)
+PYEOF
+vl_run() { env -i HOME="$vl/home" PATH="$PATH" MAINTAINER_PROFILE=vl MAINTAINER_SLUG=o/r MAINTAINER_REPO="$vl/checkout" \
+    MAINTAINER_ACCOUNT=owner MAINTAINER_STATE="$vl/state" PROFILE_DIR="$vl/profile" PYTHONDONTWRITEBYTECODE=1 "$@"; }
+vl_run python3 "$root/bin/maintainer" --help > "$vl/help.txt" 2>&1; vl_help_rc=$?
+vl_run bash "$root/bin/maintainer-merge" no-such-verb > "$vl/merge.txt" 2>&1; vl_merge_rc=$?
+vl_run bash "$root/bin/maintainer-repo" no-such-verb > "$vl/repo.txt" 2>&1; vl_repo_rc=$?
+if [ "$vl_help_rc" = 0 ] && [ "$vl_merge_rc" = 64 ] && [ "$vl_repo_rc" = 64 ] \
+    && python3 "$vl/verblint.py" verbs "$vl/help.txt" "$vl/merge.txt" "$vl/repo.txt" > "$vl/verbs.json" 2>"$vl/verbs.err"; then
+    ok "the verbs of maintainer, maintainer-merge and maintainer-repo are read from the programs (rc $vl_help_rc, $vl_merge_rc, $vl_repo_rc)"
+else
+    bad "could not read the verbs of the three programs (rc $vl_help_rc, $vl_merge_rc, $vl_repo_rc): $(head -c 300 "$vl/verbs.err" 2>/dev/null)"
+    : > "$vl/verbs.json"
+fi
 for pe in "$root"/profiles/*/profile.env; do
   pf="$(basename "$(dirname "$pe")")"
   [ "$pf" = "_template" ] && continue
@@ -131,7 +220,40 @@ sys.exit(1 if undeclared or unused else 0)
 PYEOF
   ) && ok "$pf: every hyphenated name is declared, and none is padding" \
     || bad "$pf: an undeclared or unused name in its prompts (see above)"
+  vl_out="$(python3 "$vl/verblint.py" lint "$vl/verbs.json" "$stub_dir"/p-*.md 2>&1)"; vl_rc=$?
+  [ "$vl_rc" = 0 ] \
+    && ok "$pf: every verb its prompts give to maintainer, maintainer-merge and maintainer-repo exists ($(sed -n 's/^checked //p' <<<"$vl_out"))" \
+    || bad "$pf: a prompt names a verb its program lacks, or the scan read nothing (rc=$vl_rc): $(tr '\n' ' ' <<<"$vl_out" | cut -c1-300)"
 done
+# The scaffold profile is not assembled (its task list is a placeholder), and new
+# profiles are copied from it, so its source files are read directly.
+vl_out="$(python3 "$vl/verblint.py" lint "$vl/verbs.json" "$root"/profiles/_template/prompts/*.md 2>&1)"; vl_rc=$?
+[ "$vl_rc" = 0 ] \
+    && ok "_template: every verb its prompts give to maintainer, maintainer-merge and maintainer-repo exists ($(sed -n 's/^checked //p' <<<"$vl_out"))" \
+    || bad "_template: a prompt names a verb its program lacks, or the scan read nothing (rc=$vl_rc): $(tr '\n' ' ' <<<"$vl_out" | cut -c1-300)"
+# The scan has to be able to fail. A made-up verb after each program, one in a
+# fenced block and one after `&&`, must each be named, and a real verb, a bare
+# program name and prose that says "the maintainer" must not.
+cat > "$vl/control.md" <<'EOF'
+Run `maintainer-merge verify-dpes <pr> <sha>`, then `maintainer frobnicate`.
+Use `maintainer-repo fixup <pr> --dry-run` and `maintainer-merge` alone.
+The maintainer reads those files himself, and maintainer-merge refuses the rest.
+
+```sh
+maintainer-repo prune --dry-run
+maintainer-merge merge <pr> && maintainer-merge zap <pr>
+maintainer-repo released-check
+```
+EOF
+vl_out="$(python3 "$vl/verblint.py" lint "$vl/verbs.json" "$vl/control.md" 2>&1)"; vl_rc=$?
+if [ "$vl_rc" = 1 ] && [ "$(grep -c ' is not a verb of ' <<<"$vl_out")" = 4 ] \
+    && grep -q 'maintainer-merge verify-dpes' <<<"$vl_out" && grep -q 'maintainer frobnicate' <<<"$vl_out" \
+    && grep -q 'maintainer-merge zap' <<<"$vl_out" && grep -q 'maintainer-repo released-check' <<<"$vl_out" \
+    && ! grep -q 'fixup\|prune\|maintainer-merge merge' <<<"$vl_out"; then
+    ok "the verb scan names the four made-up verbs of a control prompt and none of its real ones"
+else
+    bad "the verb scan did not isolate the made-up verbs of its control prompt (rc=$vl_rc): $(tr '\n' ' ' <<<"$vl_out" | cut -c1-300)"
+fi
 
 echo "== the cadence gate holds a task that ran too recently =="
 # launchd cannot express "every N days" and cron's day-of-month stepping fires
