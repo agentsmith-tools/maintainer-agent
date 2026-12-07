@@ -82,17 +82,13 @@ RestrictRealtime=yes
 Description=maintainer: magent issues (timer)
 
 [Timer]
-# Two slots, not one. A run that cannot reach GitHub exits 75 having done
-# nothing, and systemd will not retry a Type=oneshot unit, so a single slot
-# turns one refused start into a whole lost cycle: two days for issues, three
-# for ci, five for audit. On this host the network is down overnight and
-# returns between 10:00 and 12:30, and the 09:13 slot fired into that window on
-# 2026-09-04, 05, 06 and 07 without once succeeding.
+# Written by install.sh from ONCALENDAR_issues in profiles/magent/profile.env. Change it there:
+# this file is rewritten on every install and removed when the profile stops listing the task.
 #
-# The second slot costs nothing on a good day. min_gate in run.sh skips a task
-# whose last-<task>.json is younger than MIN_HOURS_<task>, and `finish` writes
-# that file only on success, so the retry runs exactly when the first slot
-# failed. tests/run-tests.sh enforces that one gap here stays under MIN_HOURS.
+# More than one OnCalendar line is a retry slot. A run that cannot reach GitHub exits 75 having
+# done nothing, and systemd does not retry a Type=oneshot unit, so the next slot is the retry.
+# min_gate in run.sh skips a slot whose task ran less than MIN_HOURS_issues ago, so a spare slot
+# costs one "skipped:" line on a good day and runs for real after a failure.
 OnCalendar=*-*-* 12:17:00
 OnCalendar=*-*-* 17:17:00
 Persistent=true
@@ -106,17 +102,13 @@ WantedBy=timers.target
 Description=maintainer: magent review (timer)
 
 [Timer]
-# Two slots, not one. A run that cannot reach GitHub exits 75 having done
-# nothing, and systemd will not retry a Type=oneshot unit, so a single slot
-# turns one refused start into a whole lost cycle: two days for issues, three
-# for ci, five for audit. On this host the network is down overnight and
-# returns between 10:00 and 12:30, and the 09:13 slot fired into that window on
-# 2026-09-04, 05, 06 and 07 without once succeeding.
+# Written by install.sh from ONCALENDAR_review in profiles/magent/profile.env. Change it there:
+# this file is rewritten on every install and removed when the profile stops listing the task.
 #
-# The second slot costs nothing on a good day. min_gate in run.sh skips a task
-# whose last-<task>.json is younger than MIN_HOURS_<task>, and `finish` writes
-# that file only on success, so the retry runs exactly when the first slot
-# failed. tests/run-tests.sh enforces that one gap here stays under MIN_HOURS.
+# More than one OnCalendar line is a retry slot. A run that cannot reach GitHub exits 75 having
+# done nothing, and systemd does not retry a Type=oneshot unit, so the next slot is the retry.
+# min_gate in run.sh skips a slot whose task ran less than MIN_HOURS_review ago, so a spare slot
+# costs one "skipped:" line on a good day and runs for real after a failure.
 OnCalendar=*-*-* 11:17:00
 OnCalendar=*-*-* 16:17:00
 Persistent=true
@@ -125,53 +117,18 @@ Unit=maintainer@magent-review.service
 
 [Install]
 WantedBy=timers.target
-=== ./maintainer@mojo-dllm-issues.timer ===
-[Unit]
-Description=maintainer: mojo-dllm issues (timer)
-
-[Timer]
-# Fires daily. The real cadence is MIN_HOURS_issues in profiles/mojo-dllm/profile.env,
-# which run.sh enforces on every platform.
-OnCalendar=*-*-* 14:17:00
-OnCalendar=*-*-* 19:17:00
-Persistent=true
-RandomizedDelaySec=300
-Unit=maintainer@mojo-dllm-issues.service
-
-[Install]
-WantedBy=timers.target
-=== ./maintainer@mojo-dllm-review.timer ===
-[Unit]
-Description=maintainer: mojo-dllm review (timer)
-
-[Timer]
-# Fires daily. The real cadence is MIN_HOURS_review in profiles/mojo-dllm/profile.env,
-# which run.sh enforces on every platform.
-OnCalendar=*-*-* 13:17:00
-OnCalendar=*-*-* 18:17:00
-OnCalendar=*-*-* 21:17:00
-Persistent=true
-RandomizedDelaySec=300
-Unit=maintainer@mojo-dllm-review.service
-
-[Install]
-WantedBy=timers.target
 === ./maintainer@sysknife-audit.timer ===
 [Unit]
 Description=maintainer: sysknife audit (timer)
 
 [Timer]
-# Two slots, not one. A run that cannot reach GitHub exits 75 having done
-# nothing, and systemd will not retry a Type=oneshot unit, so a single slot
-# turns one refused start into a whole lost cycle: two days for issues, three
-# for ci, five for audit. On this host the network is down overnight and
-# returns between 10:00 and 12:30, and the 09:13 slot fired into that window on
-# 2026-09-04, 05, 06 and 07 without once succeeding.
+# Written by install.sh from ONCALENDAR_audit in profiles/sysknife/profile.env. Change it there:
+# this file is rewritten on every install and removed when the profile stops listing the task.
 #
-# The second slot costs nothing on a good day. min_gate in run.sh skips a task
-# whose last-<task>.json is younger than MIN_HOURS_<task>, and `finish` writes
-# that file only on success, so the retry runs exactly when the first slot
-# failed. tests/run-tests.sh enforces that one gap here stays under MIN_HOURS.
+# More than one OnCalendar line is a retry slot. A run that cannot reach GitHub exits 75 having
+# done nothing, and systemd does not retry a Type=oneshot unit, so the next slot is the retry.
+# min_gate in run.sh skips a slot whose task ran less than MIN_HOURS_audit ago, so a spare slot
+# costs one "skipped:" line on a good day and runs for real after a failure.
 OnCalendar=*-*-1/5 14:51:00
 OnCalendar=*-*-1/5 19:51:00
 Persistent=true
@@ -185,17 +142,13 @@ WantedBy=timers.target
 Description=maintainer: sysknife ci (timer)
 
 [Timer]
-# Two slots, not one. A run that cannot reach GitHub exits 75 having done
-# nothing, and systemd will not retry a Type=oneshot unit, so a single slot
-# turns one refused start into a whole lost cycle: two days for issues, three
-# for ci, five for audit. On this host the network is down overnight and
-# returns between 10:00 and 12:30, and the 09:13 slot fired into that window on
-# 2026-09-04, 05, 06 and 07 without once succeeding.
+# Written by install.sh from ONCALENDAR_ci in profiles/sysknife/profile.env. Change it there:
+# this file is rewritten on every install and removed when the profile stops listing the task.
 #
-# The second slot costs nothing on a good day. min_gate in run.sh skips a task
-# whose last-<task>.json is younger than MIN_HOURS_<task>, and `finish` writes
-# that file only on success, so the retry runs exactly when the first slot
-# failed. tests/run-tests.sh enforces that one gap here stays under MIN_HOURS.
+# More than one OnCalendar line is a retry slot. A run that cannot reach GitHub exits 75 having
+# done nothing, and systemd does not retry a Type=oneshot unit, so the next slot is the retry.
+# min_gate in run.sh skips a slot whose task ran less than MIN_HOURS_ci ago, so a spare slot
+# costs one "skipped:" line on a good day and runs for real after a failure.
 OnCalendar=*-*-1/3 13:41:00
 OnCalendar=*-*-1/3 18:41:00
 Persistent=true
@@ -209,17 +162,13 @@ WantedBy=timers.target
 Description=maintainer: sysknife issues (timer)
 
 [Timer]
-# Two slots, not one. A run that cannot reach GitHub exits 75 having done
-# nothing, and systemd will not retry a Type=oneshot unit, so a single slot
-# turns one refused start into a whole lost cycle: two days for issues, three
-# for ci, five for audit. On this host the network is down overnight and
-# returns between 10:00 and 12:30, and the 09:13 slot fired into that window on
-# 2026-09-04, 05, 06 and 07 without once succeeding.
+# Written by install.sh from ONCALENDAR_issues in profiles/sysknife/profile.env. Change it there:
+# this file is rewritten on every install and removed when the profile stops listing the task.
 #
-# The second slot costs nothing on a good day. min_gate in run.sh skips a task
-# whose last-<task>.json is younger than MIN_HOURS_<task>, and `finish` writes
-# that file only on success, so the retry runs exactly when the first slot
-# failed. tests/run-tests.sh enforces that one gap here stays under MIN_HOURS.
+# More than one OnCalendar line is a retry slot. A run that cannot reach GitHub exits 75 having
+# done nothing, and systemd does not retry a Type=oneshot unit, so the next slot is the retry.
+# min_gate in run.sh skips a slot whose task ran less than MIN_HOURS_issues ago, so a spare slot
+# costs one "skipped:" line on a good day and runs for real after a failure.
 OnCalendar=*-*-1/2 12:31:00
 OnCalendar=*-*-1/2 17:31:00
 Persistent=true
@@ -233,17 +182,13 @@ WantedBy=timers.target
 Description=maintainer: sysknife review (timer)
 
 [Timer]
-# Two slots, not one. A run that cannot reach GitHub exits 75 having done
-# nothing, and systemd will not retry a Type=oneshot unit, so a single slot
-# turns one refused start into a whole lost cycle: two days for issues, three
-# for ci, five for audit. On this host the network is down overnight and
-# returns between 10:00 and 12:30, and the 09:13 slot fired into that window on
-# 2026-09-04, 05, 06 and 07 without once succeeding.
+# Written by install.sh from ONCALENDAR_review in profiles/sysknife/profile.env. Change it there:
+# this file is rewritten on every install and removed when the profile stops listing the task.
 #
-# The second slot costs nothing on a good day. min_gate in run.sh skips a task
-# whose last-<task>.json is younger than MIN_HOURS_<task>, and `finish` writes
-# that file only on success, so the retry runs exactly when the first slot
-# failed. tests/run-tests.sh enforces that one gap here stays under MIN_HOURS.
+# More than one OnCalendar line is a retry slot. A run that cannot reach GitHub exits 75 having
+# done nothing, and systemd does not retry a Type=oneshot unit, so the next slot is the retry.
+# min_gate in run.sh skips a slot whose task ran less than MIN_HOURS_review ago, so a spare slot
+# costs one "skipped:" line on a good day and runs for real after a failure.
 OnCalendar=*-*-* 11:13:00
 OnCalendar=*-*-* 16:13:00
 OnCalendar=*-*-* 21:13:00

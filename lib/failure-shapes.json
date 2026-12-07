@@ -151,6 +151,18 @@
       "fix": "gh auth login --user <the profile's account>"
     },
     {
+      "id": "host-slot-held",
+      "class": "transient",
+      "pattern": "another run held the host slot for over [0-9]+s",
+      "means": "runs of other profiles held every host slot for the whole wait"
+    },
+    {
+      "id": "disk-floor",
+      "class": "transient",
+      "pattern": "disk floor: only [0-9.]+ GiB free on .{0,120}",
+      "means": "a disk this run needs was below MIN_FREE_GIB, so nothing started"
+    },
+    {
       "id": "checkout-refresh-failed",
       "class": "transient",
       "pattern": "refresh failed, no agent run started",
@@ -168,6 +180,13 @@
       "pattern": "\\bKilled\\b|out of memory|oom-kill|signal 9",
       "means": "something outside the run killed the process, so it never said why",
       "fix": "journalctl --user -u maintainer@<profile>-<task> -n 50"
+    },
+    {
+      "id": "enospc",
+      "class": "needs_human",
+      "pattern": "no space left on device|enospc|disk quota exceeded",
+      "means": "a disk filled during the run, and no retry frees it",
+      "fix": "df -h, then free space: podman system prune, maintainer gc"
     },
     {
       "id": "no-doctrine",

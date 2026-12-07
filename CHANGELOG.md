@@ -41,6 +41,35 @@ middle digit.
 
 ### Added
 
+- **Host limits for scheduled runs: one run at a time, a disk floor, and timers written from the profiles.** ([#361](https://github.com/agentsmith-tools/maintainer-agent/issues/361))
+  The per-profile lock held tasks of one profile apart and let three profiles run model sessions and container
+  verifies side by side; their memory peaks can add up to all of the 25.3 GiB the machine reports as available. `lib/run.sh` now takes a
+  host slot after the profile lock: `HOST_MAX_RUNS` slot files under the runtime directory, held on descriptor 8 until the run
+  ends, which the agent inherits as it inherits the profile lock. A run that finds every slot busy waits on one
+  and exits 75 when `LOCK_WAIT` is spent; that wait draws on the same `LOCK_WAIT` budget as the profile lock,
+  so both fit inside the unit's `TimeoutStartSec`. Before it starts, a run reads the free space of the state
+  directory, the podman storage and `TMPDIR`. Below `MIN_FREE_GIB` it exits 75 and names the mount; a `df`
+  that fails or prints nothing usable refuses with exit 1. A `HOST_MAX_RUNS`, `MIN_FREE_GIB` or
+  `CATCHUP_SPREAD_SECONDS` that is not a number refuses the run and names the key, and a `MIN_FREE_GIB` above
+  999999 refuses with exit 64. Each `profile.env` states
+  the three values with a `# reason:` line and the measurement behind it (journal memory peaks of 77 runs,
+  `free`, `du`, `podman images`).
+  The cadence gate compares seconds and gives a firing the timer's own jitter (`RandomizedDelaySec` plus
+  `AccuracySec`, read with one `systemctl --user show`), so a slot that lands a few minutes early runs instead
+  of costing a cycle; a timer it cannot read counts as no jitter and the gate holds. The old gate compared whole
+  hours. A timer that fires later than its jitter, as every timer does after a resume, waits a fixed offset
+  inside `CATCHUP_SPREAD_SECONDS` derived from its profile and task name, so the tasks of a resume start in a
+  row. `lib/failure-shapes.json` gains `host-slot-held` and `disk-floor` (both transient) and `enospc`, which
+  needs a person: a full disk is not retried every cycle. When `maintainer failed` cannot write the failure
+  marker, `lib/run.sh` writes a second copy under `$XDG_RUNTIME_DIR` and says where.
+  `install.sh` writes one timer per task from `ONCALENDAR_<task>` in the profile (specs separated by
+  semicolons), and removes the timer of a task its profile no longer lists. It refuses a task name outside
+  `[A-Za-z0-9_]` before it writes anything: `run-instance.sh` splits the unit instance on the last hyphen, so a
+  hyphenated task would start a different task. `new-profile.sh` writes the `ONCALENDAR_<task>` lines and no
+  unit file. The eight static files under `platform/linux/maintainer@*.timer` are gone; their schedules moved
+  to the three profiles unchanged. `mx-run`, `mx-install` and `mx-profile` follow the same rules. `tests/suites/10` counts the timers the
+  profiles define and holds `CATCHUP_SPREAD_SECONDS` at or above the queue (timers x 513 s / `HOST_MAX_RUNS`)
+  and below `TimeoutStartSec` once `LOCK_WAIT` is added: 14 timers fit, a 15th does not.
 - **The issues task runs the whole loop in all three profiles: spot, offer, assign, take back, reassign.**
   Only sysknife did. The magent prompt told the run to skip the assignment step while `jay23606` had six merged
   pull requests, and the mojo-dllm prompt held issues with a per-contributor `for:<handle>` label that the wall
@@ -255,6 +284,22 @@ middle digit.
 
 ### Fixed
 
+- **A signal ends the Rust gate the way it ended the bash gate: no scratch directory, no held merge window.** The bash
+  gate removes its scratch directories and gives back the merge window in an `EXIT` trap that SIGHUP, SIGINT,
+  SIGTERM and `timeout` all run. The Rust gate ran no destructor on a signal, so a verify that `timeout` ended left
+  its source checkout and cargo target under the state directory, and a merge that was ended while `gh pr merge`
+  ran kept the window until it expired. `mx_gate::trap` now stops the container run, forwards the signal to the
+  other children, removes the armed paths and the sandbox's own directories, gives the window back, and dies of
+  the signal (128 + n). A pipeline that a handler killed holds before it answers, as `RealProc` calls do, so the
+  gate prints no verdict about it. `tests/characterization/gate-signals.sh` (8 cases) and two end-to-end tests
+  measure it on both programs: the bash gate and the Rust gate pass all 8 cases, and removing the handler turns the end-to-end tests red.
+  The Rust gate no longer prints `line N:` in its messages, the bash gate's own line numbers (decision PB-7).
+- **The gate's text tests read frozen golden files, not `bin/maintainer-merge` or `lib/profile.sh`.** The recorder
+  runs only with `MX_RECORD_GOLDEN=1` and replaces a golden file only with `MX_RECORD_GOLDEN_REPLACE=1`, after it
+  compares. `scripts/rust-gate.sh` runs it as a step of its own.
+- **The three `verify-deps` pin cases pass on the Rust tree.** The stub classifier of suite 06 left out the `pip`
+  section, and the Rust gate refuses a verdict that omits a section (P3C-11). The stub prints `"pip": []` and a
+  test and a differential variant hold the refusal.
 - **A commit runs the offline suite once, and a commit that only concludes a merge runs no hook.**
   The pre-commit hook ran `tests/run-tests.sh` as its own step and again inside `scripts/check_claims.sh`,
   which already fails with the first failing cases when the suite is red and counts its cases, so every

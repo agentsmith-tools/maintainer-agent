@@ -16,8 +16,10 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib-inst.sh"
 ci_init
 
-TIMERS=(maintainer@magent-issues.timer maintainer@magent-review.timer maintainer@sysknife-audit.timer
-        maintainer@sysknife-ci.timer maintainer@sysknife-issues.timer maintainer@sysknife-review.timer)
+# The timers install.sh writes from the fixture profiles (magent#361), in the order it writes and
+# enables them: profiles in glob order, then each profile's tasks in TASKS order.
+TIMERS=(maintainer@magent-review.timer maintainer@magent-issues.timer maintainer@sysknife-review.timer
+        maintainer@sysknife-issues.timer maintainer@sysknife-ci.timer maintainer@sysknife-audit.timer)
 
 # --- flags ------------------------------------------------------------------------
 
@@ -152,7 +154,7 @@ case_install_copies_every_file() {
     for f in maintainer maintainer-merge maintainer-doctor maintainer-repo maintainer-mcp; do
         pairs+=("$CZ_TREE/bin/$f|$CZ_HOME/.local/bin/$f")
     done
-    for f in "$CZ_TREE"/platform/linux/*.service "$CZ_TREE"/platform/linux/*.timer; do
+    for f in "$CZ_TREE"/platform/linux/*.service; do
         pairs+=("$f|$CZ_HOME/.config/systemd/user/$(basename "$f")")
     done
     pairs+=("$CZ_TREE/platform/linux/run-instance.sh|$CZ_SHARE/run-instance.sh")
@@ -165,9 +167,15 @@ case_install_copies_every_file() {
         if [ ! -f "$dst" ]; then cz_note_fail "not deployed: $dst"; continue; fi
         cmp -s "$src" "$dst" || cz_note_fail "deployed file differs from its source: $dst"
     done
-    [ "$n" -ge 35 ] || cz_note_fail "only $n file pairs were checked, expected at least 35"
+    [ "$n" -ge 33 ] || cz_note_fail "only $n file pairs were checked, expected at least 33"
+    # The timers have no source file in the tree: install.sh writes them from the profiles, and
+    # install-timers.sh holds their text. Here the set of them must be exactly the six.
+    local have want
+    have="$(cd "$CZ_HOME/.config/systemd/user" && ls maintainer@*.timer 2>/dev/null | tr '\n' ' ')"
+    want="$(printf '%s\n' "${TIMERS[@]}" | LC_ALL=C sort | tr '\n' ' ')"
+    cz_check "timer units written" "$have" "$want"
 }
-ci_case "install: every library file, script, command, unit and profile file lands byte for byte" case_install_copies_every_file
+ci_case "install: every library file, script, command, unit and profile file lands byte for byte, and one timer per task is written" case_install_copies_every_file
 
 case_install_executables() {
     ci_fixture_profiles
@@ -480,7 +488,7 @@ case_timers_systemctl_calls() {
     for t in "${TIMERS[@]}"; do calls+=("--user enable --now $t"); done
     ci_expect_calls systemctl.calls "${calls[@]}"
 }
-ci_case "timers: daemon-reload first, then enable --now for each timer in glob order" case_timers_systemctl_calls
+ci_case "timers: daemon-reload first, then enable --now for each timer in profile and task order" case_timers_systemctl_calls
 
 case_timers_stamp_before_enable() {
     ci_fixture_profiles
@@ -505,14 +513,15 @@ ci_case "timers: without --timers systemctl is never called and no stamp is writ
 
 case_timers_none_found() {
     ci_fixture_profiles
-    rm -f "$CZ_TREE"/platform/linux/*.timer
+    sed -i 's/^TASKS=.*/TASKS=""/' "$CZ_TREE/profiles/sysknife/profile.env" "$CZ_TREE/profiles/magent/profile.env"
     ci_install --timers
     cz_expect_rc 1
-    cz_expect_stderr "install.sh: --timers matched no unit files under $CZ_TREE/platform/linux"
+    cz_expect_stderr "install.sh: --timers found no task to schedule in any profile under $CZ_TREE/profiles"
     cz_expect_lacks stdout "  done"
     ci_expect_calls systemctl.calls "--user daemon-reload"
+    cz_check "timer units written" "$(find "$CZ_HOME/.config/systemd/user" -name '*.timer' | wc -l | tr -d ' ')" "0"
 }
-ci_case "timers: no timer unit in the tree exits 1 with one stderr line after daemon-reload" case_timers_none_found
+ci_case "timers: no task in any profile exits 1 with one stderr line after daemon-reload and writes no timer" case_timers_none_found
 
 case_timers_enable_fails() {
     ci_fixture_profiles

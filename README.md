@@ -518,8 +518,8 @@ check caught it; and the scaffolder's closing instructions named `run.sh` by its
 deployed path after `maintainer run` had replaced it.
 
 That writes `profiles/widget/` from `profiles/_template/`, substitutes every
-placeholder, refuses to continue if one survives, and generates one systemd
-timer per task. Then rewrite `profiles/widget/prompts/*.md` for the project.
+placeholder, refuses to continue if one survives, and writes one `ONCALENDAR_<task>`
+line per task into `profile.env`; `install.sh` renders one systemd timer from each. Then rewrite `profiles/widget/prompts/*.md` for the project.
 The generic ones are a starting point; `profiles/sysknife/prompts/` is the
 worked set.
 
@@ -702,8 +702,8 @@ The short version follows.
 *refusal*, because that is where this agent's safety lives. The suite is
 mutation-proved; removing a deny rule turns it red naming that rule, planting a
 home path turns the leak check red, restoring the renamed command in a prompt
-turns the command check red, and pointing the installer's timer glob back at the
-directory it used to look in turns the install test red.
+turns the command check red, and emptying the installer's list of timers
+turns the install test red.
 
 The same gates run in three places. `.githooks/pre-commit` runs them before a
 commit exists (`git config core.hooksPath .githooks`), GitHub Actions runs them

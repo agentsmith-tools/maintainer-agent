@@ -410,6 +410,16 @@ mod tests {
     }
 
     #[test]
+    fn one_argument_per_line_and_a_blank_inside_an_argument_stays_inside_it_pb_6() {
+        // The oracle case of gate-hardening.sh: `suite_podman_args` printed these four lines.
+        let printed = "-v\n/home/h o/.cargo:/cargo:O\n-e\nX=1\n";
+        let words = ExtraArgs::split(printed);
+        assert_eq!(words.as_slice().len(), 4);
+        assert_eq!(words.as_slice()[1], "/home/h o/.cargo:/cargo:O");
+        assert_eq!(words.as_slice()[3], "X=1");
+    }
+
+    #[test]
     fn nothing_printed_gives_no_words() {
         assert!(ExtraArgs::split("").as_slice().is_empty());
         assert!(ExtraArgs::split("\n\n").as_slice().is_empty());

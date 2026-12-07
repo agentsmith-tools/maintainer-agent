@@ -8,8 +8,8 @@ build on it, and compares what each produced:
 
   the exit code, standard output and standard error, separately;
   the call log: ONE global file, one line per call to gh, the helper, flock,
-    notify-send, loginctl, sleep, date and the four agent CLIs, in order, with the
-    argument vector, the working directory, where descriptor 9 points, the sha256
+    notify-send, loginctl, sleep, date, df, systemctl and the four agent CLIs, in order, with the
+    argument vector, the working directory, where descriptors 9 and 8 point, the sha256
     of standard input, the names of the environment variables (as one digest) and
     the values of the ones the run exports;
   the state tree: every file under the sandbox home, with its bytes, and what the
@@ -77,15 +77,21 @@ for v in __LOGGED__; do
 done
 if [ -n "${GROQ_API_KEY+x}" ]; then sel="${sel}GROQ_API_KEY=<set>;"; fi
 names="$(env | cut -d= -f1 | grep -v -x -E '_|SHLVL|PWD|OLDPWD' | sort | tr '\n' ',' | sha256sum | cut -c1-12)"
-printf '%s|%s|cwd=%s|fd9=%s|stdin=%s|GH_TOKEN=%s|GITHUB_TOKEN=%s|names=%s|%s\n' \
-    "$name" "${q% }" "$PWD" "$(readlink "/proc/$$/fd/9" 2>/dev/null || echo none)" "$sh_in" "$tok" "$gts" "$names" "$sel" >> "$d/calls.log"
+printf '%s|%s|cwd=%s|fd9=%s|fd8=%s|stdin=%s|GH_TOKEN=%s|GITHUB_TOKEN=%s|names=%s|%s\n' \
+    "$name" "${q% }" "$PWD" "$(readlink "/proc/$$/fd/9" 2>/dev/null || echo none)" "$(readlink "/proc/$$/fd/8" 2>/dev/null || echo none)" "$sh_in" "$tok" "$gts" "$names" "$sel" >> "$d/calls.log"
 # answers: ans/KEY.N.{out,err,rc} for the Nth call of a key, else ans/KEY.{out,err,rc}
 key=""
 case "$name" in
     gh)         key="gh-${1:-}-${2:-}" ;;
     maintainer) key="h-${1:-}" ;;
     claude|codex|opencode|cursor-agent) key=agent ;;
-    flock)      key=flock ;;
+    flock)      key=flock
+                # The host slot is `flock ... 8` and the profile lock `flock ... 9`; a case that answers
+                # one descriptor on its own names it, the others keep the answer of every flock.
+                last="${args[$((${#args[@]} - 1))]}"
+                if [ -e "$d/ans/flock-$last.rc" ] || [ -e "$d/ans/flock-$last.1.rc" ]; then key="flock-$last"; fi ;;
+    df)         key=df ;;
+    systemctl)  key="sc-${2:-}" ;;
     loginctl)   key="loginctl-${1:-}" ;;
     notify-send) key=notify ;;
     sleep)      key=sleep ;;
@@ -98,6 +104,10 @@ n=$((n + 1)); printf '%s' "$n" > "$d/ans/$key.count"
 base="$d/ans/$key"; [ -e "$d/ans/$key.$n.out" ] || [ -e "$d/ans/$key.$n.rc" ] && base="$d/ans/$key.$n"
 if [ "$name" = flock ] && [ -e "$d/flock.touch" ]; then
     touch -d "@$(cat "$d/now")" "$(cat "$d/flock.touch")"
+fi
+# A wait that takes time: after the call, the clock the date stub reads moves on.
+if [ "$name" = flock ] && [ -e "$d/flock.advance.${args[$((${#args[@]} - 1))]}" ]; then
+    printf '%s\n' "$(( $(cat "$d/now") + $(cat "$d/flock.advance.${args[$((${#args[@]} - 1))]}") ))" > "$d/now"
 fi
 if [ -e "$d/agent.behave" ] && [ "$key" = agent ]; then . "$d/agent.behave"; fi
 [ -e "$base.out" ] && cat "$base.out"
@@ -133,6 +143,16 @@ COST_MONTH_MAX_USD=2000
 '''
 
 
+# `df -Pk` of a mount with 99 000 000 KiB (about 94 GiB) free.
+DF_AMPLE = ("Filesystem     1024-blocks      Used Available Capacity Mounted on\n"
+            "/dev/fixture     100000000   1000000  99000000       1% /fixture")
+
+
+def df_text(avail_kib, mount="/mnt/x"):
+    return ("Filesystem     1024-blocks      Used Available Capacity Mounted on\n"
+            "/dev/fixture     976762584 976000000 %s      99%% %s" % (avail_kib, mount))
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -149,6 +169,7 @@ class Sandbox:
         self.tools = realtools
         self.env = {}
         self.runner_args = []
+        self.hold8 = False
 
     def build(self):
         if self.dir.exists():
@@ -174,7 +195,7 @@ class Sandbox:
         (d / "stub").write_text(STUB)
         os.chmod(d / "stub", 0o755)
         for name in ("gh", "claude", "codex", "opencode", "cursor-agent", "notify-send", "loginctl", "sleep",
-                     "date", "flock"):
+                     "date", "flock", "df"):
             (d / "bin" / name).symlink_to("../stub")
         (d / "home" / ".local" / "bin" / "maintainer").symlink_to("../../../stub")
         (d / "tools").mkdir()
@@ -199,8 +220,11 @@ class Sandbox:
             "MAINTAINER_GH_BACKOFF": "0",
         }
         self.runner_args = []
+        self.hold8 = False
         # What the real tools would print, so a scenario that does not care gets a
         # run that works from the first call to the last.
+        self.ans("df", DF_AMPLE, 0)
+        self.ans("sc-show-environment", "", 1)
         self.ans("gh-auth-switch", "", 0)
         self.ans("gh-api-user", "fxacct", 0)
         self.ans("gh-auth-token", TOKEN, 0)
@@ -225,6 +249,19 @@ class Sandbox:
         Path(str(base) + ".rc").write_text(str(rc))
         if err is not None:
             Path(str(base) + ".err").write_text(err)
+
+    def systemctl(self, show=None):
+        """A host with a systemd user session whose timer answers `show`, or cannot be read (None)."""
+        (self.dir / "bin" / "systemctl").symlink_to("../stub")
+        self.ans("sc-show-environment", "", 0)
+        if show is None:
+            self.ans("sc-show", "", 1)
+        else:
+            self.ans("sc-show", show, 0)
+
+    def podman(self):
+        """A host with podman on its path. The run never starts it: it only asks `command -v`."""
+        (self.dir / "bin" / "podman").symlink_to("../stub")
 
     def profile_add(self, line):
         with open(self.profile_dir / "profile.env", "a") as f:
@@ -300,8 +337,11 @@ class Sandbox:
         env = ["%s=%s" % (k, v) for k, v in self.env.items()]
         out, err = self.dir / "stdout.txt", self.dir / "stderr.txt"
         cmd = ["env", "-i"] + env + [self.tools["timeout"], "60", self.tools["bash"], str(self.dir / "tree/lib/run.sh")] + list(args)
+        # Descriptor 9 is closed, as a caller that holds none; descriptor 8 is open on /dev/null only
+        # for the scenario that tests a caller that holds it (decision P361-fd8).
+        setup = 'exec 9>&-; exec 8>/dev/null; exec "$@"' if self.hold8 else 'exec 9>&-; exec 8>&-; exec "$@"'
         with open(out, "wb") as o, open(err, "wb") as e, open(os.devnull, "rb") as i:
-            cp = subprocess.run(["bash", "-c", 'exec 9>&-; exec "$@"', "x"] + cmd, stdin=i, stdout=o, stderr=e)
+            cp = subprocess.run(["bash", "-c", setup, "x"] + cmd, stdin=i, stdout=o, stderr=e)
         return cp.returncode
 
     def collect(self, rc):
@@ -881,6 +921,204 @@ def named_scenarios():
 
     add("d18-backend-relative-path", lambda sb: sb.env.update({"MAINTAINER_BACKEND": "../backends/codex"}), explain=d18)
     add("d18-backend-slash", lambda sb: sb.env.update({"MAINTAINER_BACKEND": "./codex"}), explain=d18)
+
+    # --- what the machine allows a run (magent#361) ---------------------------------------------------------
+    # The host slot: descriptor 8, after the profile lock and the lease.
+    add("slot-busy-then-run", lambda sb: (sb.ans("flock-8.1", "", 1), sb.ans("flock-8.2", "", 0)))
+    add("slot-timeout", lambda sb: sb.ans("flock-8", "", 1))
+    add("slot-timeout-wait-5", lambda sb: (sb.ans("flock-8", "", 1), sb.env.update({"MAINTAINER_LOCK_WAIT": "5"})))
+    add("slot-timeout-wait-0", lambda sb: (sb.ans("flock-8", "", 1), sb.env.update({"MAINTAINER_LOCK_WAIT": "0"})))
+    add("slot-flock-rc2-is-busy", lambda sb: (sb.ans("flock-8.1", "", 2), sb.ans("flock-8.2", "", 0)))
+    add("slot-flock-prints", lambda sb: sb.ans("flock-8", "slot says", 0, err="slot warns\n"))
+    add("slot-two-first-busy", lambda sb: (sb.profile_add("HOST_MAX_RUNS=2"), sb.ans("flock-8.1", "", 1), sb.ans("flock-8.2", "", 0)))
+    add("slot-two-both-busy", lambda sb: (sb.profile_add("HOST_MAX_RUNS=2"), sb.ans("flock-8", "", 1)))
+    for task in ("review", "issues"):
+        add("slot-three-all-busy-%s" % task, lambda sb: (sb.profile_add("HOST_MAX_RUNS=3"), sb.ans("flock-8.1", "", 1), sb.ans("flock-8.2", "", 1),
+                                                         sb.ans("flock-8.3", "", 1), sb.ans("flock-8.4", "", 0)), args=("fx", task))
+    add("slot-budget-shared", lambda sb: ((sb.dir / "flock.advance.9").write_text("1000"), sb.ans("flock-8.1", "", 1), sb.ans("flock-8.2", "", 0)))
+    add("slot-budget-spent", lambda sb: ((sb.dir / "flock.advance.9").write_text("4000"), sb.ans("flock-8", "", 1)))
+    add("slot-budget-spent-exactly", lambda sb: ((sb.dir / "flock.advance.9").write_text("3600"), sb.ans("flock-8", "", 1)))
+
+    def slot_real(sb):
+        sb.rm("bin/flock")
+        (sb.dir / "bin" / "flock").symlink_to(sb.tools["flock"])
+
+    add("slot-real-free", slot_real)
+    add("slot-runtime-dir", lambda sb: (( sb.dir / "home" / "run").mkdir(), sb.env.update({"XDG_RUNTIME_DIR": str(sb.dir / "home" / "run")})))
+    add("slot-runtime-dir-made", lambda sb: sb.env.update({"XDG_RUNTIME_DIR": str(sb.dir / "home" / "run" / "deeper")}))
+    add("slot-runtime-dir-empty-falls-back", lambda sb: sb.env.update({"XDG_RUNTIME_DIR": ""}))
+    add("slot-dir-cannot-be-made", lambda sb: ((sb.dir / "home" / "blocker").write_text("x"), sb.env.update({"XDG_RUNTIME_DIR": str(sb.dir / "home" / "blocker")})))
+    add("slot-gate-two-skips-before-slot", lambda sb: (sb.last_ran("review", 72000), (sb.dir / "flock.touch").write_text(str(sb.state / "state" / "last-review.json"))))
+    add("slot-preview-takes-none", lambda sb: sb.ans("flock-8", "", 1), args=("--show-prompt", "fx", "review"))
+    for label, bad in (("zero", "0"), ("word", "x"), ("fraction", "1.5"), ("negative", "-1"), ("leading-zero", "01"), ("empty", "")):
+        add("limit-host-max-runs-%s" % label, lambda sb, b=bad: sb.profile_add("HOST_MAX_RUNS=%s" % b))
+        add("limit-min-free-gib-%s" % label, lambda sb, b=bad: sb.profile_add("MIN_FREE_GIB=%s" % b))
+    for label, bad in (("word", "x"), ("negative", "-1"), ("fraction", "1.5"), ("empty", "")):
+        add("limit-catchup-spread-%s" % label, lambda sb, b=bad: sb.profile_add("CATCHUP_SPREAD_SECONDS=%s" % b))
+    add("limit-checked-after-backend", lambda sb: (sb.profile_add("HOST_MAX_RUNS=x"), sb.env.update({"MAINTAINER_BACKEND": "nosuch"})))
+    add("limit-preview-skips-check", lambda sb: sb.profile_add("HOST_MAX_RUNS=x"), args=("--show-prompt", "fx", "review"))
+    add("limit-from-environment", lambda sb: (sb.env.update({"MAINTAINER_HOST_MAX_RUNS": "2"}), sb.ans("flock-8.1", "", 1)))
+
+    # The disk floor: the state directory, the podman storage when podman is installed, TMPDIR.
+    GIB = 1048576
+    add("disk-ample-no-podman")
+    add("disk-ample-podman", lambda sb: (sb.podman(), (sb.dir / "home" / ".local" / "share" / "containers" / "storage").mkdir(parents=True)))
+    add("disk-podman-storage-never-used", lambda sb: sb.podman())
+    add("disk-state-low", lambda sb: sb.ans("df.1", df_text(3 * GIB, "/mnt/state")))
+    add("disk-tmp-low", lambda sb: (sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(1 * GIB, "/tmp"))))
+    add("disk-podman-low", lambda sb: (sb.podman(), (sb.dir / "home" / ".local" / "share" / "containers" / "storage").mkdir(parents=True),
+                                       sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(2 * GIB, "/mnt/containers"))))
+    add("disk-tmp-low-with-podman", lambda sb: (sb.podman(), sb.ans("df.1", DF_AMPLE), sb.ans("df.2", DF_AMPLE),
+                                                sb.ans("df.3", df_text(1 * GIB, "/tmp"))))
+    add("disk-one-kib-below", lambda sb: sb.ans("df.1", df_text(10 * GIB - 1, "/mnt/state")))
+    add("disk-exactly-the-floor", lambda sb: sb.ans("df.1", df_text(10 * GIB, "/mnt/state")))
+    add("disk-zero-free", lambda sb: sb.ans("df.1", df_text(0, "/")))
+    add("disk-floor-from-profile", lambda sb: (sb.profile_add("MIN_FREE_GIB=40"), sb.ans("df.1", df_text(30 * GIB, "/mnt/state"))))
+    add("disk-floor-from-environment", lambda sb: (sb.env.update({"MAINTAINER_MIN_FREE_GIB": "50"}), sb.ans("df.1", df_text(30 * GIB, "/mnt/state"))))
+    for kib in (262144, 786432, 1310720, 1835008, 1900000, 10223616, 3 * GIB + 1, 11):
+        add("disk-rounding-%d" % kib, lambda sb, k=kib: sb.ans("df.1", df_text(k, "/mnt/state")))
+    add("disk-mount-with-blanks", lambda sb: sb.ans("df.1", df_text(2 * GIB, "/mnt/two  words")))
+    add("disk-df-fails", lambda sb: sb.ans("df", "", 1))
+    add("disk-df-fails-on-tmp", lambda sb: (sb.ans("df.1", DF_AMPLE), sb.ans("df.2", "", 1)))
+    add("disk-df-missing", lambda sb: sb.rm("bin/df"))
+    for label, text in (("garbage", "Filesystem Used\nfoo bar"), ("header-only", "Filesystem 1024-blocks Used Available Capacity Mounted on"),
+                        ("empty", ""), ("negative", df_text("-5")), ("word", df_text("many")), ("short-row", "h\nx y z")):
+        add("disk-df-%s" % label, lambda sb, t=text: sb.ans("df.1", t))
+
+    def graphroot(sb):
+        sb.podman()
+        (sb.dir / "home" / ".config" / "containers").mkdir(parents=True)
+        (sb.dir / "home" / "bigdisk" / "graph").mkdir(parents=True)
+        (sb.dir / "home" / ".config" / "containers" / "storage.conf").write_text(
+            '[storage]\ndriver = "overlay"\ngraphroot = "%s"\n' % (sb.dir / "home" / "bigdisk" / "graph"))
+        sb.ans("df.1", DF_AMPLE)
+        sb.ans("df.2", df_text(4 * GIB, "/mnt/big"))
+
+    add("disk-graphroot", graphroot)
+
+    def graphroot_text(text):
+        def build(sb):
+            sb.podman()
+            (sb.dir / "home" / ".config" / "containers").mkdir(parents=True)
+            (sb.dir / "home" / ".config" / "containers" / "storage.conf").write_text(text.replace("@HOME@", str(sb.dir / "home")))
+            sb.ans("df.1", DF_AMPLE)
+            sb.ans("df.2", df_text(4 * GIB, "/mnt/big"))
+        return build
+
+    for label, text in (("trailing-comment", 'graphroot = "@HOME@/g" # moved\n'), ("no-quotes", "graphroot = @HOME@/g\n"),
+                        ("two-lines-first-wins", 'graphroot = "@HOME@/first"\ngraphroot = "@HOME@/second"\n'),
+                        ("blanks", '   graphroot\t=   "@HOME@/g"   \n'), ("empty", 'graphroot = ""\n'),
+                        ("commented", '# graphroot = "@HOME@/g"\n'), ("last-quote", 'graphroot = "@HOME@/g"x"\n'),
+                        ("no-newline", 'graphroot = "@HOME@/g"'), ("crlf", 'graphroot = "@HOME@/g"\r\n')):
+        add("disk-graphroot-%s" % label, graphroot_text(text))
+    add("disk-storage-conf-env", lambda sb: (sb.podman(), (sb.dir / "home" / "elsewhere.conf").write_text('graphroot = "%s"\n' % (sb.dir / "home" / "x")),
+                                              sb.env.update({"CONTAINERS_STORAGE_CONF": str(sb.dir / "home" / "elsewhere.conf")}),
+                                              sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(4 * GIB, "/mnt/env"))))
+    add("disk-data-home-env", lambda sb: (sb.podman(), sb.env.update({"XDG_DATA_HOME": str(sb.dir / "home" / "data")}),
+                                          (sb.dir / "home" / "data" / "containers" / "storage").mkdir(parents=True),
+                                          sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(4 * GIB, "/mnt/data"))))
+    add("disk-config-home-env", lambda sb: (sb.podman(), sb.env.update({"XDG_CONFIG_HOME": str(sb.dir / "home" / "cfg")}),
+                                            (sb.dir / "home" / "cfg" / "containers").mkdir(parents=True),
+                                            (sb.dir / "home" / "cfg" / "containers" / "storage.conf").write_text('graphroot = "%s"\n' % (sb.dir / "home" / "cfgroot")),
+                                            sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(4 * GIB, "/mnt/cfg"))))
+    add("disk-tmpdir-unset", lambda sb: sb.env.pop("TMPDIR"))
+    add("disk-tmpdir-empty", lambda sb: sb.env.update({"TMPDIR": ""}))
+    # `df` is asked about the nearest directory that exists. The answer is low, so the run ends at
+    # the floor: past it the bash makes a temporary file under the missing directory and fails
+    # there, which no step of #361 decides.
+    add("disk-tmpdir-never-made", lambda sb: (sb.env.update({"TMPDIR": str(sb.dir / "tmp" / "not" / "made")}),
+                                              sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(1 * GIB, "/mnt/tmp"))))
+    add("disk-before-identity", lambda sb: (sb.ans("df.1", df_text(1 * GIB, "/mnt/state")), sb.ans("gh-api-user", "someone-else", 0)))
+    add("disk-preview-asks-nothing", lambda sb: sb.ans("df", "", 1), args=("--show-prompt", "fx", "review"))
+
+    # The cadence gate in seconds, with the timer's own delay and accuracy.
+    JITTER = "RandomizedDelayUSec=5min\nAccuracyUSec=1min"
+    for age in (6960, 6000, 6839, 6840, 7139, 7140, 7199, 7200, 1, 0):
+        add("gate-2h-jitter-%d" % age, lambda sb, a=age: (sb.profile_add("MIN_HOURS_review=2"), sb.systemctl(JITTER), sb.last_ran("review", a)))
+    for label, text in (("delay-only", "RandomizedDelayUSec=5min"), ("accuracy-only", "AccuracyUSec=1min"),
+                        ("infinity", "RandomizedDelayUSec=infinity\nAccuracyUSec=infinity"), ("garbage", "nonsense"),
+                        ("zero", "RandomizedDelayUSec=0\nAccuracyUSec=0"), ("compound", "RandomizedDelayUSec=1h 30min 2.5s\nAccuracyUSec=1min 30s"),
+                        ("order-swapped", "AccuracyUSec=1min\nRandomizedDelayUSec=5min"), ("empty-values", "RandomizedDelayUSec=\nAccuracyUSec=")):
+        for age in (6000, 6839, 6840, 7139, 7140, 6960):
+            add("gate-2h-%s-%d" % (label, age), lambda sb, t=text, a=age: (sb.profile_add("MIN_HOURS_review=2"), sb.systemctl(t), sb.last_ran("review", a)))
+    for age in (6960, 7140):
+        add("gate-2h-timer-unreadable-%d" % age, lambda sb, a=age: (sb.profile_add("MIN_HOURS_review=2"), sb.systemctl(None), sb.last_ran("review", a)))
+        add("gate-2h-no-systemctl-%d" % age, lambda sb, a=age: (sb.profile_add("MIN_HOURS_review=2"), sb.last_ran("review", a)))
+    add("gate-timer-not-asked-when-the-run-goes-ahead", lambda sb: (sb.profile_add("MIN_HOURS_review=2"), sb.systemctl(JITTER), sb.last_ran("review", 7200)))
+    add("gate-second-gate-asks-the-timer-again", lambda sb: (sb.profile_add("MIN_HOURS_review=2"), sb.systemctl(JITTER), sb.last_ran("review", 7300),
+                                                             (sb.dir / "flock.touch").write_text(str(sb.state / "state" / "last-review.json"))))
+
+    # The catch-up spread.
+    def fired_late(sb, late, spread="4104", show=JITTER):
+        sb.profile_add("CATCHUP_SPREAD_SECONDS=%s" % spread)
+        if show != "none":
+            sb.systemctl(show)
+        if late is not None:
+            sb.env["TRIGGER_TIMER_REALTIME_USEC"] = str((EPOCH - late) * 1000000)
+
+    for late in (3600, 50, 360, 361, 359, 0, -100, 1, 100000):
+        add("spread-late-%d" % late, lambda sb, l=late: fired_late(sb, l))
+    for task in ("review", "issues"):
+        add("spread-per-task-%s" % task, lambda sb: fired_late(sb, 3600), args=("fx", task))
+    for late in (59, 60, 61, 3600):
+        add("spread-timer-unreadable-%d" % late, lambda sb, l=late: fired_late(sb, l, show=None))
+        add("spread-no-systemctl-%d" % late, lambda sb, l=late: fired_late(sb, l, show="none"))
+    for spread in ("0", "1", "2", "600", "3599", "86400"):
+        add("spread-size-%s" % spread, lambda sb, sp=spread: fired_late(sb, 3600, spread=sp))
+    add("spread-manual-run", lambda sb: fired_late(sb, None))
+    for bad in ("", "soon", "-5", "1.5", "17e9", "0", "00"):
+        add("spread-bad-trigger-%s" % (bad or "empty"), lambda sb, b=bad: (fired_late(sb, None), sb.env.update({"TRIGGER_TIMER_REALTIME_USEC": b})))
+    add("spread-accuracy-zero", lambda sb: fired_late(sb, 301, show="RandomizedDelayUSec=5min\nAccuracyUSec=0"))
+    add("spread-gate-skips-first", lambda sb: (fired_late(sb, 3600), sb.last_ran("review", 3600)))
+    add("spread-then-slot-busy", lambda sb: (fired_late(sb, 3600), sb.ans("flock-8", "", 1)))
+    add("spread-preview", lambda sb: fired_late(sb, 3600), args=("--show-prompt", "fx", "review"))
+    add("spread-from-environment", lambda sb: (fired_late(sb, 3600, spread="0"), sb.env.update({"MAINTAINER_CATCHUP_SPREAD_SECONDS": "99"})))
+    add("spread-sleep-fails", lambda sb: (fired_late(sb, 3600), sb.ans("sleep", "", 1)))
+
+    # The failure record has a second place.
+    def wrong_identity(sb):
+        sb.ans("gh-api-user", "someone-else", 0)
+
+    add("record-helper-fails-tmpdir", lambda sb: (wrong_identity(sb), sb.ans("h-failed", "", 1)))
+    add("record-helper-fails-runtime-dir", lambda sb: (wrong_identity(sb), sb.ans("h-failed", "", 1), (sb.dir / "home" / "run").mkdir(),
+                                                       sb.env.update({"XDG_RUNTIME_DIR": str(sb.dir / "home" / "run")})))
+    add("record-helper-fails-and-second-fails", lambda sb: (wrong_identity(sb), sb.ans("h-failed", "", 1), (sb.dir / "tmp" / "maintainer-failed.log").mkdir()))
+    add("record-helper-fails-transient", lambda sb: (sb.ans("flock-9", "", 1), sb.ans("h-failed", "", 1)))
+    add("record-helper-fails-twice", lambda sb: (wrong_identity(sb), sb.ans("h-failed", "", 1), (sb.dir / "tmp" / "maintainer-failed.log").write_text("earlier\n")))
+    add("record-helper-ok-leaves-no-second", lambda sb: wrong_identity(sb))
+    add("record-helper-fails-message-with-newline", lambda sb: (sb.ans("gh-api-user", "a\nb", 0), sb.ans("h-failed", "", 1)))
+    add("record-helper-fails-preview", lambda sb: sb.ans("h-failed", "", 1), args=("--show-prompt", "nope", "review"))
+
+    # Plan decision P361-fd8: a caller that holds descriptor 8 gets it replaced by the bash and refused here.
+    def p361_fd8(b, r):
+        bad = []
+        if b["rc"] != 0 or not calls_of(b, "claude"):
+            bad.append("bash: expected a run that replaces descriptor 8, got rc=%s %r" % (b["rc"], b["stderr"][:160]))
+        if (r["rc"] != 1 or "file descriptor 8 is already open in this process" not in r["stderr"]
+                or "for the host slot; refusing to run" not in r["stderr"] or calls_of(r, "claude")):
+            bad.append("rust: expected the refusal with exit 1 and no agent, got rc=%s %r" % (r["rc"], r["stderr"][:200]))
+        return bad
+
+    def hold8(sb):
+        sb.hold8 = True
+
+    add("p361-fd8-held-by-the-caller", hold8, explain=p361_fd8)
+
+    # Plan decision P361-slot-open: a slot file that cannot be opened. The bash says so in the shell's own
+    # words, with the line of run.sh; the port says it in the same words without a line number.
+    def slot_open_fails(sb):
+        (sb.dir / "home" / ".local" / "state" / "maintainer-host" / "host-run.1.lock").mkdir(parents=True)
+
+    def p361_slot_open(b, r):
+        import re
+        norm = dict(b)
+        norm["stderr"] = re.sub(r"(?m)^(.*?): line \d+: ", r"\1: ", b["stderr"])
+        bad = diff_snapshots(norm, r)
+        if b["rc"] != 1 or "for the host slot; refusing to run" not in b["stderr"] or "Is a directory" not in b["stderr"]:
+            bad.append("bash: expected the refusal after the shell's own error, got rc=%s %r" % (b["rc"], b["stderr"][:200]))
+        return bad
+
+    add("p361-slot-file-is-a-directory", slot_open_fails, explain=p361_slot_open)
     return S
 
 

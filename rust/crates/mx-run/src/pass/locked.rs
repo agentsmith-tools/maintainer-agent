@@ -123,6 +123,10 @@ impl Pass<'_, '_> {
             self.alert("flock is required to run; install flock and ensure it is on PATH");
             return Err(Stop(1));
         }
+        // A catch-up after a resume waits its offset before it queues for anything, and the
+        // profile lock and the host slot after it spend one `LOCK_WAIT` between them.
+        self.catchup_wait()?;
+        self.start_lock_clock();
         let lock_file = self.state_dir.join("run.lock");
         // Decision D10: a failed `exec 9>` is its own refusal. The bash went on
         // and the flock that followed failed on the missing descriptor, so the run
@@ -401,6 +405,12 @@ impl Pass<'_, '_> {
         // Before the lease and before GitHub: a stop needs no network (magent#358).
         self.spend_guard()?;
         self.write_lease();
+        // The host slot, after the profile lock and the lease, so `maintainer status` already
+        // names the run that waits for one. Then the disk floor, read now and not before the
+        // wait: a run that queued for an hour decides on the disk of the moment it would start
+        // spending (magent#361).
+        self.take_host_slot()?;
+        self.disk_floor()?;
         self.confirm_account()?;
         self.pin_token()?;
         self.provision_checkout()?;

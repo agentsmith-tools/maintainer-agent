@@ -5,11 +5,11 @@ use crate::env::Env;
 use crate::machine::Machine;
 use crate::newprofile::{
     Refusal, Substitutions, check_names, has_bad_character, has_placeholder, next_steps,
-    path_written, tasks_of, timer_unit,
+    path_written, schedule_block, scheduled_line, tasks_of,
 };
 use crate::plan::Cmd;
-use crate::util::{cat, os, raw};
-use std::ffi::{OsStr, OsString};
+use crate::util::{cat, raw};
+use std::ffi::OsStr;
 use std::path::PathBuf;
 
 /// `new-profile.sh <profile> <owner/repo> <path-to-checkout> <gh-account> ["<your name>"]`.
@@ -104,7 +104,7 @@ fn scaffold(env: &Env, machine: &dyn Machine, con: &mut Console) -> Flow<i32> {
     }
 
     // A placeholder that survived means a template this script does not know: the half-made
-    // profile stays and no timer is written.
+    // profile stays and the schedule is not appended.
     let mut survivors: Vec<Vec<u8>> = Vec::new();
     let mut found = false;
     for file in &files {
@@ -145,19 +145,21 @@ fn scaffold(env: &Env, machine: &dyn Machine, con: &mut Console) -> Flow<i32> {
         }
     };
     for (hour, task) in (9_u32..).zip(&tasks) {
-        let unit_name = cat(&[b"maintainer@", raw(profile), b"-", task, b".timer"]);
-        let unit: PathBuf = root.join("platform").join("linux").join(os(&unit_name));
-        if let Err(error) = machine.write(&unit, &timer_unit(profile, task, hour)) {
-            let line = format!(
-                "{script}: line 70: {}: {}",
-                unit.display(),
-                crate::coreutils::strerror(&error)
-            );
-            con.echo_err(line.as_bytes())?;
-            return Ok(1);
-        }
-        let shown = unit.file_name().map_or_else(OsString::new, OsStr::to_os_string);
-        con.echo(&cat(&[b"  wrote ", raw(&shown)]))?;
+        con.echo(&scheduled_line(profile, task, hour))?;
+    }
+    // The schedule goes into profile.env as `ONCALENDAR_<task>`; `./install.sh` writes the timers
+    // from those lines. `{ ...; } >> profile.env` is line 85 of the script.
+    let block = schedule_block(&tasks);
+    if !block.is_empty()
+        && let Err(error) = machine.append(&env_path, &block)
+    {
+        let line = format!(
+            "{script}: line 85: {}: {}",
+            env_path.display(),
+            crate::coreutils::strerror(&error)
+        );
+        con.echo_err(line.as_bytes())?;
+        return Ok(1);
     }
     con.out(&next_steps(profile))?;
     Ok(0)

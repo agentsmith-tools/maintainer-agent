@@ -1,0 +1,9 @@
+{
+  "pr": 10,
+  "head": "cc5e01302bbd828fbf516fca54e1a6e12738de7c",
+  "kind": "asserted",
+  "proof": "q\"uote \\ back\ttab\nnewline\u0001\u001f\u007f end",
+  "recorded_at": "2026-12-07T01:53:18.090293+00:00",
+  "recorded_by": "interop-user",
+  "signature": "2c7980cc7d33ca5cdc73acb6fd733a90f2b9964a06c8a61db9f52ca11277e6f9"
+}

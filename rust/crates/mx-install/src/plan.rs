@@ -14,7 +14,8 @@
 use crate::args::Opts;
 use crate::refusal::Refusal;
 use crate::sedsub::{self, SedFailure};
-use crate::util::{basename, before_last_hyphen, cat, concat, os, parent_name, raw};
+use crate::timers::{ExistingTimer, TimerRow, first_refusal, stale};
+use crate::util::{basename, cat, concat, os, parent_name, raw};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
@@ -184,7 +185,12 @@ pub enum Step {
     Swap(RustProgram),
     /// `--rust`: the stamp that records what was installed.
     WriteRustStamp(Vec<RustProgram>),
-    /// `--timers` found nothing it could enable.
+    /// A timer written from the `ONCALENDAR_<task>` line of its profile (magent#361).
+    WriteTimer { path: PathBuf, profile: OsString, task: Vec<u8>, specs: Vec<u8> },
+    /// The timer of a task its profile stopped listing: ask the user session to stop it, as far
+    /// as there is one. The file goes in the steps that follow.
+    DisableStale { name: OsString },
+    /// `--timers` found no task to schedule in any profile.
     NoTimersEnabled,
     /// The steps that failed, listed on standard error.
     FailureReport,
@@ -222,26 +228,6 @@ pub struct RustProgram {
     pub linux_only: bool,
 }
 
-/// A timer unit of the checkout and the profile its name points at.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Timer {
-    pub path: PathBuf,
-    pub name: OsString,
-    pub profile: OsString,
-    /// `[ -f "$root/profiles/$profile/profile.env" ]`.
-    pub profile_present: bool,
-}
-
-/// The profile a timer name stands for: `maintainer@<profile>-<task>.timer`, cut at the
-/// last hyphen (`run-instance.sh` splits the same way, because a profile may be named
-/// after a hyphenated repository).
-#[must_use]
-pub fn timer_profile(name: &OsStr) -> OsString {
-    let text = raw(name);
-    let rest = text.strip_prefix(b"maintainer@").unwrap_or(text);
-    os(before_last_hyphen(rest))
-}
-
 /// Everything an install decision reads.
 #[derive(Debug, Clone)]
 pub struct InstallFacts {
@@ -254,10 +240,13 @@ pub struct InstallFacts {
     pub uname: String,
     /// `$root/scripts/*.py`.
     pub scripts: Vec<PathBuf>,
-    /// `$root/platform/linux/*.service` then `*.timer`, those that exist.
-    pub linux_units: Vec<PathBuf>,
-    /// `$root/platform/linux/*.timer`, those that exist, with the profile each names.
-    pub timers: Vec<Timer>,
+    /// `$root/platform/linux/*.service`, those that exist.
+    pub linux_services: Vec<PathBuf>,
+    /// One row per task of every profile in the checkout, in the order the bash lists them:
+    /// the profiles in glob order, each one's tasks in `TASKS` order.
+    pub timer_rows: Vec<TimerRow>,
+    /// `$units/maintainer@*.timer`, those that exist, before this run writes any.
+    pub existing_timers: Vec<ExistingTimer>,
     /// The Rust builds `--rust-bin` holds.
     pub rust: Vec<RustProgram>,
     /// `$share/RUST_STAMP`, when an earlier `--rust` install left one.
@@ -287,6 +276,11 @@ fn chmod_x(list: Vec<PathBuf>) -> Step {
 pub fn decide_install(f: &InstallFacts) -> Decision {
     if !f.flock_on_path {
         return Decision::Refuse(Refusal::FlockMissing);
+    }
+    // A task a timer cannot carry, or one with no schedule, ends the run before the lock is
+    // asked and before anything is written.
+    if let Some(refusal) = first_refusal(&f.timer_rows) {
+        return Decision::Refuse(refusal);
     }
     // The lock is asked before the first write. A run in flight reads the files this
     // replaces from start to finish.
@@ -363,9 +357,10 @@ fn platform_steps(f: &InstallFacts, steps: &mut Vec<Step>) -> bool {
     let l = &f.layout;
     let uname = f.uname.as_str();
     if uname == "Linux" {
-        for unit in &f.linux_units {
+        for unit in &f.linux_services {
             steps.push(cp(unit, &l.units.join(basename(unit))));
         }
+        timer_file_steps(f, steps);
         let linux = l.root.join("platform").join("linux");
         for name in ["run-instance.sh", "alert.sh"] {
             steps.push(cp(&linux.join(name), &l.share.join(name)));
@@ -390,31 +385,53 @@ fn platform_steps(f: &InstallFacts, steps: &mut Vec<Step>) -> bool {
     false
 }
 
-/// `--timers`: reload, then stamp and enable each timer whose profile is in the checkout.
+/// The timers: one file per task of every profile, then the removal of the timer of each task
+/// a profile in the checkout no longer lists. A timer of a profile the checkout does not hold
+/// is somebody else's and stays.
+fn timer_file_steps(f: &InstallFacts, steps: &mut Vec<Step>) {
+    let l = &f.layout;
+    for row in &f.timer_rows {
+        steps.push(Step::WriteTimer {
+            path: l.units.join(os(&row.unit_name())),
+            profile: row.profile.clone(),
+            task: row.task.clone(),
+            specs: row.specs.clone(),
+        });
+    }
+    for timer in stale(&f.timer_rows, &f.existing_timers) {
+        steps.push(Step::DisableStale { name: timer.name.clone() });
+        steps.push(run(Cmd::RmF(timer.path.clone())));
+        steps.push(Step::Say(cat(&[
+            b"removed ",
+            raw(&timer.name),
+            b" (profile ",
+            raw(&timer.profile),
+            b" no longer lists task ",
+            raw(&timer.task),
+            b")",
+        ])));
+    }
+}
+
+/// `--timers`: reload, then stamp and enable each timer written above.
 fn timer_steps(f: &InstallFacts, steps: &mut Vec<Step>) {
     let l = &f.layout;
     steps.push(run(Cmd::Systemctl(vec!["--user".into(), "daemon-reload".into()])));
     let mut enabled = 0;
-    for timer in &f.timers {
-        let name = timer.name.to_string_lossy();
-        if !timer.profile_present {
-            let mut line = cat(&[b"skipped ", raw(&timer.name), b" (profile "]);
-            line.extend_from_slice(raw(&timer.profile));
-            line.extend_from_slice(b" is not deployed)");
-            steps.push(Step::Say(line));
-            continue;
-        }
+    for row in &f.timer_rows {
+        let name = os(&row.unit_name());
+        let shown = name.to_string_lossy().into_owned();
         // The stamp comes first: a fresh Persistent=true timer treats "never run" as a
         // missed slot and fires a catch-up run the instant it is enabled.
         steps.push(run(Cmd::MkdirP(vec![l.stamps.clone()])));
-        steps.push(run(Cmd::Touch(l.stamps.join(format!("stamp-{name}")))));
+        steps.push(run(Cmd::Touch(l.stamps.join(format!("stamp-{shown}")))));
         steps.push(run(Cmd::Systemctl(vec![
             "--user".into(),
             "enable".into(),
             "--now".into(),
-            name.to_string(),
+            shown,
         ])));
-        steps.push(Step::Say(cat(&[b"enabled ", raw(&timer.name)])));
+        steps.push(Step::Say(cat(&[b"enabled ", raw(&name)])));
         enabled += 1;
     }
     if enabled == 0 {

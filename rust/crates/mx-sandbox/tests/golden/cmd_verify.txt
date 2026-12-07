@@ -1,0 +1,2 @@
+, so this run says nothing about the guard.\n\n  sed matched no line in any file this suite mutates:\n    $(suite_mutate_glob | tr '\\n' ' ')\n  Either the expression matches nothing, or the file it targets is outside that\n  list. Re-run with a mutation that lands inside it. This is not a verdict about\n  #$pr.
+could not seed a git index in the extracted tree; a test that\n  asks git what is tracked will fail for that reason and not for the code's.

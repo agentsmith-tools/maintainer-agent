@@ -1,0 +1,9 @@
+{
+  "pr": 7,
+  "head": "cc5e01302bbd828fbf516fca54e1a6e12738de7c",
+  "kind": "asserted",
+  "proof": "plain ascii proof",
+  "recorded_at": "2026-12-07T01:53:17.767648+00:00",
+  "recorded_by": "interop-user",
+  "signature": "c2f0c56feab10b4fb285f169b56293227fa4a384a28a3d1fe6246fdfbfebbc94"
+}

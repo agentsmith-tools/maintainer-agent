@@ -3,7 +3,7 @@
 #
 #   ./new-profile.sh <profile> <owner/repo> <path-to-checkout> <gh-account> "<your name>"
 #
-# Writes profiles/<profile>/ and the systemd units for it, then tells you the
+# Writes profiles/<profile>/ with an ONCALENDAR line per task, then tells you the
 # three things to do before the first run. Nothing is enabled and nothing posts:
 # a new profile starts at POST=off, so the first week produces reports and
 # drafts and reaches nobody.
@@ -63,28 +63,26 @@ fi
 # at all and cron's day-of-month stepping fires on the 31st and again on the
 # 1st, so putting the cadence in one place that every platform reads is the only
 # way it means the same thing everywhere.
+#
+# The schedule goes into profile.env as ONCALENDAR_<task>, and ./install.sh writes
+# the systemd timers from those lines (magent#361). Nothing here writes a unit.
 tasks="$(sed -n 's/^TASKS="\(.*\)"/\1/p' "$root/profiles/$profile/profile.env")"
 hour=9
+sched=""
 for task in $tasks; do
-    unit="$root/platform/linux/maintainer@$profile-$task.timer"
-    cat > "$unit" <<UNIT
-[Unit]
-Description=maintainer: $profile $task (timer)
-
-[Timer]
-# Fires daily. The real cadence is MIN_HOURS_$task in profiles/$profile/profile.env,
-# which run.sh enforces on every platform.
-OnCalendar=*-*-* $(printf '%02d' "$hour"):17:00
-Persistent=true
-RandomizedDelaySec=300
-Unit=maintainer@$profile-$task.service
-
-[Install]
-WantedBy=timers.target
-UNIT
-    echo "  wrote $(basename "$unit")"
+    sched="$sched$(printf 'ONCALENDAR_%s="*-*-* %02d:17:00"' "$task" "$hour")
+"
+    echo "  scheduled $task at $(printf '%02d' "$hour"):17 (ONCALENDAR_$task in profiles/$profile/profile.env)"
     hour=$((hour + 1))
 done
+if [ -n "$sched" ]; then
+    {
+        printf '\n# When each task fires: systemd OnCalendar specs, separated by semicolons. ./install.sh\n'
+        printf '# writes one timer per task from these lines. The real cadence is MIN_HOURS_<task> above,\n'
+        printf '# which run.sh enforces on every platform.\n'
+        printf '%s' "$sched"
+    } >> "$root/profiles/$profile/profile.env"
+fi
 
 cat <<NEXT
 

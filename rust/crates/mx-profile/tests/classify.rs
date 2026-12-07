@@ -48,7 +48,7 @@ fn with_table(table: &str, log_text: &[u8]) -> (String, i32) {
 
 /// One case per shipped shape: id, class, a log line that triggers it, the text
 /// grep reports.
-const SHAPES: [(&str, &str, &str, &str); 23] = [
+const SHAPES: [(&str, &str, &str, &str); 26] = [
     (
         "session-limit",
         "transient",
@@ -132,6 +132,19 @@ const SHAPES: [(&str, &str, &str, &str); 23] = [
         "another run held the lock for over 3600s, so",
         "another run held the lock for over 3600s",
     ),
+    (
+        "host-slot-held",
+        "transient",
+        "another run held the host slot for over 3600s (HOST_MAX_RUNS=1), so",
+        "another run held the host slot for over 3600s",
+    ),
+    (
+        "disk-floor",
+        "transient",
+        "disk floor: only 3.0 GiB free on /mnt/state (the state directory /s), below MIN_FREE_GIB=10; no run started",
+        "disk floor: only 3.0 GiB free on /mnt/state (the state directory /s), below MIN_FREE_GIB=10; no run started",
+    ),
+    ("enospc", "needs_human", "write error: No space left on device", "No space left on device"),
     ("killed-silently", "needs_human", "Killed", "Killed"),
     (
         "argument-list-too-long",
@@ -169,7 +182,7 @@ fn each_shipped_shape_classifies_its_sample_log_as_the_bash_does() {
         assert_eq!((printed.as_str(), code), (format!("{class}\t{id}\t{hit}").as_str(), 0), "{id}");
         ran += 1;
     }
-    assert_eq!(ran, 23);
+    assert_eq!(ran, 26);
     println!("{ran} shipped shapes classified");
 }
 
@@ -185,7 +198,7 @@ fn the_sample_list_covers_every_id_of_the_shipped_table_but_the_never_matching_o
     sample_ids.push("died-without-saying");
     sample_ids.sort_unstable();
     assert_eq!(sample_ids, table_ids);
-    assert_eq!(table_ids.len(), 24);
+    assert_eq!(table_ids.len(), 27);
 }
 
 // A task that hits its per-run cap is retried at the next slot and can spend up to the cap again

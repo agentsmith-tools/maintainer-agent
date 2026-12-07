@@ -182,18 +182,29 @@ struct WindowGuard<'a> {
     helper: &'a dyn Helper,
     say: &'a dyn Say,
     took: bool,
+    /// The same fact for a signal, which runs no destructor (see [`crate::trap`]). It is settled after
+    /// the release call returns, so a signal that arrives during the call still gives the window back.
+    held: Option<crate::trap::WindowHeld>,
 }
 
 impl WindowGuard<'_> {
     /// `update` landed: the actor keeps the window, and `merge` is what gives it back.
     fn keep(mut self) {
         self.took = false;
+        self.settle();
     }
 
     /// bash `window_release` after the merge: the window has done its job.
     fn give_back(mut self) {
         self.took = false;
         self.release();
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        if let Some(held) = self.held.as_mut() {
+            held.settle();
+        }
     }
 
     /// `maintainer lease release --window`. A failure is said and carried on from: the pull request
@@ -210,6 +221,7 @@ impl Drop for WindowGuard<'_> {
         if self.took {
             self.release();
         }
+        self.settle();
     }
 }
 
@@ -272,7 +284,9 @@ impl<'a> Gate<'a> {
             WindowOpen::from_take(pr, action, self.p.helper.window_take(&format!("{action} #{pr}")))
         }
         .map_err(|d| Exit::from(&d))?;
-        Ok(WindowGuard { helper: self.p.helper, say: self.p.say, took: open.took() })
+        let took = open.took();
+        let held = took.then(crate::trap::WindowHeld::new);
+        Ok(WindowGuard { helper: self.p.helper, say: self.p.say, took, held })
     }
 
     /// bash `queue_detect`: how the base branch of `pr` takes a merge. It fails closed. A base

@@ -228,7 +228,7 @@ fn a_key_that_cannot_be_written_ends_the_run_with_1_and_leaves_an_empty_file_the
     assert_eq!(ran.result, Err(Exit(1)));
     assert_eq!(
         ran.err,
-        "/co/install.sh: line 200: /h/.local/share/maintainer/receipt.key: Permission denied\n"
+        "/co/install.sh: line 273: /h/.local/share/maintainer/receipt.key: Permission denied\n"
     );
     assert!(!ran.out.contains("minted"));
     assert_eq!(
@@ -248,7 +248,7 @@ fn a_stamp_that_cannot_be_written_ends_the_run_with_1_naming_the_file() {
     assert_eq!(ran.result, Err(Exit(1)));
     assert_eq!(
         ran.err,
-        "/co/install.sh: line 190: /h/.local/share/maintainer/VERSION: Permission denied\n"
+        "/co/install.sh: line 263: /h/.local/share/maintainer/VERSION: Permission denied\n"
     );
 }
 

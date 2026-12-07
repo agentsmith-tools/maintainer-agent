@@ -286,7 +286,9 @@ case_missing_sha() {
     cz_mm verify-workflows 7
     cz_expect_rc 1
     cz_expect_stdout_empty
-    cz_expect_matches stderr "maintainer-merge: line [0-9]+: 2: head sha\$"
+    # The bash gate names the line of the read (`maintainer-merge: line 4263: 2: head sha`); the Rust gate
+    # names the program, the position and the name (decision PB-7), so the line is optional.
+    cz_expect_matches stderr "maintainer-merge: (line [0-9]+: )?2: head sha\$"
     cz_expect_gh_log
 }
 cz_case "verify-workflows: a missing head names its position and exits 1" case_missing_sha

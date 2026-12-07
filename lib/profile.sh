@@ -457,15 +457,30 @@ maintainer_overdue_session() {
     command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
 }
 
-# maintainer_gate_tolerance PROFILE TASK: RandomizedDelaySec of the task's timer in whole
-# seconds, which lib/run.sh adds to the age of the last success before the cadence gate skips
-# a run. 0 when the timer cannot be read: the gate then skips exactly as it always did.
+# maintainer_timer_jitter PROFILE TASK: "DELAY ACCURACY", whole seconds, read from the task's timer
+# in one `systemctl show`. DELAY is RandomizedDelaySec, 0 when the timer or the property cannot be
+# read. ACCURACY is AccuracySec, or - when it cannot be read, so a caller says what an unreadable
+# accuracy means to it: the cadence gate counts it as 0 and the catch-up spread as systemd's own
+# default of 60.
+maintainer_timer_jitter() {
+    local out d a
+    command -v systemctl >/dev/null 2>&1 || { printf '0 -\n'; return 0; }
+    out="$(systemctl --user show --timestamp=unix "maintainer@$1-$2.timer" -p RandomizedDelayUSec -p AccuracyUSec 2>/dev/null)" || { printf '0 -\n'; return 0; }
+    d="$(maintainer_overdue_prop "$out" RandomizedDelayUSec)" && d="$(maintainer_overdue_secs "$d")" || d=0
+    a="$(maintainer_overdue_prop "$out" AccuracyUSec)" && a="$(maintainer_overdue_secs "$a")" || a=-
+    printf '%s %s\n' "${d:-0}" "${a:--}"
+}
+
+# maintainer_gate_tolerance PROFILE TASK: the seconds a timer may fire early or late of the time
+# it was set for, RandomizedDelaySec plus AccuracySec, which lib/run.sh adds to the age of the last
+# success before the cadence gate skips a run (magent#335, #361). 0 when the timer cannot be read:
+# the gate then skips exactly as it always did.
 maintainer_gate_tolerance() {
-    local out v
-    command -v systemctl >/dev/null 2>&1 || { printf '0\n'; return 0; }
-    out="$(systemctl --user show --timestamp=unix "maintainer@$1-$2.timer" -p RandomizedDelayUSec 2>/dev/null)" || { printf '0\n'; return 0; }
-    v="$(maintainer_overdue_prop "$out" RandomizedDelayUSec)" || { printf '0\n'; return 0; }
-    maintainer_overdue_secs "$v" || printf '0\n'
+    local j d a
+    j="$(maintainer_timer_jitter "$1" "$2")"
+    d="${j%% *}"; a="${j##* }"
+    [ "$a" = - ] && a=0
+    printf '%s\n' "$((d + a))"
 }
 
 # maintainer_overdue_epoch TEXT: @1796145601 as 1796145601, from `systemctl show --timestamp=unix`.

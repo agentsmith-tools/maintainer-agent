@@ -33,7 +33,7 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
 scratch="${MX_SCRATCH:-$HOME/.cache/magent-wt-scratch/p4a}"
-files=(install-busy.sh install-deploy.sh install-evals.sh install-isolation.sh install-newprofile.sh install-platform.sh install-uninstall.sh)
+files=(install-busy.sh install-deploy.sh install-evals.sh install-isolation.sh install-newprofile.sh install-platform.sh install-timers.sh install-uninstall.sh)
 
 # case name | decision and reason
 PINNED=(
