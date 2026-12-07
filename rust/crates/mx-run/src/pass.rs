@@ -34,6 +34,7 @@ mod close;
 mod host_limits;
 mod locked;
 mod setup;
+mod spend;
 
 pub use close::AgentEnd;
 use locked::remove_prompt_file;
@@ -559,6 +560,7 @@ impl Pass<'_, '_> {
         }
         self.enter_checkout()?;
         let end = self.run_agent();
+        self.judge_spend();
         self.close_run(&end)
     }
 }

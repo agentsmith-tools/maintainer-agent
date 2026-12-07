@@ -41,6 +41,7 @@
 -rwx ./.local/share/maintainer/run.sh
 -rwx ./.local/share/maintainer/scripts/check_drift.py
 -rwx ./.local/share/maintainer/scripts/classify_dependency_bump.py
+-rwx ./.local/share/maintainer/scripts/cost-guard.py
 -rwx ./.local/share/maintainer/scripts/render-settings.py
 -rwx ./.local/share/maintainer/scripts/render_figures.py
 -rwx ./.local/share/maintainer/scripts/resolve_image_digest.py

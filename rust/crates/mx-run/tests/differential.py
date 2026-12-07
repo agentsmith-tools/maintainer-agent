@@ -53,7 +53,7 @@ LOGGED_ENV = ("MAINTAINER_POST MAINTAINER_TASK MAINTAINER_TASKS MAINTAINER_PROFI
               "MAINTAINER_VERSION MAINTAINER_COMMIT MAINTAINER_SKILL MAINTAINER_SETTINGS MAINTAINER_SCRIPTS "
               "MAINTAINER_REPO MAINTAINER_SLUG MAINTAINER_STATE MAINTAINER_ACCOUNT PROFILE_DIR REPO_PATH CLAIM_LABEL "
               "PROD_GLOBS MAX_THINKING_TOKENS CLAUDE_CODE_SUBAGENT_MODEL OPENCODE_CONFIG MAINTAINER_CURSOR_DIR "
-              "CURSOR_CONFIG_DIR DISPLAY DBUS_SESSION_BUS_ADDRESS LC_ALL TZ HOME USER TMPDIR").split()
+              "CURSOR_CONFIG_DIR MAINTAINER_RUN_BUDGET_USD DISPLAY DBUS_SESSION_BUS_ADDRESS LC_ALL TZ HOME USER TMPDIR").split()
 
 STUB = r'''#!/usr/bin/env bash
 # One stub for every external tool. Logs one line per call to the global call log,
@@ -137,6 +137,9 @@ PROSE_STYLE="${MAINTAINER_PROSE_STYLE:-stop-slop}"
 BACKEND="${MAINTAINER_BACKEND:-claude}"
 CLAIM_LABEL=""
 PROD_GLOBS="bin/* lib/*"
+COST_RUN_MAX_USD=25
+COST_DAY_MAX_USD=200
+COST_MONTH_MAX_USD=2000
 '''
 
 
@@ -177,6 +180,7 @@ class Sandbox:
             (d / sub).mkdir(parents=True)
         shutil.copytree(self.repo / "lib", d / "tree" / "lib", symlinks=True)
         shutil.copy(self.repo / "scripts" / "transcript.py", d / "tree" / "scripts" / "transcript.py")
+        shutil.copy(self.repo / "scripts" / "cost-guard.py", d / "tree" / "scripts" / "cost-guard.py")
         (d / "tree" / "lib" / "preamble-core.md").write_text(
             "CORE doctrine for __MAINTAINER__ working on __SLUG__ (again __MAINTAINER__)\n")
         (d / "tree" / "lib" / "prose-style.md").write_text("PROSE-STYLE rules\n")
@@ -262,6 +266,23 @@ class Sandbox:
     def profile_add(self, line):
         with open(self.profile_dir / "profile.env", "a") as f:
             f.write(line + "\n")
+
+    def usage(self, stamp, task, cost, state=None):
+        """A usage record in the shape transcript.py leaves beside a run log, with COST as its estimate."""
+        logs = Path(state or self.state) / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / ("%s-%s.usage.json" % (stamp, task))).write_text(
+            '{"subtype": "success", "is_error": false, "duration_ms": 869230, "duration_api_ms": 89028, '
+            '"num_turns": 23, "cost_usd_estimate": %s, "session_id": "e65e37cf-c4af-4c30-a2c1-1c47dad0a983", '
+            '"main_loop": {"input_tokens": 42, "output_tokens": 7995, "cache_creation_input_tokens": 62580, '
+            '"cache_read_input_tokens": 1243847}, "totals": {"input_tokens": 42, "output_tokens": 7995, '
+            '"cache_creation_input_tokens": 62580, "cache_read_input_tokens": 1243847, '
+            '"billable_input_tokens": 1306469}}\n' % (cost,))
+
+    def guard(self, body):
+        """Replaces scripts/cost-guard.py with a program that says what the scenario needs said."""
+        path = self.dir / "tree" / "scripts" / "cost-guard.py"
+        path.write_text("#!/usr/bin/env python3\n" + body)
 
     def last_ran(self, task, seconds_ago):
         (self.state / "state").mkdir(parents=True, exist_ok=True)
@@ -792,6 +813,95 @@ def named_scenarios():
             lambda sb, b=backend: (sb.wall(), sb.profile_add('TASKS="review readonly-review"'), sb.env.update({"MAINTAINER_BACKEND": b})), args=("fx", "readonly-review"))
     add("backend-claude-no-settings", lambda sb: sb.rm("tree/profiles/fx/settings.json"))
     add("backend-claude-no-transcript", lambda sb: sb.rm("tree/scripts/transcript.py"))
+
+    # --- the spend guard (magent#358) ---------------------------------------------------------------------------------
+    # The real scripts/cost-guard.py runs on both sides over the same records, so these scenarios compare what
+    # each build does with its answer. The fixture clock is 2026-01-01T00:00 UTC.
+    def over_day(sb):
+        sb.usage("2025-12-31T20-00", "review", 150)
+        sb.usage("2025-12-31T21-00", "issues", 60)
+
+    def over_month(sb):
+        (sb.dir / "now").write_text("1768435200\n")  # 2026-01-15
+        sb.usage("2026-01-10T12-00", "review", 120)
+        sb.profile_add("COST_MONTH_MAX_USD=100")
+
+    def at_80(sb):
+        sb.usage("2025-12-31T20-00", "review", 170)
+
+    add("spend-below-the-limits", lambda sb: sb.usage("2025-12-31T20-00", "review", 10))
+    add("spend-stop-day", over_day)
+    add("spend-stop-day-preview", over_day, args=("--show-prompt", "fx", "review"))
+    add("spend-stop-day-issues", over_day, args=("fx", "issues"))
+    add("spend-stop-day-quiet", lambda sb: (over_day(sb), sb.env.update({"MAINTAINER_NOTIFY": "off"})))
+    add("spend-stop-day-hook", lambda sb: (over_day(sb), sb.env.update({"MAINTAINER_ALERT_CMD": "echo hooked"})))
+    add("spend-stop-day-hook-fails", lambda sb: (over_day(sb), sb.env.update({"MAINTAINER_ALERT_CMD": "echo no; exit 3"})))
+    add("spend-stop-day-marker-fails", lambda sb: (over_day(sb), sb.ans("h-failed", "", 1)))
+    add("spend-stop-month", over_month)
+    add("spend-stop-both", lambda sb: (over_day(sb), over_month(sb)))
+    add("spend-stop-other-profile", lambda sb: (
+        (sb.dir / "tree/profiles/zz").mkdir(),
+        (sb.dir / "tree/profiles/zz/profile.env").write_text('STATE_DIR="$HOME/.local/state/zz-maint"\n'),
+        sb.usage("2025-12-31T20-00", "review", 250, sb.dir / "home/.local/state/zz-maint")))
+    # The marker a first stop leaves: the day it spoke on. A second run on that day stops and says nothing more.
+    add("spend-stop-twice", lambda sb: (over_day(sb), (sb.state / "state").mkdir(parents=True, exist_ok=True),
+                                       (sb.state / "state" / "cost-alert-day-100").write_text("2026-01-01\n")))
+    add("spend-stop-next-day", lambda sb: (over_day(sb), (sb.state / "state").mkdir(parents=True, exist_ok=True),
+                                          (sb.state / "state" / "cost-alert-day-100").write_text("2025-12-31\n")))
+    add("spend-alert-80", at_80)
+    add("spend-alert-80-quiet", lambda sb: (at_80(sb), sb.env.update({"MAINTAINER_NOTIFY": "off"})))
+    add("spend-alert-80-hook", lambda sb: (at_80(sb), sb.env.update({"MAINTAINER_ALERT_CMD": "echo hooked"})))
+    add("spend-alert-percent-tunable", lambda sb: (at_80(sb), sb.profile_add("COST_ALERT_PERCENT=90")))
+    for backend in ("codex", "opencode", "cursor"):
+        add("spend-stop-day-%s" % backend,
+            lambda sb, b=backend: (over_day(sb), sb.wall(), sb.env.update({"MAINTAINER_BACKEND": b, "GROQ_API_KEY": "gsk_fixture"})))
+        add("spend-ok-%s" % backend,
+            lambda sb, b=backend: (sb.usage("2025-12-31T20-00", "review", 10), sb.wall(),
+                                   sb.env.update({"MAINTAINER_BACKEND": b, "GROQ_API_KEY": "gsk_fixture"})))
+
+    def history(sb, costs):
+        for i, cost in enumerate(costs):
+            sb.usage("2025-12-%02dT10-00" % (10 + i), "review", cost)
+
+    add("spend-cap-from-history", lambda sb: history(sb, [1, 1, 1, 1, 1, 2]))
+    add("spend-cap-floor", lambda sb: history(sb, [0.1] * 6))
+    add("spend-cap-ceiling-wins", lambda sb: (history(sb, [20] * 6), sb.profile_add("COST_RUN_MAX_USD=7.5")))
+    add("spend-cap-few-runs", lambda sb: history(sb, [1, 1, 1]))
+    add("spend-cap-free-runs-do-not-count", lambda sb: history(sb, [0, 0, 0, 0, 0, 0, 3]))
+    add("spend-cap-other-task", lambda sb: (history(sb, [1, 1, 1, 1, 1, 2]), sb.ans("h-start", "=== maintainer %s-issues ===\nskill        x" % STAMP, 0)),
+        args=("fx", "issues"))
+    add("spend-cap-history-days", lambda sb: (history(sb, [1, 1, 1, 1, 1, 2]), sb.profile_add("COST_HISTORY_DAYS=5")))
+    add("spend-cap-factor", lambda sb: (history(sb, [1, 1, 1, 1, 1, 2]), sb.profile_add("COST_RUN_P95_FACTOR=3")))
+    add("spend-cap-min-runs", lambda sb: (history(sb, [1, 1, 1, 1, 1, 2]), sb.profile_add("COST_RUN_MIN_RUNS=7")))
+
+    stop_note = 'print("verdict=stop"); print("message=spend limit reached: fixture"); print("alert=none"); raise SystemExit(3)\n'
+    add("spend-refuse-no-script", lambda sb: sb.rm("tree/scripts/cost-guard.py"))
+    add("spend-refuse-no-key", lambda sb: sb.profile_add("unset COST_DAY_MAX_USD"))
+    add("spend-refuse-no-run-key", lambda sb: sb.profile_add("unset COST_RUN_MAX_USD"))
+    add("spend-refuse-empty-key", lambda sb: sb.profile_add("COST_MONTH_MAX_USD="))
+    add("spend-refuse-bad-key", lambda sb: sb.profile_add("COST_DAY_MAX_USD=lots"))
+    add("spend-refuse-zero-key", lambda sb: sb.profile_add("COST_DAY_MAX_USD=0"))
+    add("spend-refuse-bad-tunable", lambda sb: sb.profile_add("COST_RUN_MIN_RUNS=lots"))
+    add("spend-refuse-crash", lambda sb: sb.guard("raise SystemExit(7)\n"))
+    add("spend-refuse-silent", lambda sb: sb.guard("raise SystemExit(0)\n"))
+    add("spend-refuse-no-cap", lambda sb: sb.guard('print("verdict=ok")\n'))
+    add("spend-refuse-bad-cap", lambda sb: sb.guard('print("verdict=ok"); print("cap_usd=1e3")\n'))
+    add("spend-refuse-3-says-ok", lambda sb: sb.guard('print("verdict=ok"); print("cap_usd=3.00"); raise SystemExit(3)\n'))
+    add("spend-refuse-0-says-stop", lambda sb: sb.guard('print("verdict=stop"); print("message=x"); raise SystemExit(0)\n'))
+    add("spend-refuse-stop-no-message", lambda sb: sb.guard('print("verdict=stop"); raise SystemExit(3)\n'))
+    add("spend-refuse-reason-on-stderr", lambda sb: sb.guard('import sys; print("cost-guard: it is broken", file=sys.stderr); raise SystemExit(2)\n'))
+    add("spend-refuse-no-python", lambda sb: sb.rm("tools/python3"))
+    add("spend-refuse-no-state-dir", lambda sb: (sb.dir / "tree/profiles/zz").mkdir() or (sb.dir / "tree/profiles/zz/profile.env").write_text("REPO_SLUG=z/z\n"))
+    add("spend-refuse-hook", lambda sb: (sb.guard('print("verdict=ok")\n'), sb.env.update({"MAINTAINER_ALERT_CMD": "echo hooked"})))
+    add("spend-fake-stop-no-alert", lambda sb: sb.guard(stop_note))
+    add("spend-fake-alert-text", lambda sb: sb.guard('print("verdict=ok"); print("cap_usd=4.00"); print("alert=75"); print("alert_text=at three quarters")\n'))
+    add("spend-fake-alert-100-on-ok", lambda sb: sb.guard('print("verdict=ok"); print("cap_usd=4.00"); print("alert=100")\n'))
+    add("spend-fake-first-line-wins", lambda sb: sb.guard('print("verdict=ok"); print("cap_usd=4.00"); print("cap_usd=9.00"); print("verdict=stop")\n'))
+    add("spend-suspect-says", lambda sb: sb.guard(
+        'import sys\nif sys.argv[1] == "check": print("verdict=ok"); print("cap_usd=4.00")\nelse: print("suspect: fixture")\n'))
+    add("spend-suspect-fails", lambda sb: sb.guard(
+        'import sys\nif sys.argv[1] == "check": print("verdict=ok"); print("cap_usd=4.00")\nelse: print("it broke"); raise SystemExit(2)\n'))
+    add("spend-agent-fails", lambda sb: (sb.ans("agent", "", 1)))
     add("backend-claude-thinking-from-env", lambda sb: (sb.profile_add("unset THINKING_review"), sb.env.update({"MAINTAINER_THINKING": "1234"})))
     add("backend-claude-no-subagent", lambda sb: sb.profile_add("unset SUBAGENT_MODEL_review"))
     add("backend-opencode-no-key", lambda sb: sb.env.update({"MAINTAINER_BACKEND": "opencode"}))

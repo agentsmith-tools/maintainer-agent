@@ -37,8 +37,24 @@ backend_check() {
 }
 
 # backend_run <prompt-file> <model> <log-file> <extra-readable-dir>
+#
+# The spend cap (magent#358). run.sh asks scripts/cost-guard.py for it before any model task and
+# exports it as MAINTAINER_RUN_BUDGET_USD: COST_RUN_P95_FACTOR times the 95th percentile of what
+# this task cost over its last COST_HISTORY_DAYS days, never below COST_RUN_FLOOR_USD and never
+# above the profile's COST_RUN_MAX_USD.
+# `claude --max-budget-usd` stops the run when its own estimate reaches that figure, and it works
+# only with `--print`, which both paths below use. A backend that was handed no cap does not run
+# uncapped: it refuses, because an unbounded model run is the failure this flag exists to prevent.
+# codex, cursor and opencode have no such flag. They run without a cap, and the day and month
+# limits are the only bound on them.
 backend_run() {
     local prompt_file="$1" model="$2" log="$3" extra_dir="$4"
+    local cap="${MAINTAINER_RUN_BUDGET_USD:-}"
+    if ! [[ "$cap" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! [[ "$cap" =~ [1-9] ]]; then
+        printf 'claude backend: MAINTAINER_RUN_BUDGET_USD is "%s", which is not a positive number of dollars, so no run starts without a spend cap\n' \
+            "$cap" >>"$log"
+        return 1
+    fi
     # Reasoning effort is not a CLI flag. Claude Code takes the thinking budget
     # from MAX_THINKING_TOKENS in the environment, so the profile sets it per
     # task and this exports it. Naming the mechanism beats implying a flag
@@ -77,6 +93,7 @@ backend_run() {
             --permission-mode bypassPermissions \
             --model "$model" \
             --add-dir "$extra_dir" \
+            --max-budget-usd "$cap" \
             --output-format stream-json --verbose \
             < "$prompt_file" 2>>"$log" \
             | python3 "$filter" "$log" "${log%.log}.commands"
@@ -90,6 +107,7 @@ backend_run() {
             --permission-mode bypassPermissions \
             --model "$model" \
             --add-dir "$extra_dir" \
+            --max-budget-usd "$cap" \
             < "$prompt_file" >>"$log" 2>&1
     fi
 }

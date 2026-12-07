@@ -20,6 +20,18 @@ impl Claude {
     }
 }
 
+/// `[[ $cap =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ $cap =~ [1-9] ]]`: plain digits with at most one
+/// decimal point between digits, and at least one digit that is not zero. A cap of 0 would not
+/// cap, it would stop the run at its first token, and no cap at all is what this refuses.
+fn is_spend_cap(text: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let plain = match text.split_once('.') {
+        None => digits(text),
+        Some((whole, fraction)) => digits(whole) && digits(fraction),
+    };
+    plain && text.bytes().any(|byte| (b'1'..=b'9').contains(&byte))
+}
+
 impl Backend for Claude {
     fn name(&self) -> &'static str {
         "claude"
@@ -60,6 +72,19 @@ impl Backend for Claude {
         host: &dyn Host,
         request: &RunRequest,
     ) -> Result<RunPlan, PlanRefusal> {
+        // The per-run spend cap (magent#358). run.sh asks scripts/cost-guard.py for it before any
+        // model task and exports it as MAINTAINER_RUN_BUDGET_USD. `claude --max-budget-usd` stops
+        // the run when its own estimate reaches that figure, and works only with `--print`, which
+        // both paths below use. A run handed no cap is refused, never run uncapped. codex, cursor
+        // and opencode have no such flag.
+        let cap = ctx.var("MAINTAINER_RUN_BUDGET_USD").unwrap_or_default();
+        if !is_spend_cap(cap) {
+            return Err(PlanRefusal {
+                log_note: format!(
+                    "claude backend: MAINTAINER_RUN_BUDGET_USD is \"{cap}\", which is not a positive number of dollars, so no run starts without a spend cap"
+                ),
+            });
+        }
         // Reasoning effort is not a CLI flag: Claude Code reads the budget from
         // MAX_THINKING_TOKENS. THINKING_<task> wins over MAINTAINER_THINKING, and
         // an empty value counts as unset (`${!var:-${MAINTAINER_THINKING:-}}`).
@@ -89,6 +114,8 @@ impl Backend for Claude {
             request.model.clone(),
             "--add-dir".to_string(),
             extra_dir,
+            "--max-budget-usd".to_string(),
+            cap.to_string(),
         ]);
 
         let mut agent;

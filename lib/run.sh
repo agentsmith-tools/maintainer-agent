@@ -250,6 +250,10 @@ humanise() {  # $1 = raw message -> "sentence\nfix: command"
             printf '%s\nfix  set BACKEND=claude or BACKEND=opencode in profile.env' "$1" ;;
         *"no rehearsal wall"*)
             printf 'POST=off, but no rehearsal deny wall is deployed for this profile.\nfix  ./install.sh' ;;
+        *"spend limit reached"*)
+            printf '%s\nfix  wait for the window to pass, or raise the limit in profile.env (maintainer-doctor says to what)' "$1" ;;
+        "cost guard:"*)
+            printf '%s\nfix  maintainer-doctor' "$1" ;;
         *) printf '%s' "$1" ;;
     esac
 }
@@ -671,6 +675,87 @@ fi
 # likely rather than less.
 min_gate "after waiting for the lock"
 
+# The spend guard (magent#358), before the lease and before any call to GitHub: a stop needs
+# no network, and a run that is stopped must not touch the tracker.
+#
+# scripts/cost-guard.py sums the cost estimate of every run of every profile in this tree
+# over the trailing 24 hours and the calendar month, and answers key=value lines. Over a limit
+# the model task does not start. It is recorded as a failure of the task and the run exits 75,
+# which the unit counts as success, so a window that heals itself raises no second popup. The
+# next day or month resumes it with nobody resetting anything. The deterministic verbs
+# (maintainer, maintainer-merge, the merge window) never come through here.
+#
+# The guard that cannot answer refuses. A missing script, a missing or malformed limit in
+# profile.env, a crash and an answer with no verdict all stop the run, never pass it: an
+# empty answer read as "no objection" is how a spend limit guards nothing.
+cost_guard="$local_root/scripts/cost-guard.py"
+cost_out=""
+cost_field() { sed -n "s/^$1=//p" <<<"$cost_out" | head -1; }
+cost_refuse() {  # $1 = why the guard could not decide
+    alert "cost guard: $1. No model task starts without a decision. See $log"
+    exit 78
+}
+# An alert the guard says is due, once per day or month: the desktop, then whatever the site uses.
+cost_alert() {  # $1 = urgency, $2 = what the title says, $3 = the text
+    notify "$1" "maintainer · $profile $task · $2" "$(humanise "$3")" "log  $log"
+    if [ -n "${MAINTAINER_ALERT_CMD:-}" ]; then
+        if ! MAINTAINER_ALERT_TASK="$profile/$task" MAINTAINER_ALERT_LOG="$log" \
+             sh -c "$MAINTAINER_ALERT_CMD" "$0" "$3" >>"$log" 2>&1; then
+            printf 'run.sh: MAINTAINER_ALERT_CMD failed; the finding is in this log\n' >>"$log"
+        fi
+    fi
+}
+cost_raise() {  # $1 = the stop message, when the run is stopped (already in the log)
+    local level text; level="$(cost_field alert)"
+    if [ "$level" = 100 ]; then
+        cost_alert critical "SPEND LIMIT" "$1"
+    elif [ -n "$level" ] && [ "$level" != none ]; then
+        text="$(cost_field alert_text)"
+        printf '%s\n' "$text" >>"$log"
+        cost_alert normal "spend at $level percent" "$text"
+    fi
+}
+# The seam for a hold (magent#346). A stop is recorded the way any failed task is, so
+# `maintainer status` shows it and the next success clears it. When a held run exists, this
+# function is where the stop becomes one.
+record_budget_stop() {  # $1 = the stop message
+    printf '%s\n' "$1" | tee -a "$log" >&2
+    "$HELPER" failed "$task" "$1" "$log" >/dev/null 2>&1 || \
+        printf 'run.sh: could not even record the failure marker\n' >&2
+}
+[ -f "$cost_guard" ] || cost_refuse "$cost_guard is missing"
+# A shell names itself and a line number when it cannot find a command, which no other build says.
+command -v python3 >/dev/null 2>&1 || cost_refuse "python3: command not found (exit 127)"
+cost_rc=0
+cost_out="$(python3 "$cost_guard" check "$profile" "$task" --state-dir "$STATE_DIR" --now "$(date +%s)" \
+    COST_RUN_MAX_USD="${COST_RUN_MAX_USD:-}" COST_DAY_MAX_USD="${COST_DAY_MAX_USD:-}" \
+    COST_MONTH_MAX_USD="${COST_MONTH_MAX_USD:-}" COST_RUN_FLOOR_USD="${COST_RUN_FLOOR_USD:-}" \
+    COST_RUN_MIN_RUNS="${COST_RUN_MIN_RUNS:-}" COST_RUN_P95_FACTOR="${COST_RUN_P95_FACTOR:-}" \
+    COST_HISTORY_DAYS="${COST_HISTORY_DAYS:-}" COST_SUGGEST_FACTOR="${COST_SUGGEST_FACTOR:-}" \
+    COST_ALERT_PERCENT="${COST_ALERT_PERCENT:-}" COST_SETTLE_HOURS="${COST_SETTLE_HOURS:-}" 2>&1)" || cost_rc=$?
+if [ "$cost_rc" != 0 ] && [ "$cost_rc" != 3 ]; then
+    cost_why="$(head -1 <<<"$cost_out")"; cost_why="${cost_why#cost-guard: }"
+    cost_refuse "${cost_why:-it gave no reason} (exit $cost_rc)"
+fi
+case "$cost_rc:$(cost_field verdict)" in
+    0:ok|3:stop) ;;
+    *) cost_refuse "its answer holds no verdict" ;;
+esac
+if [ "$cost_rc" = 3 ]; then
+    cost_msg="$(cost_field message)"
+    [ -n "$cost_msg" ] || cost_refuse "its answer stops the run and gives no reason"
+    record_budget_stop "$cost_msg"
+    cost_raise "$cost_msg"
+    exit 75
+fi
+cost_cap="$(cost_field cap_usd)"
+[[ "$cost_cap" =~ ^[0-9]+(\.[0-9]+)?$ ]] || cost_refuse "its answer holds no cap"
+printf 'cost guard: ok, this run may spend %s USD (basis %s), the last 24 hours cost %s of %s USD, the month %s of %s USD\n' \
+    "$cost_cap" "$(cost_field cap_basis)" "$(cost_field day_usd)" "$(cost_field day_max_usd)" \
+    "$(cost_field month_usd)" "$(cost_field month_max_usd)" >>"$log"
+cost_raise ""
+export MAINTAINER_RUN_BUDGET_USD="$cost_cap"
+
 # Say which run holds the lock. A file beside the lock names the task and pid, so
 # an interactive session can ask `maintainer status` instead of running `ps`.
 # It only labels: whether the run is live is decided by asking run.lock, and a
@@ -1019,6 +1104,16 @@ if ! backend_run "$prompt_file" "$model" "$log" "$STATE_DIR"; then
     backend_alerted=1
     # Fall through either way: a partial report is better than none, and a run
     # that still wrote one finishes normally.
+fi
+
+# 3b. Judge what the run spent. A run that made no model call, cost nothing, or left no usage
+#     record is recorded as suspect (state/suspect-<task>.json, which maintainer-doctor reads),
+#     because a run that measured nothing measured nothing about its own spend. A check that
+#     cannot run is noted and never stops the close.
+if suspect_out="$(python3 "$cost_guard" suspect "$profile" "$task" "$run_id" --state-dir "$STATE_DIR" --now "$(date +%s)" 2>&1)"; then
+    [ -z "$suspect_out" ] || printf '%s\n' "$suspect_out" >>"$log"
+else
+    printf 'run.sh: the suspect check failed: %s\n' "$suspect_out" >>"$log"
 fi
 
 # 4. Close the run. `finish` refuses an empty report, which is the point.

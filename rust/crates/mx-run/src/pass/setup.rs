@@ -151,7 +151,7 @@ impl Pass<'_, '_> {
     /// marker lives in the state directory, which is the disk that fills (magent#361), so a
     /// write the helper cannot make goes to a second file under the runtime directory, a tmpfs,
     /// and standard error names where it went.
-    fn record_failure(&mut self, message: &str) {
+    pub(super) fn record_failure(&mut self, message: &str) {
         let log = self.log().to_string_lossy().into_owned();
         let (helper, task) = (self.helper.clone(), self.task.clone());
         if self.exec.capture(&[&helper, "failed", &task, message, &log], &[]).ok() {
@@ -205,7 +205,7 @@ impl Pass<'_, '_> {
             .map(str::to_string)
     }
 
-    fn body_for(&self, message: &str) -> String {
+    pub(super) fn body_for(&self, message: &str) -> String {
         let human = humanise(message, &self.lock_wait, &self.gh_account);
         let log = format!("log  {}", self.log().display());
         toast_body(&[&human, &log])
@@ -487,7 +487,7 @@ impl Pass<'_, '_> {
         // tools it may call then do: `maintainer-repo prune` pushes branch
         // deletions from inside a script, which no deny rule can see.
         self.export("MAINTAINER_POST", &post);
-        let name = self.required("BACKEND", 556)?;
+        let name = self.required("BACKEND", 560)?;
         self.backend_name.clone_from(&name);
         // Decision D18: the bash joins BACKEND into a path and sources it, so a
         // name with a slash or a dot-dot reaches any file. A backend here is one of
@@ -497,7 +497,7 @@ impl Pass<'_, '_> {
         let Some(backend) = found else {
             if !refused_name {
                 let dir = self.tree.backend_dir.display().to_string();
-                self.bash_error(556, &format!("{dir}/{name}.sh: No such file or directory"));
+                self.bash_error(560, &format!("{dir}/{name}.sh: No such file or directory"));
             }
             self.alert(&format!("no backend '{name}'"));
             return Err(Stop(64));

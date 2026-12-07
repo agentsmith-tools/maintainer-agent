@@ -9,6 +9,7 @@
 declare mg
 declare root
 declare stub_dir
+declare suite_root
 
 echo "== a receipt cannot be written by anything but the gate =="
 # It used to be an unsigned JSON file whose only protection was a deny rule on
@@ -1022,3 +1023,59 @@ grep -qE 'free to offer:[^\n]*#42' <<<"$out" \
     || bad "the free pool collapsed"
 
 
+
+echo "== the spend guard: per-run cap, day and month limits, suspect runs =="
+# scripts/cost-guard.py is the one calculator run.sh, both doctors and the Rust twins use
+# (magent#358). tests/test_cost_guard.py runs it as a child process over usage records in the
+# shape transcript.py writes, with the expected sums computed by a second path. It was written
+# to be run by hand, so nothing ran it until this line did.
+cg_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_cost_guard.py" 2>&1)"; cg_rc=$?
+cg_ran="$(sed -n 's/^Ran \([0-9][0-9]*\) tests\? in .*/\1/p' <<<"$cg_out" | head -1)"
+if [ "$cg_rc" = 0 ] && [ "${cg_ran:-0}" -ge 68 ]; then
+    ok "the cap, the limits, the suggestions and the suspect record hold over ${cg_ran} cases (tests/test_cost_guard.py)"
+else
+    bad "tests/test_cost_guard.py: exit $cg_rc, ${cg_ran:-no} cases ran: $(tail -3 <<<"$cg_out" | tr '\n' ' ' | cut -c1-240)"
+fi
+# Every limit a real profile sets carries its derivation. A figure nobody can re-derive is a guess
+# with a decimal point. The reading: the comment lines directly above the assignment hold a
+# `reason:` line, a date, and the value itself, so the number and its arithmetic cannot drift apart.
+cg_reasons='
+import re, sys
+bad = []
+for path in sys.argv[1:]:
+    lines = open(path).read().split("\n")
+    for i, line in enumerate(lines):
+        m = re.match(r"(COST_(?:RUN|DAY|MONTH)_MAX_USD)=(\S+)$", line)
+        if not m:
+            continue
+        block = []
+        j = i - 1
+        while j >= 0 and lines[j].startswith("#"):
+            block.insert(0, lines[j]); j -= 1
+        text = "\n".join(block)
+        if "# reason:" not in text:
+            bad.append("%s: %s has no # reason: comment above it" % (path, m.group(1)))
+        elif not re.search(r"20\d\d-\d\d-\d\d", text):
+            bad.append("%s: the reason for %s holds no date" % (path, m.group(1)))
+        elif m.group(2) not in text:
+            bad.append("%s: the reason for %s does not hold its value %s" % (path, m.group(1), m.group(2)))
+print("\n".join(bad))
+print("checked", sum(1 for p in sys.argv[1:] for l in open(p).read().split("\n") if re.match(r"COST_(?:RUN|DAY|MONTH)_MAX_USD=\S", l)))
+'
+cg_profiles=("$root"/profiles/*/profile.env)
+cg_r="$(python3 -B -c "$cg_reasons" "${cg_profiles[@]}" 2>&1)"
+cg_checked="$(sed -n 's/^checked \([0-9][0-9]*\)$/\1/p' <<<"$cg_r")"
+cg_problems="$(grep -v '^checked ' <<<"$cg_r" | tr -d '[:space:]')"
+if [ -z "$cg_problems" ] && [ "${cg_checked:-0}" -ge 9 ]; then
+    ok "every limit in a real profile.env has a # reason: comment with a date and its own value ($cg_checked limits)"
+else
+    bad "a limit has no derivation, or too few were read (${cg_checked:-0}): $(grep -v '^checked ' <<<"$cg_r" | head -2 | tr '\n' ' ')"
+fi
+# The reader has to bite: a copy with one reason line removed must be named.
+cg_copy="$stub_dir/cg-profile.env"
+sed '/^# reason: spend of every profile in any 24 hours/d' "$root/profiles/magent/profile.env" > "$cg_copy"
+cg_m="$(python3 -B -c "$cg_reasons" "$cg_copy" 2>&1)"
+grep -q 'COST_DAY_MAX_USD has no # reason: comment' <<<"$cg_m" \
+    && ok "a limit whose reason line is gone is named" \
+    || bad "the reason check passed a limit with no reason: $(head -2 <<<"$cg_m" | tr '\n' ' ')"
+rm -f "$cg_copy"

@@ -167,6 +167,11 @@ pub trait GhPort {
     /// prints them, unread.
     fn approve_files(&self, pr: &PrNumber) -> Result<String, GhFailure>;
 
+    /// `gh api -H 'Accept: application/vnd.github.raw+json' 'repos/R/contents/PATH?ref=SHA'`
+    /// (`verify-workflows`): a workflow file at a commit, byte for byte as GitHub sends it. `quoted` is the
+    /// path quoted for a URL, so nothing but `A-Za-z0-9_.-~/` and `%XX` reaches it.
+    fn workflow_file(&self, quoted: &str, sha: &Sha40) -> Result<String, GhFailure>;
+
     /// `gh api --paginate 'repos/R/actions/runs?head_sha=S&status=action_required&per_page=100'`
     /// (`approve_runs_read`): every page of the runs held for `sha`, unread. The sha is a [`Sha40`], so
     /// nothing but 40 hex digits reaches the URL.
@@ -245,6 +250,7 @@ pub enum GhCall {
     Diff(PrNumber),
     ApprovePull(PrNumber),
     ApproveFiles(PrNumber),
+    WorkflowFile(String, String),
     ApproveHeldRuns(String),
     ApproveRun(String),
     OwnFacts(PrNumber),
@@ -310,6 +316,7 @@ pub struct FakeGh {
     diff: Slot<Answer<String>>,
     approve_pull: Slot<Answer<String>>,
     approve_files: Slot<Answer<String>>,
+    workflow_file: Slot<Answer<String>>,
     approve_held_runs: Slot<Answer<String>>,
     approve_run: Slot<Answer<()>>,
     own_facts: Slot<Answer<String>>,
@@ -486,6 +493,11 @@ impl FakeGh {
         self.approve_files.set(s);
     }
 
+    /// Scripts `workflow_file`, one answer per call in order.
+    pub fn script_workflow_file(&self, s: Script<Answer<String>>) {
+        self.workflow_file.set(s);
+    }
+
     /// Scripts `approve_held_runs`.
     pub fn script_approve_held_runs(&self, s: Script<Answer<String>>) {
         self.approve_held_runs.set(s);
@@ -659,6 +671,11 @@ impl GhPort for FakeGh {
     fn approve_files(&self, pr: &PrNumber) -> Answer<String> {
         self.calls.push(GhCall::ApproveFiles(pr.clone()));
         self.approve_files.next("GhPort::approve_files")
+    }
+
+    fn workflow_file(&self, quoted: &str, sha: &Sha40) -> Answer<String> {
+        self.calls.push(GhCall::WorkflowFile(quoted.to_string(), sha.as_str().to_string()));
+        self.workflow_file.next("GhPort::workflow_file")
     }
 
     fn approve_held_runs(&self, sha: &Sha40) -> Answer<String> {

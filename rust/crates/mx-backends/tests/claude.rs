@@ -3,8 +3,8 @@
 mod common;
 
 use common::{
-    LOG, PROMPT, REPO, STATE, append, argv, backend, ctx, env, exports, from_file, only_stage,
-    request, with,
+    BUDGET, LOG, PROMPT, REPO, STATE, append, argv, backend, ctx, env, exports, from_file,
+    only_stage, request, with,
 };
 use mx_backends::FakeHost;
 use mx_ports::{Sink, Source};
@@ -13,7 +13,7 @@ use std::path::PathBuf;
 const SETTINGS: &str = "/p/fx/settings.json";
 const REHEARSAL: &str = "/p/fx/settings-rehearsal.json";
 const FILTER: &str = "/tree/scripts/transcript.py";
-const LIVE_ARGV: [&str; 11] = [
+const LIVE_ARGV: [&str; 13] = [
     "claude",
     "-p",
     "--settings",
@@ -24,6 +24,8 @@ const LIVE_ARGV: [&str; 11] = [
     "opus",
     "--add-dir",
     STATE,
+    "--max-budget-usd",
+    BUDGET,
     "--output-format",
 ];
 
@@ -200,7 +202,7 @@ fn claude_without_transcript_py_says_so_in_the_log_and_runs_one_text_stage() {
         vec!["transcript.py not found at /tree/scripts/transcript.py; this run records prose only"]
     );
     let stage = only_stage(&plan);
-    assert_eq!(argv(stage), LIVE_ARGV[..10].to_vec());
+    assert_eq!(argv(stage), LIVE_ARGV[..12].to_vec());
     assert_eq!(stage.stdin, from_file(PROMPT));
     assert_eq!(stage.stdout, append(LOG));
     assert_eq!(stage.stderr, Sink::SameAsStdout);
@@ -404,4 +406,97 @@ fn a_maintainer_settings_of_whitespace_is_a_path_and_not_the_default() {
     assert_eq!(backend("claude").check(&ctx, &host), Err("missing  ".to_string()));
     let plan = backend("claude").plan(&ctx, &host_with_filter(), &request()).expect("a plan");
     assert_eq!(argv(&plan.pipeline.stages.as_slice()[0])[3], " ");
+}
+
+// --- the per-run spend cap (magent#358) ----------------------------------------------
+
+#[test]
+fn the_cap_the_run_exported_is_passed_as_max_budget_usd_on_the_stream_path() {
+    let ctx = with(ctx(), "MAINTAINER_RUN_BUDGET_USD", "3.50");
+    let plan = backend("claude").plan(&ctx, &host_with_filter(), &request()).expect("a plan");
+    let args = argv(&plan.pipeline.stages.as_slice()[0]);
+    assert_eq!(
+        args[10..],
+        ["--max-budget-usd", "3.50", "--output-format", "stream-json", "--verbose"]
+    );
+}
+
+#[test]
+fn the_cap_is_passed_on_the_text_fallback_path_too() {
+    let ctx = with(ctx(), "MAINTAINER_RUN_BUDGET_USD", "3.50");
+    let host = FakeHost::new().without_file(FILTER);
+    let plan = backend("claude").plan(&ctx, &host, &request()).expect("a plan");
+    let args = argv(only_stage(&plan));
+    assert_eq!(args[9..], [STATE, "--max-budget-usd", "3.50"]);
+}
+
+#[test]
+fn the_backend_exports_nothing_for_the_cap_because_the_orchestrator_already_did() {
+    let plan = backend("claude").plan(&ctx(), &host_with_filter(), &request()).expect("a plan");
+    assert!(exports(&plan).is_empty());
+    assert!(env(&plan.pipeline.stages.as_slice()[0]).is_empty());
+}
+
+fn without(mut ctx: mx_backends::BackendCtx, name: &str) -> mx_backends::BackendCtx {
+    ctx.vars.remove(name);
+    ctx
+}
+
+#[test]
+fn a_run_with_no_cap_in_its_environment_is_refused_and_the_refusal_names_the_variable() {
+    let ctx = without(ctx(), "MAINTAINER_RUN_BUDGET_USD");
+    let refusal =
+        backend("claude").plan(&ctx, &host_with_filter(), &request()).expect_err("a refusal");
+    assert_eq!(
+        refusal.log_note,
+        "claude backend: MAINTAINER_RUN_BUDGET_USD is \"\", which is not a positive number of dollars, so no run starts without a spend cap"
+    );
+}
+
+#[test]
+fn a_cap_that_is_empty_zero_negative_or_not_a_plain_number_is_refused() {
+    for bad in [
+        "", "0", "0.00", "00.0", "-3", "abc", "3.5.1", "3 4", " 3", "3 ", "3.", ".5", "1e3", "3\n",
+        "+3",
+    ] {
+        let ctx = with(ctx(), "MAINTAINER_RUN_BUDGET_USD", bad);
+        let refusal = backend("claude")
+            .plan(&ctx, &host_with_filter(), &request())
+            .expect_err(&format!("a refusal for {bad:?}"));
+        assert_eq!(
+            refusal.log_note,
+            format!(
+                "claude backend: MAINTAINER_RUN_BUDGET_USD is \"{bad}\", which is not a positive number of dollars, so no run starts without a spend cap"
+            ),
+            "cap {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cap_with_a_nonzero_digit_and_plain_digits_is_accepted_as_written() {
+    for good in ["3", "3.5", "0.05", "007.50", "25.00", "1000000"] {
+        let ctx = with(ctx(), "MAINTAINER_RUN_BUDGET_USD", good);
+        let plan = backend("claude")
+            .plan(&ctx, &host_with_filter(), &request())
+            .unwrap_or_else(|e| panic!("cap {good:?} refused: {e}"));
+        assert_eq!(argv(&plan.pipeline.stages.as_slice()[0])[11], good, "cap {good:?}");
+    }
+}
+
+#[test]
+fn the_refusal_comes_before_the_thinking_budget_and_the_subagent_model_are_exported() {
+    let ctx = without(
+        with(with(ctx(), "THINKING_review", "9"), "SUBAGENT_MODEL_review", "s"),
+        "MAINTAINER_RUN_BUDGET_USD",
+    );
+    assert!(backend("claude").plan(&ctx, &host_with_filter(), &request()).is_err());
+}
+
+#[test]
+fn the_other_backends_plan_without_a_cap_because_none_of_them_has_a_flag_for_one() {
+    // codex, cursor and opencode cannot take a spend cap. A plan for each must not need one.
+    let ctx = without(ctx(), "MAINTAINER_RUN_BUDGET_USD");
+    let codex = backend("codex").plan(&ctx, &FakeHost::new(), &request()).expect("a codex plan");
+    assert!(!argv(&codex.pipeline.stages.as_slice()[0]).iter().any(|a| a.contains("budget")));
 }

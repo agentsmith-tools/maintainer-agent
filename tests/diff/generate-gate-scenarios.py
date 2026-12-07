@@ -60,6 +60,8 @@ case "$*" in
   *closingIssuesReferences*) ;;
   *'pr checks'*) printf '%s\\n' '{checks}'; exit {checks_rc} ;;
   *'pr merge'*) echo 'stub gh: pr merge ran'; exit {merge_rc} ;;
+  *'/files?'*) echo '[{{"filename":"bin/a","status":"modified"}}]' ;;
+  *'api repos/o/r/pulls/'*) echo '{{"head":{{"sha":"{head}"}},"changed_files":1}}' ;;
 esac
 STUB
 """

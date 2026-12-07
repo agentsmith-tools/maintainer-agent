@@ -34,7 +34,7 @@ mod store;
 pub use error::{ReceiptError, SigFault};
 pub use fold::{FoldBase, Part, Proof, plan_fold};
 pub use key::Key;
-pub use receipt::{Body, DependencyFacts, Kind, Receipt, Signed, Stored, Unsigned};
+pub use receipt::{Body, DependencyFacts, Kind, Receipt, Signed, Stored, Unsigned, WorkflowFacts};
 pub use show::{ListEntry, show_list, show_one};
 pub use stamp::{Stamp, iso_with_offset};
 pub use store::{pr_arg_or_refuse, read, receipt_path, write};

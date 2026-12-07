@@ -424,6 +424,10 @@ impl GhPort for Probe<'_> {
         self.world.gh.approve_files(pr)
     }
 
+    fn workflow_file(&self, quoted: &str, sha: &Sha40) -> Answer<String> {
+        self.world.gh.workflow_file(quoted, sha)
+    }
+
     fn approve_held_runs(&self, sha: &Sha40) -> Answer<String> {
         self.world.gh.approve_held_runs(sha)
     }

@@ -492,7 +492,7 @@ pub fn pull_head_and_changed(text: &str) -> Option<(String, u64)> {
 /// The five rows of `APPROVE_PY_FACTS`, each `Some` only when it has the shape GitHub gives, or `None` when the
 /// python could not walk the document at all (nothing is printed then). Order: head, state, changed_files,
 /// head repository, base repository.
-fn pull_rows(text: &str) -> Option<[Option<String>; 5]> {
+pub(crate) fn pull_rows(text: &str) -> Option<[Option<String>; 5]> {
     let document: Value = serde_json::from_str(text).ok()?;
     let object = document.as_object()?;
     let head = object.get("head")?.as_object()?;

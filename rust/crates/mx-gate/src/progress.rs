@@ -250,6 +250,34 @@ pub enum Progress {
     /// `#$pr is yours: no approval stood, so the update dismissed none`
     #[error("#{pr} is yours: no approval stood, so the update dismissed none")]
     OwnNothingDismissed { pr: PrNumber },
+    /// bash `receipt_check`: `the receipt is a WORKFLOW receipt: every changed workflow line is blank, a comment`
+    #[error(
+        "the receipt is a WORKFLOW receipt: every changed workflow line is blank, a comment\n     or an action pin checked against its tag"
+    )]
+    WorkflowReceiptNotice,
+    /// bash `cmd_verify_workflows`: `#$pr: head ${sha:0:8}, changed files read: $nfiles, workflow files: $nwf, ...`
+    #[error(
+        "#{pr}: head {sha_8}, changed files read: {nfiles}, workflow files: {nwf}, changed workflow lines: {nlines}, pins to check: {npins}"
+    )]
+    WorkflowsRead {
+        pr: PrNumber,
+        sha_8: String,
+        nfiles: usize,
+        nwf: usize,
+        nlines: usize,
+        npins: usize,
+    },
+    /// bash `cmd_verify_workflows`: `workflow receipt recorded for #$pr at ${sha:0:8} ($nlines changed line(s) in ...`
+    #[error(
+        "workflow receipt recorded for #{pr} at {sha_8} ({nlines} changed line(s) in {nwf} workflow file(s), {checked} pin(s) verified against their tags)"
+    )]
+    WorkflowReceiptRecorded {
+        pr: PrNumber,
+        sha_8: String,
+        nlines: usize,
+        nwf: usize,
+        checked: usize,
+    },
 }
 
 #[cfg(test)]
@@ -310,6 +338,9 @@ pub(crate) fn samples() -> Vec<(Progress, String)> {
             (Progress::OwnUpdateConditionsHoldA { pr: PrNumber::parse("7").unwrap(), base: "⟦base⟧".to_string() }, "#7: BEHIND, yours, labelled ready-to-merge, and ⟦base⟧ requires no approving review; receipt valid, no other lease".to_string()),
             (Progress::OwnUpdateConditionsHoldB { pr: PrNumber::parse("7").unwrap(), base: "⟦base⟧".to_string(), required: 1, account: "⟦account⟧".to_string() }, "#7: BEHIND, yours, labelled ready-to-merge, and ⟦base⟧ requires 1 approving review(s), which ⟦account⟧ bypasses as an admin; receipt valid, no other lease".to_string()),
             (Progress::OwnNothingDismissed { pr: PrNumber::parse("7").unwrap() }, "#7 is yours: no approval stood, so the update dismissed none".to_string()),
+            (Progress::WorkflowReceiptNotice, "the receipt is a WORKFLOW receipt: every changed workflow line is blank, a comment\n     or an action pin checked against its tag".to_string()),
+            (Progress::WorkflowsRead { pr: PrNumber::parse("7").unwrap(), sha_8: "⟦sha_8⟧".to_string(), nfiles: 2, nwf: 1, nlines: 3, npins: 1 }, "#7: head ⟦sha_8⟧, changed files read: 2, workflow files: 1, changed workflow lines: 3, pins to check: 1".to_string()),
+            (Progress::WorkflowReceiptRecorded { pr: PrNumber::parse("7").unwrap(), sha_8: "⟦sha_8⟧".to_string(), nlines: 3, nwf: 1, checked: 1 }, "workflow receipt recorded for #7 at ⟦sha_8⟧ (3 changed line(s) in 1 workflow file(s), 1 pin(s) verified against their tags)".to_string()),
     ]
 }
 
@@ -376,13 +407,16 @@ mod tests {
             Progress::OwnUpdateConditionsHoldA { .. } => 52,
             Progress::OwnUpdateConditionsHoldB { .. } => 53,
             Progress::OwnNothingDismissed { .. } => 54,
+            Progress::WorkflowReceiptNotice => 55,
+            Progress::WorkflowsRead { .. } => 56,
+            Progress::WorkflowReceiptRecorded { .. } => 57,
         }
     }
 
     #[test]
     fn every_variant_has_exactly_one_sample() {
         let table = samples();
-        assert_eq!(table.len(), 55, "one row per variant");
+        assert_eq!(table.len(), 58, "one row per variant");
         for (at, (value, _)) in table.iter().enumerate() {
             assert_eq!(rank(value), at, "row {at} is out of order: {value:?}");
         }

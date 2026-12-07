@@ -110,9 +110,9 @@ fn a_signed_receipt_with_no_pr_field_names_none() {
 }
 
 #[test]
-fn an_unattended_run_spends_observed_and_dependency_and_nothing_else() {
+fn an_unattended_run_spends_observed_dependency_and_workflow_and_nothing_else() {
     let mut results = Vec::new();
-    for kind in ["observed", "dependency", "asserted", "anything-else"] {
+    for kind in ["observed", "dependency", "workflow", "asserted", "anything-else"] {
         let mut map = body(&[]);
         map.insert("kind".into(), Value::String(kind.into()));
         results.push((kind, check(&signed(map), "7", true).is_ok()));
@@ -122,6 +122,7 @@ fn an_unattended_run_spends_observed_and_dependency_and_nothing_else() {
         vec![
             ("observed", true),
             ("dependency", true),
+            ("workflow", true),
             ("asserted", false),
             ("anything-else", false)
         ]
@@ -291,5 +292,19 @@ fn an_unattended_assertion_and_a_short_head_are_refused_before_anything_is_built
     assert_eq!(
         Receipt::asserted(7, "abc", "p", &stamp, true).err(),
         Some(ReceiptError::UnattendedAssert)
+    );
+}
+
+#[test]
+fn a_workflow_receipt_is_its_own_kind_and_says_what_was_checked() {
+    let mut map = body(&[]);
+    map.insert("kind".into(), Value::String("workflow".into()));
+    let receipt = check(&signed(map), "7", true).unwrap();
+    assert_eq!(receipt.body().kind, Kind::Workflow);
+    assert_eq!(
+        receipt.kind_notice(),
+        Some(
+            "the receipt is a WORKFLOW receipt: every changed workflow line is blank, a comment\n     or an action pin checked against its tag"
+        )
     );
 }

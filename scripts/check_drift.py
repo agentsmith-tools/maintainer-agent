@@ -217,6 +217,38 @@ def check_config_docs(root: Path) -> list[str]:
     return problems
 
 
+# --- spend-limits -----------------------------------------------------------
+# The three limits a profile must choose for itself (magent#358). A default would stand in for a
+# decision nobody made, so none may have one, and each has a row in its own section of the docs
+# (the config-docs table above holds the keys that do have a default).
+_SPEND_LIMITS = ("COST_RUN_MAX_USD", "COST_DAY_MAX_USD", "COST_MONTH_MAX_USD")
+_SPEND_HEADING = "## Spend limits, which have no default"
+
+
+def check_spend_limits(root: Path) -> list[str]:
+    keys = _defaults(root)
+    doc = _read(root, "docs/configuration.md")
+    problems = [
+        f"lib/defaults.env gives {k} a default ({keys[k]}), and a spend limit nobody chose guards nothing"
+        for k in _SPEND_LIMITS
+        if k in keys
+    ]
+    if _SPEND_HEADING not in doc:
+        return problems + [f"docs/configuration.md has no '{_SPEND_HEADING}' section"]
+    body = doc.split(_SPEND_HEADING, 1)[1].split("\n## ", 1)[0]
+    rows = set(re.findall(r"^\| `([A-Z][A-Z0-9_]*)` \|", body, re.M))
+    problems += [
+        f"docs/configuration.md has no row for {k} under '{_SPEND_HEADING}'"
+        for k in _SPEND_LIMITS
+        if k not in rows
+    ]
+    problems += [
+        f"docs/configuration.md documents {k} under '{_SPEND_HEADING}', which this check does not know"
+        for k in sorted(rows - set(_SPEND_LIMITS))
+    ]
+    return problems
+
+
 # --- env-vars ---------------------------------------------------------------
 _ENV_NAME = re.compile(r"(?<![A-Za-z0-9_])(MAINTAINER_[A-Z][A-Z0-9_]*[A-Z0-9])(?![A-Za-z0-9_])")
 
@@ -316,6 +348,7 @@ CHECKS = {
     "cli-verbs": check_cli_verbs,
     "config-docs": check_config_docs,
     "env-vars": check_env_vars,
+    "spend-limits": check_spend_limits,
     "doc-paths": check_doc_paths,
     "readme-counts": check_readme_counts,
     "readme-profiles": check_readme_profiles,

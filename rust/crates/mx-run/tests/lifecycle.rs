@@ -30,6 +30,10 @@ const STAMP: &str = "2026-01-01T00-00";
 const ISO: &str = "2026-01-01T00:00:00+00:00";
 const RUN_ID: &str = "2026-01-01T00-00-review";
 const MASK: &str = "REDACTED_BY_MAINTAINER_ROTATE_THIS_SECRET";
+/// What `scripts/cost-guard.py check` prints for a run that may go ahead: every line it prints, in its order.
+const GUARD_OK: &str = "verdict=ok\ncap_usd=25.00\ncap_basis=ceiling:3\nday_usd=0.000000\nday_max_usd=200.00\nmonth_usd=0.000000\nmonth_max_usd=2000.00\nunknown_runs=0\nalert=none\nalert_scope=\nalert_text=\n";
+/// The sentence the guard puts in `message=` when the last 24 hours are over the limit.
+const GUARD_STOP: &str = "spend limit reached: the last 24 hours cost 210.00 USD across all profiles, at or over COST_DAY_MAX_USD 200.00";
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -102,6 +106,8 @@ fn key_of(argv: &[String]) -> String {
         "maintainer" | "date" | "id" | "loginctl" => format!("{tool} {}", word(1)),
         // `flock -w 3600 9` is the profile lock and `flock -n 8` the host slot, by the descriptor.
         "flock" => format!("flock {}", argv.last().cloned().unwrap_or_default()),
+        // The spend guard is `python3 <script> check ...` or `python3 <script> suspect ...`.
+        "python3" => format!("python3 {}", word(2)),
         // `systemctl --user show-environment`, the delay and accuracy the cadence gate and the
         // catch-up spread read, and the timer and the service the overdue check reads, each by
         // its unit.
@@ -167,6 +173,8 @@ impl World {
         self.fix("maintainer run-lease", reply(0, ""));
         self.fix("maintainer failed", reply(0, ""));
         self.fix("maintainer abort", reply(0, ""));
+        self.fix("python3 check", reply(0, GUARD_OK));
+        self.fix("python3 suspect", reply(0, ""));
         self.fix("date +%s", reply(0, &format!("{EPOCH}\n")));
         self.fix("date +%Y-%m-%dT%H-%M", reply(0, &format!("{STAMP}\n")));
         self.fix("date -Is", reply(0, &format!("{ISO}\n")));
@@ -316,7 +324,7 @@ struct FakeBackend {
 impl FakeBackend {
     fn look(&self, step: &str, ctx: &BackendCtx) {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        for name in ["MAINTAINER_SETTINGS", "MAINTAINER_CURSOR_DIR"] {
+        for name in ["MAINTAINER_SETTINGS", "MAINTAINER_CURSOR_DIR", "MAINTAINER_RUN_BUDGET_USD"] {
             seen.push(format!("{step}: {name}={}", ctx.var(name).unwrap_or("<unset>")));
         }
     }
@@ -445,6 +453,8 @@ impl Fx {
         );
         put(tree.join("lib/prose-style.md"), "PROSE-STYLE rules\n");
         put(tree.join("VERSION"), "version=9.9.9\ncommit=abc1234\n");
+        // The world answers for `python3`, and a run refuses a tree with no guard script to run.
+        put(tree.join("scripts/cost-guard.py"), "# the scripted world answers for python3\n");
         // The overdue check asks for `systemctl` by `command -v`, so the fixture has one on the path
         // it builds, whatever the machine running the tests has.
         let systemctl = home.join(".local/bin/systemctl");
@@ -457,9 +467,14 @@ impl Fx {
         put(podman.clone(), "#!/bin/sh\n");
         std::fs::set_permissions(&podman, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
+        // The spend guard needs python3, and a run asks the search path before it asks the clock.
+        let python = home.join(".local/bin/python3");
+        put(python.clone(), "#!/bin/sh\n");
+        std::fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         put(
             tree.join("profiles/fx/profile.env"),
-            "PROFILE_NAME=\"fx\"\nREPO_PATH=\"${MAINTAINER_REPO_PATH:-$HOME/.local/state/fx-maint/checkout}\"\nREPO_ORIGIN=\"${MAINTAINER_REPO_ORIGIN:-}\"\nREPO_SLUG=\"fx/repo\"\nMAINTAINER_NAME=\"Fixture Maintainer\"\nGH_ACCOUNT=\"fxacct\"\nSTATE_DIR=\"${MAINTAINER_STATE_DIR:-$HOME/.local/state/fx-maint}\"\nHELPER=\"$HOME/.local/bin/maintainer\"\nTASKS=\"review issues\"\nMODEL_review=\"opus\"\nMODEL_issues=\"opus\"\nMIN_HOURS_review=6\nMIN_HOURS_issues=36\nPOST=\"${MAINTAINER_POST:-on}\"\nPROSE_STYLE=\"${MAINTAINER_PROSE_STYLE:-stop-slop}\"\nBACKEND=\"${MAINTAINER_BACKEND:-claude}\"\nCLAIM_LABEL=\"\"\nPROD_GLOBS=\"bin/* lib/*\"\n",
+            "PROFILE_NAME=\"fx\"\nREPO_PATH=\"${MAINTAINER_REPO_PATH:-$HOME/.local/state/fx-maint/checkout}\"\nREPO_ORIGIN=\"${MAINTAINER_REPO_ORIGIN:-}\"\nREPO_SLUG=\"fx/repo\"\nMAINTAINER_NAME=\"Fixture Maintainer\"\nGH_ACCOUNT=\"fxacct\"\nSTATE_DIR=\"${MAINTAINER_STATE_DIR:-$HOME/.local/state/fx-maint}\"\nHELPER=\"$HOME/.local/bin/maintainer\"\nTASKS=\"review issues\"\nMODEL_review=\"opus\"\nMODEL_issues=\"opus\"\nMIN_HOURS_review=6\nMIN_HOURS_issues=36\nPOST=\"${MAINTAINER_POST:-on}\"\nPROSE_STYLE=\"${MAINTAINER_PROSE_STYLE:-stop-slop}\"\nBACKEND=\"${MAINTAINER_BACKEND:-claude}\"\nCLAIM_LABEL=\"\"\nPROD_GLOBS=\"bin/* lib/*\"\nCOST_RUN_MAX_USD=25\nCOST_DAY_MAX_USD=200\nCOST_MONTH_MAX_USD=2000\n",
         );
         put(
             tree.join("profiles/fx/prompts/common-preamble.md"),
@@ -674,6 +689,9 @@ fn a_clean_pass_makes_its_calls_in_the_order_of_the_bash_and_exits_zero() {
             // The deadline the profile lock and the host slot share, read before the lock.
             "date +%s",
             "flock 9",
+            // The spend guard is asked with the clock, before the lease and before GitHub.
+            "date +%s",
+            "python3 check",
             "maintainer run-lease",
             // The host slot after the lease, then the disk floor of the state directory, the
             // podman storage and the temporary directory (magent#361).
@@ -689,6 +707,8 @@ fn a_clean_pass_makes_its_calls_in_the_order_of_the_bash_and_exits_zero() {
             "maintainer run-lease",
             "date -Is",
             "claude",
+            "date +%s",
+            "python3 suspect",
             "maintainer finish",
             "maintainer digest",
             "loginctl show-user",
@@ -749,7 +769,7 @@ fn the_log_holds_the_header_the_pin_lines_the_start_output_the_agent_the_digest_
     let fx = Fx::new("log");
     assert_eq!(fx.run(&["fx", "review"]).rc, 0);
     let want = format!(
-        "=== run.sh fx/review {ISO} ===\nmaintainer=9.9.9 backend=claude model=opus log={}\ngh identity: fxacct\ngh identity pinned by token for the whole run: fxacct\n=== maintainer {RUN_ID} ===\nskill        fixture-skill\nagent says hello\nfinished {RUN_ID}\n\n=== digest ===\ndigest-line-from-helper\n=== done {ISO} ===\n",
+        "=== run.sh fx/review {ISO} ===\nmaintainer=9.9.9 backend=claude model=opus log={}\ncost guard: ok, this run may spend 25.00 USD (basis ceiling:3), the last 24 hours cost 0.000000 of 200.00 USD, the month 0.000000 of 2000.00 USD\ngh identity: fxacct\ngh identity pinned by token for the whole run: fxacct\n=== maintainer {RUN_ID} ===\nskill        fixture-skill\nagent says hello\nfinished {RUN_ID}\n\n=== digest ===\ndigest-line-from-helper\n=== done {ISO} ===\n",
         fx.log().display()
     );
     assert_eq!(fx.read_log(), want);
@@ -1419,9 +1439,12 @@ fn a_preview_takes_no_lock_asks_nothing_of_gh_and_leaves_no_file() {
     assert!(!fx.logs().exists());
     let keys = fx.keys();
     assert!(
-        !keys
-            .iter()
-            .any(|k| k.starts_with("gh") || k.starts_with("maintainer") || k.starts_with("flock")),
+        !keys.iter().any(|k| {
+            k.starts_with("gh")
+                || k.starts_with("maintainer")
+                || k.starts_with("python3")
+                || k.starts_with("flock")
+        }),
         "{keys:?}"
     );
     let left: Vec<_> = std::fs::read_dir(fx.root.join("tmp")).unwrap().collect();
@@ -3377,10 +3400,10 @@ fn without_a_user_session_nothing_is_judged_and_systemd_is_asked_nothing_more() 
     fx.last_ran("issues", 272_160);
     assert_eq!(fx.run(&["fx", "review"]).rc, 0);
     assert_eq!(fx.calls_of("systemctl env").len(), 1);
-    // The one clock read of the run is the lock deadline, taken before the profile lock; the
-    // overdue check, which reads the clock when it judges, never started.
+    // The overdue check read no clock: the three `date +%s` are the lock deadline and the spend
+    // guard's two, before and after the agent.
     assert!(fx.keys().iter().all(|key| !key.starts_with("systemctl timer")));
-    assert_eq!(fx.calls_of("date +%s").len(), 1);
+    assert_eq!(fx.keys().iter().filter(|key| *key == "date +%s").count(), 3);
     assert!(fx.overdue_popups().is_empty());
     assert_eq!(fx.first_report_line(), "# report");
     // No systemctl on the search path: not even the session is asked.
@@ -3614,11 +3637,15 @@ fn when_every_slot_is_busy_the_run_queues_on_the_slot_its_name_hashes_to() {
 fn the_wait_for_the_slot_spends_what_is_left_of_the_lock_wait_after_the_profile_lock() {
     let _turn = serial();
     let fx = Fx::new("slot-budget");
-    // The deadline is read before the profile lock, the remaining time after the slot is busy:
-    // 1000 s went by in between.
+    // The deadline is read before the profile lock, the spend guard reads the clock for its own
+    // call, and the remaining time is read after the slot is busy: 1000 s went by in all.
     fx.world.queue(
         "date +%s",
-        vec![reply(0, &format!("{EPOCH}\n")), reply(0, &format!("{}\n", EPOCH + 1000))],
+        vec![
+            reply(0, &format!("{EPOCH}\n")),
+            reply(0, &format!("{EPOCH}\n")),
+            reply(0, &format!("{}\n", EPOCH + 1000)),
+        ],
     );
     fx.world.queue("flock 8", vec![reply(1, ""), reply(0, "")]);
     let out = fx.run(&["fx", "review"]);
@@ -3633,7 +3660,11 @@ fn a_lock_wait_already_spent_on_the_profile_lock_leaves_no_wait_for_the_slot() {
     let fx = Fx::new("slot-spent");
     fx.world.queue(
         "date +%s",
-        vec![reply(0, &format!("{EPOCH}\n")), reply(0, &format!("{}\n", EPOCH + 4000))],
+        vec![
+            reply(0, &format!("{EPOCH}\n")),
+            reply(0, &format!("{EPOCH}\n")),
+            reply(0, &format!("{}\n", EPOCH + 4000)),
+        ],
     );
     fx.world.fix("flock 8", reply(1, ""));
     let out = fx.run(&["fx", "review"]);
@@ -4306,4 +4337,452 @@ fn the_floor_is_read_after_the_wait_for_the_slot_and_before_the_identity_check()
     assert!(at("flock 8") < at("df"));
     assert!(at("df") < at("gh auth switch"));
     assert_eq!(keys.iter().filter(|key| *key == "df").count(), 3);
+}
+
+// ----- the spend guard (magent#358) --------------------------------------------------------------------------------------------------
+
+/// The guard's answer for a stop, with the alert it says is due.
+fn stop_answer(level: &str, text: &str) -> String {
+    format!(
+        "verdict=stop\ncap_usd=25.00\ncap_basis=ceiling:3\nday_usd=210.000000\nday_max_usd=200.00\nmonth_usd=210.000000\nmonth_max_usd=2000.00\nunknown_runs=0\nmessage={GUARD_STOP}\nalert={level}\nalert_scope=day\nalert_text={text}\n"
+    )
+}
+
+/// The first log of a pass that stopped before `maintainer start`: named from the clock.
+fn early_log(fx: &Fx) -> String {
+    std::fs::read_to_string(fx.logs().join(format!("{STAMP}-review.log"))).unwrap()
+}
+
+/// What the guard is run with: the script, the verb, the profile, the task, the state directory,
+/// the clock and every cost key the profile or the defaults hold.
+fn guard_check_argv(fx: &Fx) -> Vec<String> {
+    let mut argv = strings(&[
+        "python3",
+        &fx.tree.join("scripts/cost-guard.py").to_string_lossy(),
+        "check",
+        "fx",
+        "review",
+        "--state-dir",
+        &fx.state.to_string_lossy(),
+        "--now",
+        &EPOCH.to_string(),
+    ]);
+    argv.extend(strings(&[
+        "COST_RUN_MAX_USD=25",
+        "COST_DAY_MAX_USD=200",
+        "COST_MONTH_MAX_USD=2000",
+        "COST_RUN_FLOOR_USD=3",
+        "COST_RUN_MIN_RUNS=5",
+        "COST_RUN_P95_FACTOR=2",
+        "COST_HISTORY_DAYS=30",
+        "COST_SUGGEST_FACTOR=1.5",
+        "COST_ALERT_PERCENT=80",
+        "COST_SETTLE_HOURS=4",
+    ]));
+    argv
+}
+
+#[test]
+fn the_guard_is_asked_once_with_the_profile_the_task_the_state_directory_the_clock_and_every_cost_key()
+ {
+    let _turn = serial();
+    let fx = Fx::new("guard-argv");
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    let asked = fx.calls_of("python3 check");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].argv, guard_check_argv(&fx));
+}
+
+#[test]
+fn a_key_the_profile_leaves_out_is_passed_empty_so_the_guard_refuses_rather_than_the_run_guessing()
+{
+    let _turn = serial();
+    let fx = Fx::new("guard-empty-key");
+    // A profile with no limit at all: the loader leaves the three names unset.
+    let env = fx.tree.join("profiles/fx/profile.env");
+    let text = std::fs::read_to_string(&env).unwrap().replace("COST_DAY_MAX_USD=200\n", "");
+    std::fs::write(&env, text).unwrap();
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    let argv = fx.calls_of("python3 check").remove(0).argv;
+    assert!(argv.contains(&"COST_DAY_MAX_USD=".to_string()), "{argv:?}");
+    assert!(!argv.iter().any(|word| word.starts_with("COST_DAY_MAX_USD=2")), "{argv:?}");
+}
+
+#[test]
+fn the_cap_the_guard_names_reaches_the_plan_and_the_agent_and_nothing_before_it() {
+    let _turn = serial();
+    let fx = Fx::new("guard-cap");
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    let seen = fx.backend.seen.lock().unwrap().clone();
+    // The backend is checked before anything is locked, so before the guard has answered.
+    assert!(seen.contains(&"check: MAINTAINER_RUN_BUDGET_USD=<unset>".to_string()), "{seen:?}");
+    assert!(seen.contains(&"plan: MAINTAINER_RUN_BUDGET_USD=25.00".to_string()), "{seen:?}");
+    let agent = fx.calls_of("claude").remove(0);
+    assert_eq!(agent.env.get("MAINTAINER_RUN_BUDGET_USD").map(String::as_str), Some("25.00"));
+    // The helper's calls come after the export too and carry it; the guard's own call does not.
+    assert!(!fx.calls_of("python3 check")[0].env.contains_key("MAINTAINER_RUN_BUDGET_USD"));
+}
+
+#[test]
+fn an_inherited_cap_does_not_stand_in_for_the_guards_answer() {
+    let _turn = serial();
+    let mut fx = Fx::new("guard-cap-inherited");
+    fx.set("MAINTAINER_RUN_BUDGET_USD", "999.00");
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    let agent = fx.calls_of("claude").remove(0);
+    assert_eq!(agent.env.get("MAINTAINER_RUN_BUDGET_USD").map(String::as_str), Some("25.00"));
+}
+
+#[test]
+fn a_stop_never_starts_the_agent_the_lease_or_gh_exits_75_and_records_the_failure_once() {
+    let _turn = serial();
+    let fx = Fx::new("guard-stop");
+    fx.world
+        .fix("python3 check", Reply { rc: 3, out: stop_answer("none", ""), err: String::new() });
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 75);
+    assert_eq!(out.stdout, "");
+    assert_eq!(out.stderr, format!("{GUARD_STOP}\n"));
+    // Nothing after the guard ran: no lease, no GitHub, no checkout refresh, no agent, no report.
+    assert_eq!(
+        fx.keys(),
+        [
+            "date +%Y-%m-%dT%H-%M",
+            "date -Is",
+            "systemctl env",
+            "date +%s",
+            "flock 9",
+            "date +%s",
+            "python3 check",
+            "maintainer failed",
+        ]
+    );
+    assert!(fx.calls_of("claude").is_empty());
+    let failed = fx.helper_args("failed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(
+        failed[0],
+        strings(&[
+            "failed",
+            "review",
+            GUARD_STOP,
+            &fx.logs().join(format!("{STAMP}-review.log")).to_string_lossy()
+        ])
+    );
+    // The stop sentence is in the log once, the way the other failures are, and no toast went out
+    // because the guard said no alert was due: a window that stays shut is not a popup per run.
+    assert_eq!(early_log(&fx).matches(GUARD_STOP).count(), 1);
+    assert!(fx.calls_of("notify-send").is_empty());
+}
+
+#[test]
+fn the_stop_that_crosses_the_limit_raises_one_critical_popup_and_hears_the_site_hook() {
+    let _turn = serial();
+    let mut fx = Fx::new("guard-stop-popup");
+    fx.set("MAINTAINER_ALERT_CMD", "echo hook");
+    let text = "the last 24 hours cost 210.00 USD across all profiles, 105 percent of COST_DAY_MAX_USD (200.00)";
+    fx.world
+        .fix("python3 check", Reply { rc: 3, out: stop_answer("100", text), err: String::new() });
+    fx.world.fix("sh", reply(0, "hook-output\n"));
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 75);
+    let toast = fx.calls_of("notify-send").remove(0);
+    assert_eq!(
+        toast.argv[1..6],
+        strings(&["-u", "critical", "-a", "maintainer", "maintainer · fx review · SPEND LIMIT"])[..]
+    );
+    assert!(
+        toast.argv[6].starts_with(&format!(
+            "{GUARD_STOP}\nfix  wait for the window to pass, or raise the limit in profile.env (maintainer-doctor says to what)\nlog  "
+        )),
+        "{}",
+        toast.argv[6]
+    );
+    let hook = fx.calls_of("sh").remove(0);
+    assert_eq!(hook.argv[..3], strings(&["sh", "-c", "echo hook"])[..]);
+    assert_eq!(hook.argv[3], fx.tree.join("lib/run.sh").to_string_lossy());
+    assert_eq!(hook.argv[4], GUARD_STOP);
+    assert_eq!(hook.env.get("MAINTAINER_ALERT_TASK").map(String::as_str), Some("fx/review"));
+    assert!(hook.env.get("MAINTAINER_ALERT_LOG").is_some_and(|log| log.ends_with("-review.log")));
+    assert!(early_log(&fx).contains("hook-output\n"));
+}
+
+#[test]
+fn a_site_hook_that_fails_is_noted_in_the_log_and_the_stop_stays_75() {
+    let _turn = serial();
+    let mut fx = Fx::new("guard-stop-hook-fails");
+    fx.set("MAINTAINER_ALERT_CMD", "exit 3");
+    fx.world
+        .fix("python3 check", Reply { rc: 3, out: stop_answer("100", "t"), err: String::new() });
+    fx.world.fix("sh", reply(3, ""));
+    assert_eq!(fx.run(&["fx", "review"]).rc, 75);
+    assert!(
+        early_log(&fx)
+            .contains("run.sh: MAINTAINER_ALERT_CMD failed; the finding is in this log\n")
+    );
+}
+
+#[test]
+fn notification_off_silences_the_stop_popup_and_the_hook_still_runs() {
+    let _turn = serial();
+    let mut fx = Fx::new("guard-stop-quiet");
+    fx.set("MAINTAINER_NOTIFY", "off");
+    fx.set("MAINTAINER_ALERT_CMD", "echo hook");
+    fx.world
+        .fix("python3 check", Reply { rc: 3, out: stop_answer("100", "t"), err: String::new() });
+    assert_eq!(fx.run(&["fx", "review"]).rc, 75);
+    assert!(fx.calls_of("notify-send").is_empty());
+    assert_eq!(fx.calls_of("sh").len(), 1);
+}
+
+#[test]
+fn the_80_percent_alert_goes_out_once_at_normal_urgency_and_the_run_goes_on() {
+    let _turn = serial();
+    let mut fx = Fx::new("guard-80");
+    fx.set("MAINTAINER_ALERT_CMD", "echo hook");
+    let text = "the last 24 hours cost 170.00 USD across all profiles, 85 percent of COST_DAY_MAX_USD (200.00)";
+    let answer = GUARD_OK.replace(
+        "alert=none\nalert_scope=\nalert_text=\n",
+        &format!("alert=80\nalert_scope=day\nalert_text={text}\n"),
+    );
+    fx.world.fix("python3 check", reply(0, &answer));
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 0, "{}", out.stderr);
+    assert_eq!(fx.calls_of("claude").len(), 1);
+    // The text is in the log once, the toast says the level, and the site hook hears the text.
+    assert_eq!(fx.read_log().matches(text).count(), 1);
+    let toasts = fx.calls_of("notify-send");
+    let alert = toasts
+        .iter()
+        .find(|call| call.argv[5] == "maintainer · fx review · spend at 80 percent")
+        .expect("no 80 percent toast");
+    assert_eq!(alert.argv[1..5], strings(&["-u", "normal", "-a", "maintainer"])[..]);
+    assert!(alert.argv[6].starts_with(&format!("{text}\nlog  ")), "{}", alert.argv[6]);
+    let hook = fx.calls_of("sh").remove(0);
+    assert_eq!(hook.argv[4], text);
+    // It is not a failure: no marker, and the run ended through its own finish.
+    assert!(fx.helper_args("failed").is_empty());
+    assert_eq!(fx.helper_args("finish").len(), 1);
+}
+
+#[test]
+fn an_ok_answer_with_no_alert_due_sends_nothing() {
+    let _turn = serial();
+    let fx = Fx::new("guard-quiet");
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert_eq!(fx.calls_of("python3 check").len(), 1, "the guard was never asked");
+    let titles: Vec<String> =
+        fx.calls_of("notify-send").iter().map(|c| c.argv[5].clone()).collect();
+    assert_eq!(titles, ["maintainer · fx review"], "only the digest toast: {titles:?}");
+}
+
+/// Runs a pass whose guard answers `rc` and `out`, and checks that it refused: exit 78, a message
+/// that names why, the marker, the toast, and nothing after the guard.
+fn refused(tag: &str, rc: i32, out: &str, err: &str, why: &str) {
+    let _turn = serial();
+    let fx = Fx::new(tag);
+    fx.world.fix("python3 check", Reply { rc, out: out.to_string(), err: err.to_string() });
+    let run = fx.run(&["fx", "review"]);
+    let log = fx.logs().join(format!("{STAMP}-review.log")).to_string_lossy().into_owned();
+    let msg = format!("cost guard: {why}. No model task starts without a decision. See {log}");
+    assert_eq!(run.rc, 78, "{tag}: {}", run.stderr);
+    assert_eq!(run.stderr, format!("{msg}\n"), "{tag}");
+    assert!(fx.calls_of("claude").is_empty(), "{tag}: the agent started");
+    assert!(fx.calls_of("gh api user").is_empty(), "{tag}: GitHub was asked");
+    assert!(fx.calls_of("maintainer run-lease").is_empty(), "{tag}: a lease was written");
+    assert_eq!(fx.helper_args("failed").len(), 1, "{tag}");
+    assert_eq!(fx.helper_args("failed")[0][2], msg, "{tag}");
+    let toast = fx.calls_of("notify-send").remove(0);
+    assert_eq!(toast.argv[5], "maintainer · fx review · FAILED", "{tag}");
+    assert!(
+        toast.argv[6].ends_with(&format!("\nfix  maintainer-doctor\nlog  {log}")),
+        "{tag}: {}",
+        toast.argv[6]
+    );
+}
+
+#[test]
+fn a_guard_that_cannot_decide_refuses_with_exit_78_and_never_starts_the_agent() {
+    // A crash with nothing said, and one with a reason on its first line (its own prefix is dropped).
+    refused("guard-crash", 7, "", "", "it gave no reason (exit 7)");
+    refused(
+        "guard-reason",
+        2,
+        "cost-guard: COST_DAY_MAX_USD is 'lots', which is not a positive number of US dollars\nsecond line\n",
+        "",
+        "COST_DAY_MAX_USD is 'lots', which is not a positive number of US dollars (exit 2)",
+    );
+    // What it says on standard error counts as what it said.
+    refused("guard-stderr", 2, "", "cost-guard: no STATE_DIR\n", "no STATE_DIR (exit 2)");
+    // python3 itself missing: the shell's 127 and its words.
+    refused(
+        "guard-no-python",
+        127,
+        "",
+        "python3: command not found\n",
+        "python3: command not found (exit 127)",
+    );
+    // An all clear needs the verdict AND the status that go with it.
+    refused("guard-silent", 0, "", "", "its answer holds no verdict");
+    refused("guard-ok-with-3", 3, GUARD_OK, "", "its answer holds no verdict");
+    refused("guard-stop-with-0", 0, &stop_answer("none", ""), "", "its answer holds no verdict");
+    refused("guard-unknown-verdict", 0, "verdict=maybe\n", "", "its answer holds no verdict");
+    // A stop with no sentence is a refusal: nothing could be recorded or told.
+    refused(
+        "guard-stop-no-message",
+        3,
+        "verdict=stop\ncap_usd=25.00\n",
+        "",
+        "its answer stops the run and gives no reason",
+    );
+    // A clear with no cap leaves a run nothing to be bounded by.
+    refused("guard-no-cap", 0, "verdict=ok\n", "", "its answer holds no cap");
+    refused("guard-bad-cap", 0, "verdict=ok\ncap_usd=lots\n", "", "its answer holds no cap");
+    refused("guard-empty-cap", 0, "verdict=ok\ncap_usd=\n", "", "its answer holds no cap");
+    refused(
+        "guard-cap-with-blank",
+        0,
+        "verdict=ok\ncap_usd=25.00 \n",
+        "",
+        "its answer holds no cap",
+    );
+    refused("guard-cap-exponent", 0, "verdict=ok\ncap_usd=1e3\n", "", "its answer holds no cap");
+}
+
+#[test]
+fn a_search_path_with_no_python_refuses_before_the_clock_is_read_or_the_guard_is_asked() {
+    let _turn = serial();
+    let fx = Fx::new("guard-no-python-on-path");
+    std::fs::remove_file(fx.home.join(".local/bin/python3")).unwrap();
+    // The fixture's own search path holds no python3 either, whatever the machine running the test has.
+    let mut fx = fx;
+    fx.set("PATH", "/nonexistent-bin");
+    let flock = fx.home.join(".local/bin/flock");
+    std::fs::write(&flock, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&flock, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let run = fx.run(&["fx", "review"]);
+    let log = fx.logs().join(format!("{STAMP}-review.log")).to_string_lossy().into_owned();
+    assert_eq!(run.rc, 78, "{}", run.stderr);
+    assert_eq!(
+        run.stderr,
+        format!(
+            "cost guard: python3: command not found (exit 127). No model task starts without a decision. See {log}\n"
+        )
+    );
+    assert!(fx.calls_of("python3 check").is_empty());
+    assert_eq!(
+        fx.calls_of("date +%s").len(),
+        1,
+        "only the lock deadline reads the clock; the guard's own clock is not read for a call that could not start"
+    );
+    assert!(fx.calls_of("claude").is_empty());
+}
+
+#[test]
+fn a_tree_with_no_guard_script_refuses_before_python_is_started() {
+    let _turn = serial();
+    let fx = Fx::new("guard-no-script");
+    std::fs::remove_file(fx.tree.join("scripts/cost-guard.py")).unwrap();
+    let run = fx.run(&["fx", "review"]);
+    let log = fx.logs().join(format!("{STAMP}-review.log")).to_string_lossy().into_owned();
+    assert_eq!(run.rc, 78);
+    assert_eq!(
+        run.stderr,
+        format!(
+            "cost guard: {}/scripts/cost-guard.py is missing. No model task starts without a decision. See {log}\n",
+            fx.tree.display()
+        )
+    );
+    assert!(fx.calls_of("python3 check").is_empty());
+    assert!(fx.calls_of("claude").is_empty());
+}
+
+#[test]
+fn a_field_is_the_first_line_that_starts_with_its_name_and_a_longer_name_is_another_field() {
+    let _turn = serial();
+    // `verdict=` and `cap_usd=` twice: the first of each decides, as `sed -n | head -1` reads it.
+    let first = Fx::new("guard-first-field");
+    first.world.fix("python3 check", reply(0, &format!("{GUARD_OK}verdict=stop\ncap_usd=1.00\n")));
+    assert_eq!(first.run(&["fx", "review"]).rc, 0);
+    assert_eq!(first.calls_of("python3 check").len(), 1);
+    let agent = first.calls_of("claude").remove(0);
+    assert_eq!(agent.env.get("MAINTAINER_RUN_BUDGET_USD").map(String::as_str), Some("25.00"));
+    // A name that merely ends in a field name is another field: `x_verdict=stop` is not `verdict=`.
+    let suffix = Fx::new("guard-field-suffix");
+    suffix.world.fix("python3 check", reply(0, &format!("x_verdict=stop\n{GUARD_OK}")));
+    assert_eq!(suffix.run(&["fx", "review"]).rc, 0);
+    assert_eq!(suffix.calls_of("python3 check").len(), 1);
+    assert_eq!(suffix.calls_of("claude").len(), 1);
+}
+
+#[test]
+fn the_guard_judges_the_run_after_the_agent_and_before_the_report_is_closed() {
+    let _turn = serial();
+    let fx = Fx::new("suspect");
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    let asked = fx.calls_of("python3 suspect");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        asked[0].argv,
+        strings(&[
+            "python3",
+            &fx.tree.join("scripts/cost-guard.py").to_string_lossy(),
+            "suspect",
+            "fx",
+            "review",
+            RUN_ID,
+            "--state-dir",
+            &fx.state.to_string_lossy(),
+            "--now",
+            &EPOCH.to_string(),
+        ])
+    );
+    let keys = fx.keys();
+    let at = |key: &str| keys.iter().position(|k| k == key).unwrap();
+    assert!(
+        at("claude") < at("python3 suspect") && at("python3 suspect") < at("maintainer finish")
+    );
+}
+
+#[test]
+fn what_the_suspect_check_says_goes_into_the_log_and_a_check_that_fails_stops_nothing() {
+    let _turn = serial();
+    let fx = Fx::new("suspect-says");
+    fx.world
+        .fix("python3 suspect", reply(0, "suspect: 2026-01-01T00-00-review: no usage record\n"));
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.read_log().contains("suspect: 2026-01-01T00-00-review: no usage record\n"));
+    // A silent answer adds no line.
+    let fx = Fx::new("suspect-silent");
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(!fx.read_log().contains("suspect:") && !fx.read_log().contains("suspect check"));
+    // A check that cannot run is noted in the log; the run still closes and exits as it would have.
+    let fx = Fx::new("suspect-fails");
+    fx.world.fix("python3 suspect", reply(2, "cost-guard: boom\n"));
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 0, "{}", out.stderr);
+    assert!(fx.read_log().contains("run.sh: the suspect check failed: cost-guard: boom\n"));
+    assert_eq!(fx.helper_args("finish").len(), 1);
+}
+
+#[test]
+fn a_failed_agent_is_still_judged_for_what_it_spent() {
+    let _turn = serial();
+    let fx = Fx::new("suspect-failed-agent");
+    fx.world.set_agent(Box::new(|spec| {
+        if let Sink::AppendFile(log) = &spec.stages.first().stdout {
+            append(log, "something unknown broke\n");
+        }
+        Ok(PipelineOutcome { exits: vec![ProcExit::Code(1)] })
+    }));
+    fx.run(&["fx", "review"]);
+    assert_eq!(fx.calls_of("python3 suspect").len(), 1);
+}
+
+#[test]
+fn a_preview_never_asks_the_guard() {
+    let _turn = serial();
+    let fx = Fx::new("guard-preview");
+    assert_eq!(fx.run(&["--show-prompt", "fx", "review"]).rc, 0);
+    assert!(fx.calls_of("python3 check").is_empty() && fx.calls_of("python3 suspect").is_empty());
 }

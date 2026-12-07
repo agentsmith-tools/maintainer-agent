@@ -31,6 +31,12 @@
       "retries": false,
       "exit": 1,
       "means": "no retry clears this and every later slot fails the same way"
+    },
+    "budget": {
+      "urgency": "critical",
+      "retries": true,
+      "exit": 75,
+      "means": "a spend limit is reached; the next day or month resumes by itself, and a raised limit resumes it at once. A task that only hit its per-run cap is retried at the next slot until the day limit stops it"
     }
   },
   "shapes": [
@@ -188,6 +194,20 @@
       "pattern": "preamble-core\\.md is missing",
       "means": "the deployed tree has no doctrine file, so no run may start",
       "fix": "./install.sh"
+    },
+    {
+      "id": "spend-limit-reached",
+      "class": "budget",
+      "pattern": "spend limit reached.{0,200}",
+      "means": "the spend of every profile on this machine reached a day or month limit, so the guard stopped the model task before it started; deterministic verbs and the merge window were not touched",
+      "fix": "wait for the 24-hour window or the month to pass, or raise COST_DAY_MAX_USD or COST_MONTH_MAX_USD in profile.env after reading maintainer-doctor"
+    },
+    {
+      "id": "run-budget-exceeded",
+      "class": "budget",
+      "pattern": "error_max_budget_usd",
+      "means": "the run reached its per-run cap and Claude Code stopped it, so it ended without a report; the task is retried at the next slot and spends up to its cap again each time until the day limit stops it",
+      "fix": "read the log for what looped; raise COST_RUN_MAX_USD only when the task itself grew"
     },
     {
       "id": "died-without-saying",

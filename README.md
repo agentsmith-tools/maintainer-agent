@@ -133,20 +133,22 @@ two was written because a real pull request could not be merged without it, and
 refusing to merge is the safe outcome, so both gaps were invisible until someone
 hit them.
 
-A receipt comes in three kinds, and two of them merge unattended:
+A receipt comes in four kinds, and three of them merge unattended:
 
 | kind | written by | who may merge on it |
 |---|---|---|
 | `observed` | `maintainer-merge verify`, which runs the mutation and records what it saw | anyone, including a timer |
 | `dependency` | `maintainer-merge verify-deps`, which classifies a dependency bump's diff and checks every action pin, image digest and pip hash against GitHub, the registry and PyPI | anyone, including a timer |
+| `workflow` | `maintainer-merge verify-workflows`, which reads every changed file under `.github/workflows/` whole, before and after, and accepts only blank lines, whole-line comments and action pins, each pin checked against the tag its comment names | anyone, including a timer, for a pull request that changes workflow files only; any other changed path refuses it |
 | `asserted` | `maintainer-merge receipt`, which records a sentence a human typed | a human only |
 
 Signing stops a receipt being written with a text editor, and that is all it
 stops: the agent runs as the same user as its owner, so it can reach the same
 key. What separates them is that `verify` records something a reader can
 re-check. So `receipt` refuses to run inside a run, the deny wall spells the
-command, and `merge` refuses any receipt that is neither `observed` nor
-`dependency` while a run is in progress. Only the third of those survives an agent editing its own environment,
+command, and `merge` refuses any receipt that is not `observed`, `dependency`
+or `workflow` while a run is in progress.
+Inside a run, a pull request that changes a workflow file merges only on a `workflow` or a `dependency` receipt. Only the third of those survives an agent editing its own environment,
 which is why it exists.
 
 Every refusal path is tested, including both directions of the production-diff

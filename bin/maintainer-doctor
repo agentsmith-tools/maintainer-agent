@@ -151,6 +151,46 @@ case "$b" in
   opencode) command -v opencode >/dev/null && green "opencode on PATH" || red "opencode not on PATH" "curl -fsSL https://opencode.ai/install | bash" ;;
 esac
 
+head_ "Spend"
+# magent#358. scripts/cost-guard.py holds the arithmetic, so run.sh, this doctor and the Rust
+# twins share one reading of the usage records, and it answers level<TAB>message<TAB>fix lines.
+# It says how the backend bills, fails for a limit the profile leaves out and prints a figure
+# to start from, and warns about runs whose spend nobody recorded. A check that cannot run is
+# a failure, never a pass: no model task starts without the guard behind it.
+_cg="$share/scripts/cost-guard.py"
+if [ ! -f "$_cg" ]; then
+    red "scripts/cost-guard.py is not installed, so no model task can start" "./install.sh"
+elif [ -z "${STATE_DIR:-}" ]; then
+    red "the profile names no STATE_DIR, so its spend cannot be counted" "set it in profiles/$profile/profile.env"
+else
+    _cg_rc=0
+    if command -v python3 >/dev/null 2>&1; then
+        _cg_out="$(python3 "$_cg" doctor "$profile" --backend "$b" --state-dir "$STATE_DIR" --now "$(date +%s)" \
+            COST_RUN_MAX_USD="${COST_RUN_MAX_USD:-}" COST_DAY_MAX_USD="${COST_DAY_MAX_USD:-}" \
+            COST_MONTH_MAX_USD="${COST_MONTH_MAX_USD:-}" COST_RUN_FLOOR_USD="${COST_RUN_FLOOR_USD:-}" \
+            COST_RUN_MIN_RUNS="${COST_RUN_MIN_RUNS:-}" COST_RUN_P95_FACTOR="${COST_RUN_P95_FACTOR:-}" \
+            COST_HISTORY_DAYS="${COST_HISTORY_DAYS:-}" COST_SUGGEST_FACTOR="${COST_SUGGEST_FACTOR:-}" \
+            COST_ALERT_PERCENT="${COST_ALERT_PERCENT:-}" COST_SETTLE_HOURS="${COST_SETTLE_HOURS:-}" 2>&1)" || _cg_rc=$?
+    else
+        # The same words every build says; a shell would add its own name and a line number.
+        _cg_rc=127; _cg_out="python3: command not found"
+    fi
+    if [ "$_cg_rc" -ne 0 ]; then
+        red "the spend check could not run (exit $_cg_rc)${_cg_out:+: $(head -1 <<<"$_cg_out")}" \
+            "no model task starts until it can; fix what it names"
+    else
+        while IFS=$'\t' read -r _cg_level _cg_msg _cg_fix; do
+            case "$_cg_level" in
+                ok)   green "$_cg_msg" ;;
+                warn) yellow "$_cg_msg" "$_cg_fix" ;;
+                fail) red "$_cg_msg" "$_cg_fix" ;;
+                *)    red "the spend check answered '$_cg_level', which this doctor does not know" \
+                          "reinstall with ./install.sh so scripts/cost-guard.py matches this doctor" ;;
+            esac
+        done <<<"$_cg_out"
+    fi
+fi
+
 head_ "Commands the prompts tell the agent to run"
 # A prompt once told an unattended run to call `sysknife-maint screen`, a name
 # that had been renamed away. The run reported a screen verdict it could not

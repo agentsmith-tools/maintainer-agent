@@ -988,7 +988,7 @@ chmod +x "$tb/claude"
 tlog="$stub_dir/think.log"
 think_for() {  # $1 = task -> the budget the backend exported
     : > "$tlog"
-    ( export PATH="$tb:$PATH" MAINTAINER_TASK="$1" PROFILE_DIR="$root/profiles/sysknife"
+    ( export PATH="$tb:$PATH" MAINTAINER_TASK="$1" PROFILE_DIR="$root/profiles/sysknife" MAINTAINER_RUN_BUDGET_USD=3
       # shellcheck disable=SC1091
       . "$root/profiles/sysknife/profile.env"
       # shellcheck disable=SC1091

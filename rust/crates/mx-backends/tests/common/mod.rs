@@ -14,7 +14,12 @@ pub const PROMPT: &str = "/state/prompt.txt";
 pub const LOG: &str = "/state/logs/run.log";
 pub const STATE: &str = "/state";
 
-/// The context of a `review` run with no variable set.
+/// The per-run spend cap `run.sh` exports before it calls any backend (magent#358).
+pub const BUDGET: &str = "25.00";
+
+/// The context of a `review` run with no variable set but the spend cap: the orchestrator
+/// exports `MAINTAINER_RUN_BUDGET_USD` before any backend runs, and the claude backend
+/// refuses to plan a run without it.
 pub fn ctx() -> BackendCtx {
     BackendCtx {
         profile_dir: PathBuf::from(PROFILE),
@@ -22,7 +27,7 @@ pub fn ctx() -> BackendCtx {
         task: "review".to_string(),
         home: PathBuf::from(HOME),
         scripts_dir: Some(PathBuf::from(SCRIPTS)),
-        vars: BTreeMap::new(),
+        vars: BTreeMap::from([("MAINTAINER_RUN_BUDGET_USD".to_string(), BUDGET.to_string())]),
     }
 }
 

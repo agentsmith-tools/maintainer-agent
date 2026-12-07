@@ -13,8 +13,8 @@
 #       the happy paths.
 #
 # The gate's `receipt` subcommand is run as a program (env -i, a scratch state
-# directory, the real bin/maintainer-merge). Observed and dependency receipts
-# need podman or the GitHub API to earn, so for those the bodies come from the
+# directory, the real bin/maintainer-merge). Observed, dependency and workflow
+# receipts need podman or the GitHub API to earn, so for those the bodies come from the
 # gate's own writer snippets and the SIGNATURE is the gate's own `receipt_seal`
 # function, sourced. The signing and the bytes are the gate's; the bodies are
 # copies of its writers (the same snippets generated the fixtures under
@@ -34,7 +34,7 @@ ws="$(cd "$here/../../.." && pwd)"
 root="$(cd "$ws/.." && pwd)"
 MX_TREE="${MX_TREE:-$root}"
 mm="$MX_TREE/bin/maintainer-merge"
-EXPECTED_CHECKS=120
+EXPECTED_CHECKS=127
 
 [ -f "$mm" ] || { echo "interop: no bin/maintainer-merge under MX_TREE=$MX_TREE" >&2; exit 2; }
 
@@ -104,11 +104,12 @@ for i in 0 1 2 3 4; do
     grep -q "not 'observed'" <<<"$out" && ok "a: bash gives the unattended reason for receipt $((i + 1))" || bad "a: bash gave another reason for receipt $((i + 1))" "$out"
 done
 
-# Observed (two suites folded) and dependency receipts: bodies from the gate's
-# writer snippets, signed by the gate's receipt_seal.
-python3 - "$sa/receipts/20.json" "$sa/receipts/21.json" "$HEAD40" "$STAMP_AT" "$STAMP_BY" <<'PYEOF' || { echo "interop: could not write the bodies" >&2; exit 2; }
+# Observed (two suites folded), dependency and workflow receipts: bodies from the
+# gate's writer snippets, signed by the gate's receipt_seal.
+WF_FILES='.github/workflows/ci.yml, .github/workflows/release.yml'
+python3 - "$sa/receipts/20.json" "$sa/receipts/21.json" "$sa/receipts/22.json" "$HEAD40" "$STAMP_AT" "$STAMP_BY" "$WF_FILES" <<'PYEOF' || { echo "interop: could not write the bodies" >&2; exit 2; }
 import json, sys
-out_o, out_d, head, at, by = sys.argv[1:6]
+out_o, out_d, out_w, head, at, by, wf_files = sys.argv[1:8]
 parts = [("rust", "12", "gate::refuses", "s/>=/>/", "101", "assertion failed → café"),
          ("python", "3", "test_gate", "s/a/b/", "1", "FAILED tests/test_gate.py::test_x")]
 proofs = []
@@ -128,12 +129,18 @@ json.dump({"pr": 21, "head": head, "kind": "dependency",
            "proof": "pure dependency bump: 4 changed line(s) in Cargo.lock (2); no source outside crates.io/registry.npmjs.org/PyPI, no new install script, 2 action pin(s) verified against their tags, 1 base image(s) verified against their registry, 0 pip package(s) verified against PyPI",
            "files": "Cargo.lock (2)", "changed_lines": 4, "pins_verified": 2, "images_verified": 1, "pip_verified": 0,
            "recorded_at": at, "recorded_by": by}, open(out_d, "w"), indent=2)
+lines, pins = "5", "2"
+json.dump({"pr": 22, "head": head, "kind": "workflow",
+           "proof": (f"workflow change of blank lines, whole-line comments and action pins only: "
+                     f"{lines} changed line(s) in {wf_files}; {pins} action pin(s) verified against their tags"),
+           "files": wf_files, "changed_lines": int(lines), "pins_verified": int(pins),
+           "recorded_at": at, "recorded_by": by}, open(out_w, "w"), indent=2)
 PYEOF
-for pr in 20 21; do
+for pr in 20 21 22; do
     out="$(gate_fn "$sa" - receipt_seal "$sa/receipts/$pr.json" 2>&1)"; rc=$?
     expect_rc "a: the gate's receipt_seal signed the body for #$pr" 0 "$rc" "$out"
     out="$("$bin" verify "$key" "$sa/receipts/$pr.json" "$pr" --unattended 2>&1)"; rc=$?
-    expect_rc "a: rust verifies the gate-signed receipt #$pr, even unattended (observed or dependency)" 0 "$rc" "$out"
+    expect_rc "a: rust verifies the gate-signed receipt #$pr, even unattended (observed, dependency or workflow)" 0 "$rc" "$out"
     out="$(gate_fn "$sa" MAINTAINER_IN_RUN=review receipt_check "$pr" 2>&1)"; rc=$?
     expect_rc "a: bash agrees on the gate-signed receipt #$pr, unattended" 0 "$rc" "$out"
 done
@@ -184,6 +191,13 @@ cmp -s "$db" "$sa/receipts/21.json" && ok "b: rust's dependency receipt is byte 
 out="$(gate_fn "$sb" MAINTAINER_IN_RUN=review receipt_check 21 2>&1)"; rc=$?
 expect_rc "b: bash receipt_check accepts rust's dependency receipt, unattended" 0 "$rc" "$out"
 grep -q 'DEPENDENCY receipt' <<<"$out" && ok "b: bash says DEPENDENCY for rust's receipt" || bad "b: no DEPENDENCY notice" "$out"
+wb="$sb/receipts/22.json"
+out="$("$bin" write-workflow "$key" "$wb" 22 "$HEAD40" "$WF_FILES" 5 2 "$STAMP_AT" "$STAMP_BY" 2>&1)"; rc=$?
+expect_rc "b: rust wrote a workflow receipt (#22)" 0 "$rc" "$out"
+cmp -s "$wb" "$sa/receipts/22.json" && ok "b: rust's workflow receipt is byte for byte the gate-signed one (#22)" || bad "b: workflow receipt differs from the gate-signed one" "$(diff <(cat "$wb") <(cat "$sa/receipts/22.json") | head -4)"
+out="$(gate_fn "$sb" MAINTAINER_IN_RUN=review receipt_check 22 2>&1)"; rc=$?
+expect_rc "b: bash receipt_check accepts rust's workflow receipt, unattended" 0 "$rc" "$out"
+grep -q 'WORKFLOW receipt' <<<"$out" && ok "b: bash says WORKFLOW for rust's receipt" || bad "b: no WORKFLOW notice" "$out"
 
 # The listings: both sides print the same lines for both directories.
 for label in a b; do
@@ -194,7 +208,7 @@ for label in a b; do
     expect_rc "$label: rust show-list exits 0" 0 "$rc"
     # Bash prints every line with two leading spaces; a proof with newlines continues on bare lines.
     cmp -s "$scratch/list.bash" "$scratch/list.rust" && ok "$label: the two listings are byte for byte equal" || bad "$label: the listings differ" "$(diff "$scratch/list.bash" "$scratch/list.rust" | head -6)"
-    [ "$(wc -l < "$scratch/list.rust")" -ge 7 ] && ok "$label: the listing holds at least 7 lines (7 receipts)" || bad "$label: the listing is too short ($(wc -l < "$scratch/list.rust") lines)"
+    [ "$(wc -l < "$scratch/list.rust")" -ge 8 ] && ok "$label: the listing holds at least 8 lines (8 receipts)" || bad "$label: the listing is too short ($(wc -l < "$scratch/list.rust") lines)"
 done
 mkdir -p "$scratch/state-empty/receipts"
 gate "$scratch/state-empty" show > "$scratch/list.bash" 2>&1
