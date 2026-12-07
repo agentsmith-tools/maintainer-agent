@@ -2080,7 +2080,9 @@ PYEOF
 # about the pull request.
 first_failure_line() {  # $1 = log -> one line, at most 200 characters
     local clean; clean="$(grep -vE '^time="[^"]*" level=(debug|info|warning|error)' "$1")"
-    local hit; hit="$(printf '%s\n' "$clean" | grep -m1 -E 'panicked at|assertion|FAILED|FAIL |Error|error')"
+    # A passing case is never the failure, even when its name mentions `error`:
+    # the shell suite prints hundreds of PASS lines before the one that fails.
+    local hit; hit="$(printf '%s\n' "$clean" | grep -vE '^ *PASS ' | grep -m1 -E 'panicked at|assertion|FAILED|FAIL |Error|error')"
     # The pattern above is Rust-shaped, and it found nothing in sysknife's prose
     # claim screen, which reports a mismatched figure in plain English. An empty
     # `observed_failure` is the worst outcome here: the receipt then says a
