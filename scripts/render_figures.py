@@ -57,8 +57,22 @@ def _count_files(root: Path, rel: str, pattern: str) -> int:
     return n
 
 
+_BACKEND_SOURCE = "rust/crates/mx-backends/src/lib.rs"
+
+
 def backends(root: Path, tests: int | None) -> int:
-    return _count_files(root, "lib/backends", "*.sh")
+    """The backends `mx_backends::backend_by_name` returns: one match arm each."""
+    try:
+        text = (root / _BACKEND_SOURCE).read_text()
+    except OSError as e:
+        raise SourceError(f"{_BACKEND_SOURCE} could not be read: {e}") from e
+    fn = re.search(r"pub fn backend_by_name\(.*?\n\}\n", text, re.S)
+    if not fn:
+        raise SourceError(f"{_BACKEND_SOURCE} has no backend_by_name function, so no backend can be counted")
+    names = re.findall(r'^\s+"([a-z][a-z0-9-]*)" => Some\(Box::new\(', fn.group(0), re.M)
+    if not names or len(set(names)) != len(names):
+        raise SourceError(f"{_BACKEND_SOURCE} has {len(names)} backend arms, {len(set(names))} of them distinct")
+    return len(names)
 
 
 def evals(root: Path, tests: int | None) -> int:

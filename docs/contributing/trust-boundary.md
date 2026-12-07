@@ -746,7 +746,9 @@ bar; a prompt line that says a maintainer "may" be asked to waive a check.
 
 Where the rules live. `CODEOWNERS` names `bin/maintainer-merge`,
 `lib/profile.sh`, `scripts/render-settings.py`, `profiles/*/deny.json`,
-`lib/preamble-core.md` and `.github/` explicitly. Rules also live in
+`lib/preamble-core.md`, `.github/`, `rust/crates/mx-gate/`, `rust/crates/mx-sandbox/`,
+`rust/crates/mx-receipt/`, `rust/crates/mx-profile/` and `rust/crates/mx-run/src/`
+explicitly. Rules also live in
 `lib/run.sh`, `bin/maintainer`, `bin/maintainer-repo`, `lib/backends/*.sh`,
 `profiles/*/opencode.json`, `profiles/*/verify.d/*.sh`, `install.sh`,
 `platform/*` and the characterization cases under `tests/characterization/`.

@@ -10,3 +10,12 @@
 /profiles/*/deny.json        @vladimirrott @V3RNE42
 /lib/preamble-core.md        @vladimirrott @V3RNE42
 /.github/                    @vladimirrott @V3RNE42
+
+# The Rust programs that replace those files. The gate, its sandbox and its
+# receipts carry the same trust boundary as bin/maintainer-merge, and the run
+# orchestrator carries the one of lib/run.sh.
+/rust/crates/mx-gate/        @vladimirrott @V3RNE42
+/rust/crates/mx-sandbox/     @vladimirrott @V3RNE42
+/rust/crates/mx-receipt/     @vladimirrott @V3RNE42
+/rust/crates/mx-profile/     @vladimirrott @V3RNE42
+/rust/crates/mx-run/src/     @vladimirrott @V3RNE42
