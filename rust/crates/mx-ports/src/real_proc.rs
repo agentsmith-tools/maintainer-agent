@@ -63,6 +63,15 @@ pub fn refuse_new_children(hold: Duration) {
     lock(&LIVE).stopping = Some(hold);
 }
 
+/// Holds for the time [`refuse_new_children`] set, when it was called: what every call that ends while the
+/// program is stopping does before it answers. [`RealPipe`](crate::RealPipe) uses it for a pipeline.
+pub(crate) fn hold_while_stopping() {
+    let hold = lock(&LIVE).stopping;
+    if let Some(hold) = hold {
+        thread::sleep(hold);
+    }
+}
+
 /// Runs programs for real.
 ///
 /// - The program is an argument vector. No shell reads it.
@@ -90,6 +99,8 @@ pub struct RealProc {
     search_dirs: Vec<PathBuf>,
     base_env: Vec<(String, String)>,
     kill_tools: Vec<PathBuf>,
+    /// Set by [`RealProc::for_cleanup`]: the adapter of the signal handler's own calls.
+    cleanup: bool,
 }
 
 impl RealProc {
@@ -100,6 +111,7 @@ impl RealProc {
             search_dirs: absolute_entries(&search_path.into()),
             base_env,
             kill_tools: KILL_TOOLS.iter().map(PathBuf::from).collect(),
+            cleanup: false,
         }
     }
 
@@ -114,6 +126,17 @@ impl RealProc {
         Self::new(search_path, base_env)
     }
 
+    /// The adapter that a signal handler's cleanup uses: after [`refuse_new_children`] it still starts
+    /// and answers at once, where every other adapter refuses and holds. The cleanup of a program that
+    /// is ending on a signal may have to run one program (the call that gives back a lease), and it
+    /// must do so while the rest of the program is held. It is for that call only: a program that
+    /// asks it for anything else defeats the hold.
+    #[must_use]
+    pub fn for_cleanup(mut self) -> Self {
+        self.cleanup = true;
+        self
+    }
+
     /// Uses `tool` instead of the system `kill` for the process-group kill.
     #[must_use]
     pub fn with_group_kill_tool(mut self, tool: impl Into<PathBuf>) -> Self {
@@ -125,7 +148,7 @@ impl RealProc {
 impl Proc for RealProc {
     fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, ProcError> {
         let answer = self.run_call(spec);
-        let hold = lock(&LIVE).stopping;
+        let hold = lock(&LIVE).stopping.filter(|_| !self.cleanup);
         if let Some(hold) = hold {
             thread::sleep(hold);
         }
@@ -163,7 +186,7 @@ impl RealProc {
         let deadline = Deadline::after(spec.timeout);
         let (mut child, _registered) = {
             let mut live = lock(&LIVE);
-            if live.stopping.is_some() {
+            if live.stopping.is_some() && !self.cleanup {
                 return Err(ProcError::Spawn {
                     program: name.clone(),
                     reason: "the program is ending on a signal".to_string(),

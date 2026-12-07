@@ -352,6 +352,15 @@ impl RealPipe {
 
 impl Pipe for RealPipe {
     fn run_pipeline(&self, spec: &PipelineSpec) -> Result<PipelineOutcome, ProcError> {
+        let answer = self.run_stages(spec);
+        // A program that is ending on a signal holds every answer, as `RealProc` does.
+        crate::real_proc::hold_while_stopping();
+        answer
+    }
+}
+
+impl RealPipe {
+    fn run_stages(&self, spec: &PipelineSpec) -> Result<PipelineOutcome, ProcError> {
         let stages = spec.stages.as_slice();
         validate(stages)?;
         let deadline = Deadline::after(spec.timeout);

@@ -177,6 +177,7 @@ dependencies = [
  "mx-suite",
  "serde",
  "serde_json",
+ "signal-hook",
  "thiserror",
 ]
 

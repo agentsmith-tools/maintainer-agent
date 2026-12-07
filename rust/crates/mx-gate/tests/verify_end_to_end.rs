@@ -34,6 +34,7 @@ suite_command() { printf 'sh test.sh %s\n' "$1"; }
 suite_ran() { local n; n="$(sed -n 's/^ *\([0-9]\+\) passed.*/\1/p' "$1" | tail -1)"; printf '%s' "${n:-0}"; }
 "#;
 
+#[derive(Debug)]
 struct Run {
     code: i32,
     stdout: String,
@@ -140,12 +141,21 @@ impl World {
             world.tree.join("bin/maintainer-merge"),
         )
         .unwrap();
-        // The helper `maintainer lease check` is free.
-        write_exec(&world.tree.join("bin/maintainer"), "#!/bin/sh\nexit 0\n");
+        // The helper: `lease check` is free, `lease take --window` takes a window nobody held, and
+        // every call is logged so a test can see the window given back.
+        write_exec(
+            &world.tree.join("bin/maintainer"),
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$*\" in\n  'lease take --window'*) echo 'the merge window leased to testuser for 30m' ;;\nesac\nexit 0\n",
+                log = world.root.join("helper.log").display()
+            ),
+        );
         copy_dir(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../lib"),
             &world.tree.join("lib"),
         );
+        // The layout marker the gate looks for beside `bin`. The test writes it, so it needs no bash file.
+        std::fs::write(world.tree.join("lib/profile.sh"), "").unwrap();
         std::fs::write(world.root.join("receipt.key"), KEY_TEXT).unwrap();
         std::fs::write(world.profile.join("verify.d/shell.sh"), SUITE).unwrap();
         world.write_stubs();
@@ -169,11 +179,12 @@ case "$*" in
   *reviewDecision*) echo APPROVED ;;
   *closingIssuesReferences*) ;;
   *'pr checks'*) printf '%s\n' '[{{"name":"ci","bucket":"pass"}}]' ;;
-  *'pr merge'*) echo merged >> '{merge}' ;;
+  *'pr merge'*) if [ -e '{hang}' ]; then echo $$ > '{hang}'; exec sleep 30; fi; echo merged >> '{merge}' ;;
 esac
 "#,
             head = self.head_file.display(),
-            merge = self.merge_log.display()
+            merge = self.merge_log.display(),
+            hang = self.root.join("hang-merge").display()
         );
         write_exec(&self.stubs.join("gh"), &gh);
         // A container runtime: it logs the hash of the staged gate binary it finds in the mounted
@@ -697,4 +708,108 @@ fn the_git_variables_of_the_caller_reach_the_sandbox_git_that_extracts_the_tree(
         seen.contains("read-tree") && seen.contains("checkout-index"),
         "the extraction's own git calls are in the trace the caller asked for: {seen}"
     );
+}
+
+/// A test.sh that writes its process number into the tree it runs in and then blocks, as a slow
+/// container would. The launcher finds the file under the state directory.
+const BLOCKING: &str = "echo $$ > test.pid\nexec sleep 30\n";
+
+/// Starts `verify` in the background of a shell, waits until the test suite is running, sends `signal`
+/// to the gate, and prints how the gate ended and whether the suite's process is still alive.
+fn verify_ended_by(world: &World, signal: &str) -> Run {
+    let head = world.head();
+    let gate = world.tree.join("bin/maintainer-merge");
+    let script = format!(
+        r#"'{gate}' verify 7 {head} guard 's/echo 5/echo 6/' >/dev/null 2>&1 &
+pid=$!
+n=0
+file=''
+while [ -z "$file" ] && [ "$n" -lt 150 ]; do
+    file="$(find '{state}/verify-work' -name test.pid 2>/dev/null | head -1)"
+    [ -z "$file" ] && sleep 0.1
+    n=$((n + 1))
+done
+[ -n "$file" ] || {{ echo "never-ran"; kill -KILL "$pid"; exit 3; }}
+suite="$(cat "$file")"
+while [ -z "$suite" ]; do suite="$(cat "$file")"; done
+kill -{signal} "$pid"
+wait "$pid"; echo "rc=$?"
+# The suite is a grandchild: it gets the signal from the gate and takes a moment to die, and a zombie
+# that init has not reaped yet still answers `kill -0`, so look at its state and wait a few seconds.
+n=0
+while [ "$n" -lt 50 ]; do
+    state="$(sed -n 's/^State:[[:space:]]*\(.\).*/\1/p' "/proc/$suite/status" 2>/dev/null)"
+    case "$state" in ''|Z|X) break ;; esac
+    sleep 0.1
+    n=$((n + 1))
+done
+case "$state" in ''|Z|X) echo suite=gone ;; *) echo suite=alive ;; esac
+"#,
+        gate = gate.display(),
+        state = world.state.display(),
+    );
+    run_program(&world.search, world.env(), "/bin/sh", &["-c", &script])
+}
+
+fn scratch_entries(world: &World) -> usize {
+    let work = world.state.join("verify-work");
+    let run = run_program(
+        SYSTEM_PATH,
+        Vec::new(),
+        "/usr/bin/find",
+        &[work.to_str().unwrap(), "-mindepth", "1"],
+    );
+    run.stdout.lines().count()
+}
+
+#[test]
+fn a_verify_that_sigterm_or_sighup_ends_leaves_no_scratch_directory_and_no_running_suite_pb_8() {
+    for (signal, status) in [("TERM", 143), ("HUP", 129)] {
+        let w = World::new(&format!("signal-{signal}"), BLOCKING);
+        let run = verify_ended_by(&w, signal);
+        assert_eq!(run.code, 0, "{signal}: {run:?}");
+        assert!(
+            run.stdout.contains(&format!("rc={status}\n")),
+            "{signal}: the gate must end by the signal: {run:?}"
+        );
+        assert!(
+            run.stdout.contains("suite=gone"),
+            "{signal}: the suite outlived the gate: {run:?}"
+        );
+        assert_eq!(scratch_entries(&w), 0, "{signal}: the verify left its scratch directory");
+        assert!(w.receipt().is_none(), "{signal}: a killed verify wrote a receipt");
+    }
+}
+
+#[test]
+fn a_merge_that_sigterm_ends_gives_the_merge_window_back_and_leaves_the_receipt_pb_8() {
+    let w = World::new("signal-merge", PINNED);
+    assert_eq!(w.verify("guard", BITES).code, 0);
+    // From now on `gh pr merge` blocks, as a slow GitHub would.
+    let hang = w.root.join("hang-merge");
+    std::fs::write(&hang, "").unwrap();
+    let gate = w.tree.join("bin/maintainer-merge");
+    let script = format!(
+        r#"'{gate}' merge 7 >/dev/null 2>&1 &
+pid=$!
+n=0
+while [ ! -s '{hang}' ] && [ "$n" -lt 150 ]; do sleep 0.1; n=$((n + 1)); done
+[ -s '{hang}' ] || {{ echo never-merged; kill -KILL "$pid"; exit 3; }}
+kill -TERM "$pid"
+wait "$pid"; echo "rc=$?"
+"#,
+        gate = gate.display(),
+        hang = hang.display(),
+    );
+    let run = run_program(&w.search, w.env(), "/bin/sh", &["-c", &script]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains("rc=143\n"), "the gate must end by the signal: {run:?}");
+    let calls = std::fs::read_to_string(w.root.join("helper.log")).unwrap();
+    assert!(calls.contains("lease take --window"), "the merge took no window: {calls}");
+    assert!(
+        calls.lines().any(|line| line == "lease release --window"),
+        "the window was not given back: {calls}"
+    );
+    assert_eq!(w.merges(), 0, "a merge that never finished counted");
+    assert!(w.receipt().is_some(), "a merge that did not land consumed the receipt");
 }

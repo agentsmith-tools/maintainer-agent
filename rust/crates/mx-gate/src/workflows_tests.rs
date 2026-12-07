@@ -576,27 +576,17 @@ fn only_the_refusals_a_maintainer_reads_exit_3_and_every_die_exits_1() {
 
 #[test]
 fn every_line_rule_is_worded_as_the_bash_classifier_words_it() {
-    let source = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../bin/maintainer-merge"
-    ))
-    .unwrap();
     for fault in crate::workflows::LineFault::ALL {
         let line = format!("\"{}\": \"{}\",", fault.code(), fault.why());
-        assert!(source.contains(&line), "the bash WHY table lacks {line}");
+        assert!(crate::anchor::table_has(&line), "the bash WHY table lacks {line}");
     }
 }
 
 #[test]
 fn every_whole_file_rule_is_worded_as_the_bash_reader_words_it() {
-    let source = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../bin/maintainer-merge"
-    ))
-    .unwrap();
     assert_eq!(crate::workflows_whole::Why::ALL.len(), 12);
     for why in crate::workflows_whole::Why::ALL {
         let line = format!("\"{}\": \"{}\",", why.code(), why.words());
-        assert!(source.contains(&line), "the bash YWHY table lacks {line}");
+        assert!(crate::anchor::table_has(&line), "the bash YWHY table lacks {line}");
     }
 }

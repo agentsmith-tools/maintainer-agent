@@ -329,6 +329,23 @@ fn classifier_output_that_is_not_a_verdict_refuses_as_unreadable_pins() {
 }
 
 #[test]
+fn a_verdict_that_omits_a_section_the_classifier_always_prints_is_refused_p3c_11() {
+    // The bash reads a missing `pip` or `pins` as an empty list and goes on. The classifier prints every
+    // section on every verdict, so a verdict without one did not come from it, and the gate refuses it
+    // before it checks anything (decision P3C-11; the test suites' stub classifier prints `pip` too).
+    let without_pip = r#"{"verdict": "dependency-bump", "files": {}, "changed_lines": 1, "pins": [], "images": []}"#;
+    let without_images =
+        r#"{"verdict": "dependency-bump", "files": {}, "changed_lines": 1, "pins": [], "pip": []}"#;
+    let without_pins = r#"{"verdict": "dependency-bump", "files": {}, "changed_lines": 1, "images": [], "pip": []}"#;
+    let complete = r#"{"verdict": "dependency-bump", "files": {}, "changed_lines": 1, "pins": [], "images": [], "pip": []}"#;
+    for text in [without_pip, without_images, without_pins] {
+        assert_eq!(Rig::new(text).refusal(), DepsRefusal::PinsUnreadable, "{text}");
+    }
+    // The control: the same verdict with every section is read and checked.
+    assert!(Rig::new(complete).run().is_ok(), "a complete verdict must verify");
+}
+
+#[test]
 fn a_verdict_the_bash_could_not_read_is_refused_naming_the_first_section_that_fails() {
     let verdict = |pins: &str, images: &str, pip: &str, files: &str| {
         format!(

@@ -1169,7 +1169,7 @@ pub(crate) mod tests {
                             bash,
                             crate::anchor::strip_refuse3(line)
                         )),
-                    "{decision:?}: no die line of bin/maintainer-merge matches {line:?}"
+                    "{decision:?}: no die line of the bash gate matches {line:?}"
                 );
                 checked_lines += 1;
             }
@@ -1258,12 +1258,7 @@ pub(crate) mod tests {
         // Left out, and why: receipt writing and signing live in mx-receipt with their own
         // text; the check counts "not a number" cannot happen in Rust; the `looks_environmental`
         // pattern list is not a die.
-        let source = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../bin/maintainer-merge"
-        ))
-        .unwrap();
-        let literals = crate::anchor::bash_whole_literals(&source, "die \"");
+        let literals = crate::anchor::die_literals();
         assert!(literals.len() > 100, "found {} die literals", literals.len());
         let texts = all_texts();
         let exempt = [

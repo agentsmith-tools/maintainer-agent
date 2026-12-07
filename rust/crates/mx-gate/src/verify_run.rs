@@ -41,6 +41,13 @@ struct Scratch<'a> {
     paths: RefCell<Vec<PathBuf>>,
 }
 
+impl Scratch<'_> {
+    /// bash `_scratch_dirs+=("$d")`.
+    fn add(&self, path: PathBuf) {
+        self.paths.borrow_mut().push(path);
+    }
+}
+
 impl Drop for Scratch<'_> {
     fn drop(&mut self) {
         for path in self.paths.borrow().iter() {
@@ -193,7 +200,7 @@ impl Gate<'_> {
                 verify_work: verify_work.display().to_string(),
             })
         })?;
-        scratch.paths.borrow_mut().push(work.clone());
+        scratch.add(work.clone());
         // The bash suite functions read `work`, a local of `cmd_verify` set by the line above
         // (the characterization suite finds its case files through it).
         self.p.suites.set_work(&work);
@@ -202,7 +209,7 @@ impl Gate<'_> {
                 verify_work: verify_work.display().to_string(),
             })
         })?;
-        scratch.paths.borrow_mut().push(scratch_dir.clone());
+        scratch.add(scratch_dir.clone());
         if scratch_dir.starts_with(&work) {
             return Err(refuse(VerifyRefusal::ScratchInsideTree));
         }

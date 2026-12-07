@@ -311,7 +311,11 @@ impl Classifier for RealClassifier<'_> {
 }
 
 /// A private scratch directory, removed when it goes out of scope (`mktemp -d` and `rm -rf`).
-struct Scratch(PathBuf);
+struct Scratch {
+    path: PathBuf,
+    /// Lets a signal remove the directory (see [`crate::trap`]).
+    _armed: crate::trap::Armed,
+}
 
 impl Scratch {
     /// Creates `<tmp>/mx-verify-deps-<pid>-<time>-<n>` with mode 0700. `create` fails when the
@@ -325,7 +329,10 @@ impl Scratch {
             let path =
                 base.join(format!("mx-verify-deps-{}-{nanos:08x}-{attempt}", std::process::id()));
             match std::fs::DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Ok(Self(path)),
+                Ok(()) => {
+                    let armed = crate::trap::Armed::new(&path);
+                    return Ok(Self { path, _armed: armed });
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
@@ -334,7 +341,7 @@ impl Scratch {
     }
 
     fn put(&self, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-        let path = self.0.join(name);
+        let path = self.path.join(name);
         let mut file =
             std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
         file.write_all(bytes)?;
@@ -344,7 +351,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 
@@ -834,16 +841,16 @@ mod tests {
     fn a_scratch_directory_is_private_and_removed_when_it_goes() {
         use std::os::unix::fs::PermissionsExt;
         let (first, second) = (Scratch::new().unwrap(), Scratch::new().unwrap());
-        assert_ne!(first.0, second.0);
+        assert_ne!(first.path, second.path);
         let file = first.put("base", b"x").unwrap();
         let mode = |path: &PathBuf| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&first.0), 0o700);
+        assert_eq!(mode(&first.path), 0o700);
         assert_eq!(mode(&file), 0o600);
         assert!(first.put("base", b"y").is_err(), "an existing name is never reopened");
-        let dir = first.0.clone();
+        let dir = first.path.clone();
         drop(first);
         assert!(!dir.exists());
-        assert!(second.0.exists());
+        assert!(second.path.exists());
     }
 
     fn repo_script(name: &str) -> PathBuf {

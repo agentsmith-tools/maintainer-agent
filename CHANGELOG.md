@@ -228,6 +228,22 @@ middle digit.
 
 ### Fixed
 
+- **A signal ends the Rust gate the way it ended the bash gate: no scratch directory, no held merge window.** The bash
+  gate removes its scratch directories and gives back the merge window in an `EXIT` trap that SIGHUP, SIGINT,
+  SIGTERM and `timeout` all run. The Rust gate ran no destructor on a signal, so a verify that `timeout` ended left
+  its source checkout and cargo target under the state directory, and a merge that was ended while `gh pr merge`
+  ran kept the window until it expired. `mx_gate::trap` now stops the container run, forwards the signal to the
+  other children, removes the armed paths and the sandbox's own directories, gives the window back, and dies of
+  the signal (128 + n). A pipeline that a handler killed holds before it answers, as `RealProc` calls do, so the
+  gate prints no verdict about it. `tests/characterization/gate-signals.sh` (8 cases) and two end-to-end tests
+  measure it on both programs; the bash gate passes all 8, and the Rust gate failed 6 of them before the fix.
+  The Rust gate no longer prints `line N:` in its messages, the bash gate's own line numbers (decision PB-7).
+- **The gate's text tests read frozen golden files, not `bin/maintainer-merge` or `lib/profile.sh`.** The recorder
+  runs only with `MX_RECORD_GOLDEN=1` and replaces a golden file only with `MX_RECORD_GOLDEN_REPLACE=1`, after it
+  compares. `scripts/rust-gate.sh` runs it as a step of its own.
+- **The three `verify-deps` pin cases pass on the Rust tree.** The stub classifier of suite 06 left out the `pip`
+  section, and the Rust gate refuses a verdict that omits a section (P3C-11). The stub prints `"pip": []` and a
+  test and a differential variant hold the refusal.
 - **The Rust gate names the bash line of a missing argument again.** `missing_argument` held the line numbers
   of an older `bin/maintainer-merge` (406, 465, 1242, 1783 and 2155), and the generated differential showed
   them as 9 unexplained usage differences. Its test now reads each line from the bash file.
