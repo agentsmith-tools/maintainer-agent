@@ -19,6 +19,7 @@ import mutants  # noqa: E402
 
 AP = "crates/mx-gate/src/approve.rs"
 AR = "crates/mx-gate/src/approve_run.rs"
+AW = "crates/mx-gate/src/approve_workflows.rs"
 
 MUTANTS = [
  ("X01", AP, "globs.iter().find(|g| g.matches_path(path)).map(|g| (*renames, *path, g))", "globs.iter().find(|g| g.matches_path(path) && false).map(|g| (*renames, *path, g))", "the path check refuses nothing"),
@@ -51,6 +52,23 @@ MUTANTS = [
  ("X28", AR, 'const FLOOR: [&str; 2] = [".github/**", "**/.github/**"];', 'const FLOOR: [&str; 2] = ["zzz1", "zzz2"];', "the .github floor is dropped"),
  ("X29", AR, "if self.cfg.posting == Posting::Off {", "if false {", "a rehearsal posts"),
  ("X30", AP, "let Ok(pages) = documents(text) else { return FilesRead::Unreadable };", "let pages = documents(text).unwrap_or_default();", "a file list that is not documents is an empty list"),
+ # Issue 333: the three facts of the base branch.
+ ("X31", AR, "self.workflows_hold(pr, &facts.base_ref)?;", "let _ = (pr, &facts.base_ref);", "the base-branch facts are never read"),
+ ("X32", AR, "WorkflowList::Unreadable => return Err(unreadable(list_what())),", "WorkflowList::Unreadable => return Ok(()),", "an unreadable workflow listing passes"),
+ ("X33", AW, "if names.is_empty() { WorkflowList::NoneListed } else { WorkflowList::Names(names) }", "WorkflowList::Names(names)", "a repository that lists no workflow file passes"),
+ ("X34", AW, 'const TRIGGERS: [&str; 2] = ["pull_request_target", "workflow_run"];', 'const TRIGGERS: [&str; 2] = ["pull_request_target", "workflow_runs"];', "workflow_run is not a trigger word"),
+ ("X35", AW, "let lower = text.to_ascii_lowercase();", "let lower = text.to_string();", "the trigger match is case-sensitive"),
+ ("X36", AW, 'line.strip_prefix("permissions:")', 'line.trim_start().strip_prefix("permissions:")', "an indented permissions key counts as top-level"),
+ ("X37", AW, ".is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\\t', '\\r']))", ".is_some_and(|_| true)", "permissions:read counts as a permissions block"),
+ ("X38", AW, "_ => TokenRead::Unreadable,\n    }\n}", "_ => TokenRead::ReadOnly,\n    }\n}", "a token value that is not read or write reads as read-only"),
+ ("X39", AW, 'Some("write") => TokenRead::Write,', 'Some("write") => TokenRead::ReadOnly,', "a write token reads as read-only"),
+ ("X40", AW, "rows.sort_unstable();", "rows.reverse();", "the workflow files are not taken in name order"),
+ ("X41", AW, 'if kind != "file" {', "if false {", "a workflow entry that is not a plain file is read"),
+ ("X42", AW, "if !is_plain_name(name) {", "if false {", "a workflow name with odd characters reaches the URL"),
+ ("X43", AW, "|| matches!(b, b'.' | b'_' | b'/' | b'-'));", "|| matches!(b, b'.' | b'_' | b'/' | b'-' | b' ' | b';'));", "a base branch with a space or a semicolon reaches the URL"),
+ ("X44", AW, 'lower.ends_with(".yml") || lower.ends_with(".yaml")', 'lower.ends_with(".yml")', ".yaml workflow files are not read"),
+ ("X45", AW, "if has_block { None } else { Some(WorkflowFault::NoPermissions) }", "let _ = has_block;\n    None", "a workflow without a permissions block passes"),
+ ("X46", AR, "TokenRead::Write => {\n                Err(refuse(ApproveRefusal::TokenNotReadOnly { pr: pr.clone(), repo: slug.clone() }))\n            }", "TokenRead::Write => Ok(()),", "a write token passes the decision"),
 ]
 
 mutants.MUTANTS = MUTANTS

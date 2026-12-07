@@ -22,6 +22,7 @@
 )]
 
 use crate::PrNumber;
+use crate::approve_workflows::BaseRef;
 use mx_suite::text::indent4;
 use serde_json::Value;
 use thiserror::Error;
@@ -132,6 +133,28 @@ pub enum ApproveRefusal {
         "will not approve runs of #{pr}: the runs below wait for approval at {head_8} and are not this verb's to approve:\n{listed}\n  A maintainer decides what to do with them."
     )]
     RunsLeftToTheMaintainer { pr: PrNumber, head_8: String, listed: String },
+    /// bash `refuse3 "approve runs of" "$pr" "$file on $base names $word, so an approved fork run could hold ..."`
+    /// (issue 333). `file` is `.github/workflows/<name>`, `word` is `pull_request_target` or `workflow_run`.
+    #[error(
+        "will not approve runs of #{pr}: {file} on {base} names {word}, so an approved fork run could hold a secret or a write token.\n  A maintainer reads that workflow before any run is approved."
+    )]
+    WorkflowTrigger { pr: PrNumber, file: String, base: String, word: String },
+    /// bash `refuse3 "approve runs of" "$pr" "$file on $base has no top-level permissions: block, ..."` (issue 333).
+    #[error(
+        "will not approve runs of #{pr}: {file} on {base} has no top-level permissions: block, so its token takes the repository default.\n  A maintainer reads that workflow before any run is approved."
+    )]
+    WorkflowNoPermissions { pr: PrNumber, file: String, base: String },
+    /// bash `refuse3 "approve runs of" "$pr" "the default workflow token of $REPO_SLUG is write, not read ..."` (issue 333).
+    #[error(
+        "will not approve runs of #{pr}: the default workflow token of {repo} is write, not read (actions/permissions/workflow), so an approved fork run could hold a write token.\n  A maintainer reads that setting before any run is approved."
+    )]
+    TokenNotReadOnly { pr: PrNumber, repo: String },
+    /// bash `refuse3 "approve runs of" "$pr" "could not read $what, so I cannot say what an approved fork run could hold. ..."`
+    /// (issue 333). `what` names the file, the listing or the setting that could not be read.
+    #[error(
+        "will not approve runs of #{pr}: could not read {what}, so I cannot say what an approved fork run could hold. Nothing was approved."
+    )]
+    WorkflowsUnreadable { pr: PrNumber, what: String },
     /// bash `printf 'maintainer-merge: APPROVE_RUNS must be 0 or 1, not %q\n' ...; exit 64`.
     #[error("APPROVE_RUNS must be 0 or 1, not {quoted}")]
     ProfileValue { quoted: String },
@@ -145,7 +168,11 @@ impl ApproveRefusal {
         match self {
             Self::ProfileDoesNotApprove { .. }
             | Self::DeniedPath { .. }
-            | Self::RunsLeftToTheMaintainer { .. } => 3,
+            | Self::RunsLeftToTheMaintainer { .. }
+            | Self::WorkflowTrigger { .. }
+            | Self::WorkflowNoPermissions { .. }
+            | Self::TokenNotReadOnly { .. }
+            | Self::WorkflowsUnreadable { .. } => 3,
             Self::ProfileValue { .. } => 64,
             Self::ShaNotFullHex { .. }
             | Self::DenyGlobsEmpty
@@ -456,19 +483,21 @@ pub struct PullFacts {
     pub changed: u64,
     pub head_repo: String,
     pub base_repo: String,
+    pub base_ref: BaseRef,
 }
 
 /// The facts of `pulls/N`, or the name of the first fact that is absent or not of the shape GitHub gives:
-/// `head`, `state`, `changed`, `head_repo`, `base_repo`, in that order.
+/// `head`, `state`, `changed`, `head_repo`, `base_repo`, `base_ref`, in that order.
 pub fn pull_facts(text: &str) -> Result<PullFacts, &'static str> {
     let Some(rows) = pull_rows(text) else { return Err("head") };
-    let [head, state, changed, head_repo, base_repo] = rows;
+    let [head, state, changed, head_repo, base_repo, base_ref] = rows;
     Ok(PullFacts {
         head: head.ok_or("head")?,
         state: state.ok_or("state")?,
         changed: changed.ok_or("changed")?.parse().map_err(|_| "changed")?,
         head_repo: head_repo.ok_or("head_repo")?,
         base_repo: base_repo.ok_or("base_repo")?,
+        base_ref: base_ref.as_deref().and_then(BaseRef::parse).ok_or("base_ref")?,
     })
 }
 
@@ -485,14 +514,14 @@ pub fn pull_head(text: &str) -> Option<String> {
 /// issue 331 needs, each with the shape `APPROVE_PY_FACTS` demands. `None` when either is missing.
 #[must_use]
 pub fn pull_head_and_changed(text: &str) -> Option<(String, u64)> {
-    let [head, _, changed, _, _] = pull_rows(text)?;
+    let [head, _, changed, _, _, _] = pull_rows(text)?;
     Some((head?, changed?.parse().ok()?))
 }
 
-/// The five rows of `APPROVE_PY_FACTS`, each `Some` only when it has the shape GitHub gives, or `None` when the
+/// The six rows of `APPROVE_PY_FACTS`, each `Some` only when it has the shape GitHub gives, or `None` when the
 /// python could not walk the document at all (nothing is printed then). Order: head, state, changed_files,
-/// head repository, base repository.
-pub(crate) fn pull_rows(text: &str) -> Option<[Option<String>; 5]> {
+/// head repository, base repository, base branch.
+pub(crate) fn pull_rows(text: &str) -> Option<[Option<String>; 6]> {
     let document: Value = serde_json::from_str(text).ok()?;
     let object = document.as_object()?;
     let head = object.get("head")?.as_object()?;
@@ -500,6 +529,7 @@ pub(crate) fn pull_rows(text: &str) -> Option<[Option<String>; 5]> {
     let base = py_object(object.get("base")).ok()?;
     let base_repo =
         py_object(base.and_then(|b| b.get("repo"))).ok()?.and_then(|r| r.get("full_name"));
+    let base_ref = base.and_then(|b| b.get("ref"));
     let text_of = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
     let repo_name = |v: Option<&Value>| text_of(v).filter(|name| is_repo_name(name));
     let changed = match object.get("changed_files") {
@@ -515,6 +545,7 @@ pub(crate) fn pull_rows(text: &str) -> Option<[Option<String>; 5]> {
         changed,
         repo_name(head_repo),
         repo_name(base_repo),
+        text_of(base_ref).filter(|name| BaseRef::parse(name).is_some()),
     ])
 }
 
@@ -787,6 +818,10 @@ pub(crate) fn samples() -> Vec<(ApproveRefusal, String)> {
         (ApproveRefusal::ProfileDoesNotApprove { pr: pr() }, "will not approve runs of #7: this profile does not approve workflow runs (APPROVE_RUNS=0); the maintainer does".to_string()),
         (ApproveRefusal::DeniedPath { pr: pr(), what: v("what"), glob: v("glob"), more: v("more") }, "will not approve runs of #7: it \u{27e6}what\u{27e7}, which matches the refused pattern \u{27e6}glob\u{27e7}\u{27e6}more\u{27e7}.\n  A maintainer reads that diff before any of its workflow code runs.".to_string()),
         (ApproveRefusal::RunsLeftToTheMaintainer { pr: pr(), head_8: v("head_8"), listed: v("listed") }, "will not approve runs of #7: the runs below wait for approval at \u{27e6}head_8\u{27e7} and are not this verb's to approve:\n\u{27e6}listed\u{27e7}\n  A maintainer decides what to do with them.".to_string()),
+        (ApproveRefusal::WorkflowTrigger { pr: pr(), file: v("file"), base: v("base"), word: v("word") }, "will not approve runs of #7: \u{27e6}file\u{27e7} on \u{27e6}base\u{27e7} names \u{27e6}word\u{27e7}, so an approved fork run could hold a secret or a write token.\n  A maintainer reads that workflow before any run is approved.".to_string()),
+        (ApproveRefusal::WorkflowNoPermissions { pr: pr(), file: v("file"), base: v("base") }, "will not approve runs of #7: \u{27e6}file\u{27e7} on \u{27e6}base\u{27e7} has no top-level permissions: block, so its token takes the repository default.\n  A maintainer reads that workflow before any run is approved.".to_string()),
+        (ApproveRefusal::TokenNotReadOnly { pr: pr(), repo: v("repo") }, "will not approve runs of #7: the default workflow token of \u{27e6}repo\u{27e7} is write, not read (actions/permissions/workflow), so an approved fork run could hold a write token.\n  A maintainer reads that setting before any run is approved.".to_string()),
+        (ApproveRefusal::WorkflowsUnreadable { pr: pr(), what: v("what") }, "will not approve runs of #7: could not read \u{27e6}what\u{27e7}, so I cannot say what an approved fork run could hold. Nothing was approved.".to_string()),
         (ApproveRefusal::ProfileValue { quoted: v("quoted") }, "APPROVE_RUNS must be 0 or 1, not \u{27e6}quoted\u{27e7}".to_string()),
     ]
 }
@@ -822,14 +857,18 @@ mod tests {
             ApproveRefusal::ProfileDoesNotApprove { .. } => 17,
             ApproveRefusal::DeniedPath { .. } => 18,
             ApproveRefusal::RunsLeftToTheMaintainer { .. } => 19,
-            ApproveRefusal::ProfileValue { .. } => 20,
+            ApproveRefusal::WorkflowTrigger { .. } => 20,
+            ApproveRefusal::WorkflowNoPermissions { .. } => 21,
+            ApproveRefusal::TokenNotReadOnly { .. } => 22,
+            ApproveRefusal::WorkflowsUnreadable { .. } => 23,
+            ApproveRefusal::ProfileValue { .. } => 24,
         }
     }
 
     #[test]
     fn every_variant_has_exactly_one_sample() {
         let table = samples();
-        assert_eq!(table.len(), 21, "one row per variant");
+        assert_eq!(table.len(), 25, "one row per variant");
         for (at, (value, _)) in table.iter().enumerate() {
             assert_eq!(rank(value), at, "row {at} is out of order: {value:?}");
         }
@@ -866,13 +905,17 @@ mod tests {
     }
 
     #[test]
-    fn only_the_three_refuse3_lines_exit_3_the_profile_value_exits_64_and_every_die_exits_1() {
+    fn only_the_seven_refuse3_lines_exit_3_the_profile_value_exits_64_and_every_die_exits_1() {
         let mut seen = BTreeSet::new();
         for (value, _) in samples() {
             let want = match value {
                 ApproveRefusal::ProfileDoesNotApprove { .. }
                 | ApproveRefusal::DeniedPath { .. }
-                | ApproveRefusal::RunsLeftToTheMaintainer { .. } => 3,
+                | ApproveRefusal::RunsLeftToTheMaintainer { .. }
+                | ApproveRefusal::WorkflowTrigger { .. }
+                | ApproveRefusal::WorkflowNoPermissions { .. }
+                | ApproveRefusal::TokenNotReadOnly { .. }
+                | ApproveRefusal::WorkflowsUnreadable { .. } => 3,
                 ApproveRefusal::ProfileValue { .. } => 64,
                 _ => 1,
             };
@@ -1149,7 +1192,8 @@ mod tests {
                 state: "open".into(),
                 changed: 2,
                 head_repo: "contrib/r".into(),
-                base_repo: "o/r".into()
+                base_repo: "o/r".into(),
+                base_ref: BaseRef::parse("main").unwrap(),
             }
         );
         assert_eq!(
@@ -1182,6 +1226,29 @@ mod tests {
             Err("state"),
             "state comes before changed and the repositories"
         );
+    }
+
+    #[test]
+    fn the_base_branch_is_the_last_fact_and_must_be_a_plain_name() {
+        let with_base = |base: &str| {
+            format!(
+                r#"{{"state":"open","changed_files":2,"head":{{"sha":"{SHA}","repo":{{"full_name":"a/b"}}}},"base":{base}}}"#
+            )
+        };
+        let good = with_base(r#"{"ref":"release/1.2-x_y","repo":{"full_name":"o/r"}}"#);
+        assert_eq!(pull_facts(&good).unwrap().base_ref.as_str(), "release/1.2-x_y");
+        for bad in [
+            r#"{"ref":"a b","repo":{"full_name":"o/r"}}"#,
+            r#"{"ref":"x;y","repo":{"full_name":"o/r"}}"#,
+            r#"{"ref":"","repo":{"full_name":"o/r"}}"#,
+            r#"{"ref":7,"repo":{"full_name":"o/r"}}"#,
+            r#"{"ref":null,"repo":{"full_name":"o/r"}}"#,
+            r#"{"repo":{"full_name":"o/r"}}"#,
+        ] {
+            assert_eq!(pull_facts(&with_base(bad)).map(|_| ()), Err("base_ref"), "{bad}");
+        }
+        // base_repo is asked first, so a pull request with neither names base_repo
+        assert_eq!(pull_facts(&with_base(r#"{"ref":"a b"}"#)).map(|_| ()), Err("base_repo"));
     }
 
     #[test]

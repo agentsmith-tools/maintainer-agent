@@ -36,7 +36,7 @@ impl Gate<'_> {
         let rows = self.p.gh.approve_pull(pr).ok().and_then(|text| pull_rows(&text));
         let unreadable =
             |k: &str| refuse(WorkflowRefusal::FactUnreadable { k: k.to_string(), pr: pr.clone() });
-        let Some([head, _, changed, _, _]) = rows else { return Err(unreadable("head")) };
+        let Some([head, _, changed, _, _, _]) = rows else { return Err(unreadable("head")) };
         let Some(head) = head else { return Err(unreadable("head")) };
         let Some(changed) = changed else { return Err(unreadable("changed")) };
         if head != sha.as_str() {
@@ -215,7 +215,7 @@ impl Gate<'_> {
         }
         let unreadable = || Exit::from(&GateDecision::ChangedFilesUnreadable { pr: pr.clone() });
         let rows = self.p.gh.approve_pull(pr).ok().and_then(|text| pull_rows(&text));
-        let Some(changed) = rows.and_then(|[_, _, changed, _, _]| changed) else {
+        let Some(changed) = rows.and_then(|[_, _, changed, _, _, _]| changed) else {
             return Err(unreadable());
         };
         let Ok(changed) = changed.parse::<u64>() else { return Err(unreadable()) };

@@ -1,9 +1,13 @@
 //! GitHub identity, Posting, Repository and the workflow runs on main.
 
-use crate::ctx::{Ctx, Out, Stop, limit};
+use crate::ctx::{Call, Ctx, Out, Stop, limit};
 use crate::pyval::{self, Crash};
 use crate::report::Item;
 use crate::text;
+use mx_gate::{
+    TokenRead, WorkflowFault, WorkflowList, WorkflowName, check_workflow, read_token,
+    read_workflow_list,
+};
 use serde_json::Value;
 
 /// GitHub identity.
@@ -118,7 +122,9 @@ pub fn repository(ctx: &Ctx<'_>, out: &mut Out) -> Result<(), Stop> {
             "clone it or set REPO_PATH in profile.env",
         ));
     }
-    main_runs(ctx, out)
+    main_runs(ctx, out)?;
+    approve_facts(ctx, out);
+    Ok(())
 }
 
 /// Lesson 109: sysknife's main sat red from 10-16 to 10-19 on four rustls
@@ -195,6 +201,124 @@ fn main_runs(ctx: &Ctx<'_>, out: &mut Out) -> Result<(), Stop> {
         }
     }
     Ok(())
+}
+
+/// Issue 333: a profile that sets `APPROVE_RUNS=1` lets `maintainer-merge approve-runs` approve a first-time
+/// contributor's workflow runs, which is safe only while three facts of the base branch hold: no workflow file
+/// names `pull_request_target` or `workflow_run`, every workflow file has a top-level `permissions:` block, and
+/// the default workflow token is read-only. The verb reads them at every call and refuses when one fails. This
+/// reads them once, for main, with the verb's own reads ([`mx_gate::read_workflow_list`],
+/// [`mx_gate::check_workflow`], [`mx_gate::read_token`]), and reports each. A failed or unreadable fact is a
+/// warning, because the verb refuses and nothing breaks; an ok line is printed only for a fact that was read in
+/// every file it covers. Without `python3` the bash reads nothing (its programs are Python), so neither does
+/// this: the listing and the token read as unreadable.
+fn approve_facts(ctx: &Ctx<'_>, out: &mut Out) {
+    let slug = ctx.settings.get("REPO_SLUG");
+    if ctx.settings.get("APPROVE_RUNS") != "1" || slug.is_empty() || ctx.command_v("gh").is_none() {
+        return;
+    }
+    let unread = |what: &str, fix: String| {
+        Item::warn(
+            format!(
+                "approve-runs: could not read {what}, so whether the verb can approve a run is unknown"
+            ),
+            fix,
+        )
+    };
+    let listing = format!("repos/{slug}/contents/.github/workflows?ref=main");
+    let listed = match ctx.run(&["gh", "api", &listing], limit::GH) {
+        Some(call) if call.ok() && ctx.python_available() => read_workflow_list(&call.text()),
+        _ => WorkflowList::Unreadable,
+    };
+    let list_fix = format!("gh api {listing}");
+    let unknown = match listed {
+        WorkflowList::Names(names) => {
+            workflow_facts(ctx, out, slug, &names);
+            None
+        }
+        WorkflowList::Entry { shown, why } => {
+            Some(format!(".github/workflows/{shown} on main ({why})"))
+        }
+        WorkflowList::NoneListed => {
+            Some(format!("a workflow file in .github/workflows on main of {slug} (it lists none)"))
+        }
+        WorkflowList::Unreadable => {
+            Some(format!("the list of workflow files of {slug} on main (.github/workflows)"))
+        }
+    };
+    if let Some(what) = unknown {
+        out.add(unread(&what, list_fix));
+    }
+    let setting = format!("repos/{slug}/actions/permissions/workflow");
+    let token = match ctx.run(&["gh", "api", &setting], limit::GH) {
+        Some(call) if call.ok() && ctx.python_available() => read_token(&call.text()),
+        _ => TokenRead::Unreadable,
+    };
+    out.add(match token {
+        TokenRead::ReadOnly => {
+            Item::ok(format!("approve-runs: the default workflow token of {slug} is read-only"))
+        }
+        TokenRead::Write => Item::warn(
+            format!(
+                "approve-runs: the default workflow token of {slug} is write, so the verb refuses every pull request"
+            ),
+            format!("set the default workflow permissions of {slug} to read (Settings, Actions, General)"),
+        ),
+        TokenRead::Unreadable => unread(
+            &format!("the default workflow token of {slug} (actions/permissions/workflow)"),
+            format!("gh api {setting}"),
+        ),
+    });
+}
+
+/// The first two facts of [`approve_facts`], over the workflow files the listing named, each read whole.
+fn workflow_facts(ctx: &Ctx<'_>, out: &mut Out, slug: &str, names: &[WorkflowName]) {
+    let (mut read, mut trigger, mut no_block, mut unreadable) = (0_usize, false, false, false);
+    for name in names {
+        let file = format!(".github/workflows/{}", name.as_str());
+        let path = format!("repos/{slug}/contents/{file}?ref=main");
+        let text = ctx
+            .run(&["gh", "api", "-H", "Accept: application/vnd.github.raw+json", &path], limit::GH)
+            .filter(Call::ok)
+            .map(|call| call.text());
+        let Some(text) = text else {
+            out.add(Item::warn(
+                format!("approve-runs: could not read {file} on main, so whether the verb can approve a run is unknown"),
+                format!("gh api {path}"),
+            ));
+            unreadable = true;
+            continue;
+        };
+        match check_workflow(&text) {
+            None => read += 1,
+            Some(WorkflowFault::Trigger(word)) => {
+                out.add(Item::warn(
+                    format!("approve-runs: {file} on main names {word}, so the verb refuses every pull request"),
+                    "remove that trigger from the workflow; the verb stays refused while one workflow names it",
+                ));
+                trigger = true;
+            }
+            Some(WorkflowFault::NoPermissions) => {
+                out.add(Item::warn(
+                    format!("approve-runs: {file} on main has no top-level permissions: block, so the verb refuses every pull request"),
+                    "add a top-level permissions: block to that workflow",
+                ));
+                no_block = true;
+                read += 1;
+            }
+        }
+    }
+    if trigger || unreadable {
+        return;
+    }
+    out.add(Item::ok(format!(
+        "approve-runs: no workflow file on main of {slug} names pull_request_target or workflow_run ({read} read)"
+    )));
+    if !no_block {
+        out.add(Item::ok(format!(
+            "approve-runs: every workflow file on main of {slug} has a top-level permissions: block ({read} read)"
+        )));
+    }
 }
 
 /// A `createdAt` as Python holds it: two texts compare, two numbers compare, and a

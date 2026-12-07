@@ -242,8 +242,12 @@ it is yours, \0 requires \0 approving review(s) (branch protection \0, rules \0)
 it is yours, and the branch protection of \0 requires \0 approving review(s) and enforces them on admins too. Somebody else has to approve it.
 it is yours, and ruleset \0 requires \0 approving review(s) on \0 and lists neither the admin role nor \0 as a bypass actor. Somebody else has to approve it.
 @@ refuse3 "approve runs of" "$1" "
+could not read \0, so I cannot say what an approved fork run could hold. Nothing was approved.
 the runs below wait for approval at \0 and are not this verb's to approve:\n\0\n  A maintainer decides what to do with them.
 @@ refuse3 "approve runs of" "$pr" "
+\0 on \0 names \0, so an approved fork run could hold a secret or a write token.\n  A maintainer reads that workflow before any run is approved.
+\0 on \0 has no top-level permissions: block, so its token takes the repository default.\n  A maintainer reads that workflow before any run is approved.
+the default workflow token of \0 is write, not read (actions/permissions/workflow), so an approved fork run could hold a write token.\n  A maintainer reads that setting before any run is approved.
 this profile does not approve workflow runs (APPROVE_RUNS=0); the maintainer does
 it \0, which matches the refused pattern \0\0.\n  A maintainer reads that diff before any of its workflow code runs.
 @@ refuse3 "verify the workflows of" "$pr" "

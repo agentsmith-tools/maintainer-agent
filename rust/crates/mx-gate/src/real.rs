@@ -6,10 +6,11 @@
 //! because the black-box suites record the argv of every stub.
 
 use crate::{
-    Account, ApprovableRun, Bypass, CommitId, DiffFailure, Dirs, GateGit, GateStage, GhFailure,
-    GhPort, Helper, HelperMissing, HoldersFailure, IdentityPort, IssueNumber, Landing, LeaseAnswer,
-    LockError, LockGuard, LockPort, MergeState, PROGRAM, PrNumber, Progress, Review, RuntimeProbe,
-    Say, Sha40, SpendToken, StampSource, UpdateFacts, WhoAmI, WindowReleaseFailed, WindowTake,
+    Account, ApprovableRun, BaseRef, Bypass, CommitId, DiffFailure, Dirs, GateGit, GateStage,
+    GhFailure, GhPort, Helper, HelperMissing, HoldersFailure, IdentityPort, IssueNumber, Landing,
+    LeaseAnswer, LockError, LockGuard, LockPort, MergeState, PROGRAM, PrNumber, Progress, Review,
+    RuntimeProbe, Say, Sha40, SpendToken, StampSource, UpdateFacts, WhoAmI, WindowReleaseFailed,
+    WindowTake, WorkflowName,
 };
 use mx_core::Fact;
 use mx_ports::{Clock, Fs, FsError, GitError, Proc, ProcExit, ProcSpec};
@@ -530,6 +531,33 @@ impl GhPort for RealGh<'_> {
         } else {
             Err(GhFailure { exit: ran.code, output: String::new() })
         }
+    }
+
+    fn workflow_list(&self, base: &BaseRef) -> Result<String, GhFailure> {
+        self.read_json(&[
+            "api",
+            &format!("repos/{}/contents/.github/workflows?ref={}", self.slug, base.as_str()),
+        ])
+    }
+
+    fn workflow_at_base(&self, name: &WorkflowName, base: &BaseRef) -> Result<String, GhFailure> {
+        let path = format!(
+            "repos/{}/contents/.github/workflows/{}?ref={}",
+            self.slug,
+            name.as_str(),
+            base.as_str()
+        );
+        let ran =
+            self.gh(&["api", "-H", "Accept: application/vnd.github.raw+json", &path], GH_TIMEOUT);
+        if ran.ok() {
+            Ok(ran.stdout)
+        } else {
+            Err(GhFailure { exit: ran.code, output: String::new() })
+        }
+    }
+
+    fn workflow_token(&self) -> Result<String, GhFailure> {
+        self.read_json(&["api", &format!("repos/{}/actions/permissions/workflow", self.slug)])
     }
 
     fn approve_held_runs(&self, sha: &Sha40) -> Result<String, GhFailure> {

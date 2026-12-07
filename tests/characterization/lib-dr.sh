@@ -98,7 +98,16 @@ d="${CZ_CASE_DIR:?}/gh"
 line=""
 for a in "$@"; do line="$line$(printf '%q' "$a") "; done
 printf '%s\n' "${line% }" >> "$d/calls"
-case "${1:-} ${2:-}" in
+# The three reads of the workflow invariants (issue 333): the workflow directory of main, one workflow
+# file of it (a key per file name), and the default workflow token setting.
+key=""
+case "$*" in
+    "api repos/"*"/contents/.github/workflows?ref="*) key="wf-dir" ;;
+    "api -H Accept: application/vnd.github.raw+json repos/"*"/contents/.github/workflows/"*"?ref="*)
+        all="$*"; f="${all##*/workflows/}"; key="wf.${f%%\?*}" ;;
+    "api repos/"*"/actions/permissions/workflow") key="wf-token" ;;
+esac
+[ -n "$key" ] || case "${1:-} ${2:-}" in
     "auth switch") key="auth-switch" ;;
     "auth token")  key="auth-token" ;;
     "api user")    key="api-user" ;;

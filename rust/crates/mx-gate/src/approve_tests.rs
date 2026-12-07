@@ -38,6 +38,26 @@ fn pull(head: &str, state: &str, changed: usize, head_repo: &str, base_repo: &st
     )
 }
 
+/// A healthy workflow file (issue 333): a top-level `permissions:` block and neither `pull_request_target` nor
+/// `workflow_run`.
+const WF_OK: &str = "name: ci\non:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  test:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: make test";
+
+const TOKEN_READ: &str =
+    r#"{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}"#;
+
+/// What `gh api repos/o/r/contents/.github/workflows?ref=main` prints: one plain file per name; `NAME:TYPE` is an
+/// entry of another type.
+fn listing(entries: &[&str]) -> String {
+    let rows: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|e| {
+            let (name, kind) = e.split_once(':').unwrap_or((e, "file"));
+            json!({"name": name, "path": format!(".github/workflows/{name}"), "type": kind, "sha": "0".repeat(40)})
+        })
+        .collect();
+    serde_json::Value::Array(rows).to_string()
+}
+
 /// What `gh api --paginate pulls/7/files` prints. A path of the form `NEW<OLD` is a rename of OLD to NEW.
 fn files(paths: &[&str]) -> String {
     let entries: Vec<serde_json::Value> = paths
@@ -78,7 +98,24 @@ fn ready_with(paths: &[&str]) -> World {
     w.gh.script_approve_files(Script::always(Ok(files(paths))));
     w.gh.script_approve_held_runs(Script::sequence([Ok(one_held()), Ok(page(0, &[]))]));
     w.gh.script_approve_run(Script::always(Ok(())));
+    // The workflow invariants of the base branch hold: two workflow files and a README that is no workflow.
+    w.gh.script_workflow_list(Script::always(Ok(listing(&["ci.yml", "docs.yaml", "README.md"]))));
+    w.gh.script_workflow_at_base(Script::always(Ok(WF_OK.to_string())));
+    w.gh.script_workflow_token(Script::always(Ok(TOKEN_READ.to_string())));
     w
+}
+
+/// The calls of the three workflow reads of a healthy repository, in the order the verb makes them.
+const INVARIANT_CALLS: [&str; 4] =
+    ["workflows main", "workflow ci.yml main", "workflow docs.yaml main", "token"];
+
+/// `calls`, with the three workflow reads put in front of the first read of the runs.
+fn with_invariants(calls: &[&str]) -> Vec<String> {
+    let at = calls.iter().position(|c| c.starts_with("runs")).expect("a list that reads the runs");
+    let mut all: Vec<String> = calls[..at].iter().map(|c| (*c).to_string()).collect();
+    all.extend(INVARIANT_CALLS.iter().map(|c| (*c).to_string()));
+    all.extend(calls[at..].iter().map(|c| (*c).to_string()));
+    all
 }
 
 fn ready() -> World {
@@ -97,6 +134,9 @@ impl World {
             .map(|c| match c {
                 GhCall::ApprovePull(_) => "pull".to_string(),
                 GhCall::ApproveFiles(_) => "files".to_string(),
+                GhCall::WorkflowList(base) => format!("workflows {base}"),
+                GhCall::WorkflowAtBase(name, base) => format!("workflow {name} {base}"),
+                GhCall::WorkflowToken => "token".to_string(),
                 GhCall::ApproveHeldRuns(sha) => format!("runs {}", &sha[..8]),
                 GhCall::ApproveRun(id) => format!("approve {id}"),
                 other => panic!("the verb made a call it should not: {other:?}"),
@@ -143,7 +183,14 @@ fn issue_case_1_one_held_run_and_no_refused_path_is_one_post_for_that_run_and_a_
     w.approve().unwrap();
     assert_eq!(
         w.approve_calls(),
-        ["pull", "files", "pull", "runs a1b2c3d4", "approve 101", "runs a1b2c3d4"]
+        with_invariants(&[
+            "pull",
+            "files",
+            "pull",
+            "runs a1b2c3d4",
+            "approve 101",
+            "runs a1b2c3d4"
+        ])
     );
     assert_eq!(
         w.stdout(),
@@ -470,7 +517,7 @@ fn pages_that_add_up_to_total_count_are_read_whole_and_each_run_is_approved_once
     w.approve().unwrap();
     assert_eq!(
         w.approve_calls(),
-        [
+        with_invariants(&[
             "pull",
             "files",
             "pull",
@@ -479,7 +526,7 @@ fn pages_that_add_up_to_total_count_are_read_whole_and_each_run_is_approved_once
             "approve 102",
             "approve 103",
             "runs a1b2c3d4"
-        ]
+        ])
     );
     assert!(
         w.stdout()
@@ -572,7 +619,7 @@ fn a_rehearsal_prints_the_run_ids_it_would_approve_reads_everything_and_approves
             "{FIRST_LINE}  POST=off: every condition holds and no run is being approved\n           it would approve run 101: gh api -X POST repos/o/r/actions/runs/101/approve\n"
         )
     );
-    assert_eq!(w.approve_calls(), ["pull", "files", "pull", "runs a1b2c3d4"]);
+    assert_eq!(w.approve_calls(), with_invariants(&["pull", "files", "pull", "runs a1b2c3d4"]));
 }
 
 #[test]
@@ -929,12 +976,16 @@ fn every_spelling_of_a_github_path_is_refused_by_the_verb_and_not_only_by_the_ma
 }
 
 #[test]
-fn the_order_is_profile_then_globs_then_lease_then_account_then_the_pull_request_then_the_files_then_the_head_again_then_the_runs()
+fn the_order_is_profile_then_globs_then_lease_then_account_then_the_pull_request_then_the_files_then_the_head_again_then_the_workflows_then_the_runs()
  {
     let w = ready();
     w.approve().unwrap();
     assert_eq!(w.helper.calls()[0], HelperCall::LeaseCheck(pr7()));
-    assert_eq!(w.approve_calls()[..4], ["pull", "files", "pull", "runs a1b2c3d4"]);
+    assert_eq!(
+        w.approve_calls()[..8],
+        with_invariants(&["pull", "files", "pull", "runs a1b2c3d4"]),
+        "the workflow reads come after the second read of the head and before the run list"
+    );
 }
 
 #[test]
@@ -968,4 +1019,300 @@ fn an_approvable_run_with_an_id_of_more_than_20_digits_is_refused_by_name_and_no
     w.gh.script_approve_held_runs(Script::always(Ok(text)));
     refuses(&w, &ApproveRefusal::RunIdNotNumber { id: "123456789012345678901234567890".into() });
     assert_eq!(w.stdout(), "", "not even the first run is approved");
+}
+
+// ----- the workflow invariants of the base branch (issue 333) -----------------------------------------
+//
+// Approving a fork's run is safe while an approved run holds no secret and no write token. The verb reads
+// three facts of the base branch after the file list and before the run list, and refuses with exit 3 naming
+// the file when one fails or cannot be read. Each test that refuses compares the whole list of calls, so a
+// refusal that reached the run list shows.
+
+fn workflow_trigger(file: &str, word: &str) -> ApproveRefusal {
+    ApproveRefusal::WorkflowTrigger {
+        pr: pr7(),
+        file: file.to_string(),
+        base: "main".to_string(),
+        word: word.to_string(),
+    }
+}
+
+fn no_permissions(file: &str) -> ApproveRefusal {
+    ApproveRefusal::WorkflowNoPermissions {
+        pr: pr7(),
+        file: file.to_string(),
+        base: "main".to_string(),
+    }
+}
+
+fn unreadable(what: &str) -> ApproveRefusal {
+    ApproveRefusal::WorkflowsUnreadable { pr: pr7(), what: what.to_string() }
+}
+
+/// The verb refused before it listed a run.
+fn stopped_before_the_runs(w: &World) {
+    assert_eq!(w.held_reads(), 0, "no run list was read");
+    assert_eq!(w.stdout(), "");
+}
+
+/// `ready()` with `ci.yml` answering `text` and everything else healthy.
+fn ready_with_ci(text: &str) -> World {
+    let w = ready();
+    w.gh.script_workflow_at_base(Script::sequence([Ok(text.to_string()), Ok(WF_OK.to_string())]));
+    w
+}
+
+#[test]
+fn a_pull_request_target_trigger_is_exit_3_naming_the_file_and_neither_the_token_nor_the_runs_are_read()
+ {
+    let w = ready_with_ci("on:\n  pull_request_target:\npermissions:\n  contents: read");
+    refuses(&w, &workflow_trigger(".github/workflows/ci.yml", "pull_request_target"));
+    assert_eq!(
+        w.approve_calls(),
+        ["pull", "files", "pull", "workflows main", "workflow ci.yml main"]
+    );
+    stopped_before_the_runs(&w);
+}
+
+#[test]
+fn a_workflow_run_trigger_is_exit_3_naming_the_file() {
+    let w = ready_with_ci(
+        "on:\n  workflow_run:\n    workflows: [build]\npermissions:\n  contents: read",
+    );
+    refuses(&w, &workflow_trigger(".github/workflows/ci.yml", "workflow_run"));
+    stopped_before_the_runs(&w);
+}
+
+#[test]
+fn the_trigger_word_trips_the_text_match_in_a_comment_and_in_any_case() {
+    for text in [
+        "# once pull_request_target\non: push\npermissions:\n  contents: read",
+        "on:\n  Pull_Request_Target:\npermissions:\n  contents: read",
+    ] {
+        let w = ready_with_ci(text);
+        refuses(&w, &workflow_trigger(".github/workflows/ci.yml", "pull_request_target"));
+        stopped_before_the_runs(&w);
+    }
+}
+
+#[test]
+fn pull_request_target_is_named_before_workflow_run_when_a_file_holds_both() {
+    let w = ready_with_ci("on:\n  workflow_run:\n  pull_request_target:\npermissions: {}");
+    refuses(&w, &workflow_trigger(".github/workflows/ci.yml", "pull_request_target"));
+}
+
+#[test]
+fn a_workflow_whose_only_permissions_block_is_inside_a_job_has_no_top_level_block() {
+    let w = ready_with_ci("on: push\njobs:\n  test:\n    permissions:\n      contents: read\n");
+    refuses(&w, &no_permissions(".github/workflows/ci.yml"));
+    assert_eq!(
+        w.approve_calls(),
+        ["pull", "files", "pull", "workflows main", "workflow ci.yml main"],
+        "the token is not read after a file fails"
+    );
+    stopped_before_the_runs(&w);
+}
+
+#[test]
+fn a_commented_out_permissions_block_and_a_key_with_no_gap_after_the_colon_are_no_block() {
+    for text in ["on: push\n#permissions:\n#  contents: read\n", "on: push\npermissions:read\n"] {
+        let w = ready_with_ci(text);
+        refuses(&w, &no_permissions(".github/workflows/ci.yml"));
+        stopped_before_the_runs(&w);
+    }
+}
+
+#[test]
+fn a_top_level_permissions_block_with_crlf_line_ends_or_an_empty_mapping_is_a_block() {
+    for text in [
+        "on: push\r\npermissions:\r\n  contents: read\r\n",
+        "on: push\npermissions: {}\n",
+        "permissions:",
+    ] {
+        let w = ready_with_ci(text);
+        w.approve().unwrap();
+        assert_eq!(w.approvals(), 1, "{text:?}");
+    }
+}
+
+#[test]
+fn a_default_token_that_is_not_read_only_is_exit_3_naming_the_setting() {
+    let w = ready();
+    w.gh.script_workflow_token(Script::always(Ok(
+        r#"{"default_workflow_permissions":"write"}"#.into()
+    )));
+    refuses(&w, &ApproveRefusal::TokenNotReadOnly { pr: pr7(), repo: "o/r".into() });
+    assert_eq!(
+        &w.approve_calls()[3..],
+        ["workflows main", "workflow ci.yml main", "workflow docs.yaml main", "token"]
+    );
+    stopped_before_the_runs(&w);
+}
+
+#[test]
+fn a_token_answer_that_is_not_read_or_write_is_unreadable_and_never_a_pass() {
+    let token = "the default workflow token of o/r (actions/permissions/workflow)";
+    for answer in [
+        Err(fail("gh: HTTP 403")),
+        Ok("{}".to_string()),
+        Ok("[]".to_string()),
+        Ok("not json".to_string()),
+        Ok(r#"{"default_workflow_permissions":null}"#.to_string()),
+        Ok(r#"{"default_workflow_permissions":["read"]}"#.to_string()),
+        Ok(r#"{"default_workflow_permissions":"Read"}"#.to_string()),
+    ] {
+        let w = ready();
+        w.gh.script_workflow_token(Script::always(answer.clone()));
+        refuses(&w, &unreadable(token));
+        stopped_before_the_runs(&w);
+    }
+}
+
+#[test]
+fn a_directory_that_cannot_be_listed_or_is_not_a_list_is_unreadable() {
+    let what = "the list of workflow files of o/r on main (.github/workflows)";
+    for answer in [
+        Err(fail("gh: Not Found (HTTP 404)")),
+        Ok(r#"{"message":"Not Found"}"#.to_string()),
+        Ok(String::new()),
+    ] {
+        let w = ready();
+        w.gh.script_workflow_list(Script::always(answer));
+        refuses(&w, &unreadable(what));
+        assert_eq!(w.approve_calls(), ["pull", "files", "pull", "workflows main"]);
+        stopped_before_the_runs(&w);
+    }
+}
+
+#[test]
+fn a_listing_with_no_yml_or_yaml_file_proves_nothing_and_refuses() {
+    let w = ready();
+    w.gh.script_workflow_list(Script::always(Ok(listing(&["README.md", "notes.txt"]))));
+    refuses(&w, &unreadable("a workflow file in .github/workflows on main (it lists none)"));
+    stopped_before_the_runs(&w);
+    let w = ready();
+    w.gh.script_workflow_list(Script::always(Ok("[]".to_string())));
+    refuses(&w, &unreadable("a workflow file in .github/workflows on main (it lists none)"));
+}
+
+#[test]
+fn a_workflow_file_that_cannot_be_read_is_exit_3_naming_it() {
+    let w = ready();
+    w.gh.script_workflow_at_base(Script::sequence([
+        Ok(WF_OK.to_string()),
+        Err(fail("gh: HTTP 502")),
+    ]));
+    refuses(&w, &unreadable(".github/workflows/docs.yaml on main"));
+    stopped_before_the_runs(&w);
+}
+
+#[test]
+fn a_workflow_entry_that_is_not_a_plain_file_or_has_an_odd_name_is_named_and_never_read() {
+    let w = ready();
+    w.gh.script_workflow_list(Script::always(Ok(listing(&["ci.yml", "docs.yaml:symlink"]))));
+    refuses(&w, &unreadable(".github/workflows/docs.yaml on main (its type is symlink, not file)"));
+    assert_eq!(w.approve_calls(), ["pull", "files", "pull", "workflows main"], "no file was read");
+
+    let w = ready();
+    w.gh.script_workflow_list(Script::always(Ok(listing(&["ci.yml", "a b\n.yml"]))));
+    refuses(
+        &w,
+        &unreadable(".github/workflows/a b\\x0a.yml on main (its name is not a plain file name)"),
+    );
+    assert_eq!(w.approve_calls(), ["pull", "files", "pull", "workflows main"], "no file was read");
+}
+
+#[test]
+fn workflow_files_are_read_in_name_order_and_the_first_failure_ends_the_read() {
+    let w = ready();
+    w.gh.script_workflow_list(Script::always(Ok(listing(&["docs.yaml", "ci.yml"]))));
+    w.gh.script_workflow_at_base(Script::always(Ok("on: push\n".to_string())));
+    refuses(&w, &no_permissions(".github/workflows/ci.yml"));
+    assert_eq!(
+        w.approve_calls(),
+        ["pull", "files", "pull", "workflows main", "workflow ci.yml main"],
+        "docs.yaml is never read"
+    );
+}
+
+#[test]
+fn only_yml_and_yaml_entries_are_workflows_in_any_case_and_the_rest_are_not_read() {
+    let w = ready();
+    w.gh.script_workflow_list(Script::always(Ok(listing(&[
+        "README.md",
+        "b.YML",
+        "a.Yaml",
+        "x.yml.bak",
+    ]))));
+    w.approve().unwrap();
+    let reads: Vec<String> =
+        w.approve_calls().into_iter().filter(|c| c.starts_with("workflow ")).collect();
+    assert_eq!(reads, ["workflow a.Yaml main", "workflow b.YML main"]);
+}
+
+#[test]
+fn the_workflows_are_read_on_the_base_branch_of_the_pull_request() {
+    let w = ready();
+    let release = format!(
+        r#"{{"number":7,"state":"open","changed_files":2,"head":{{"sha":"{H}","repo":{{"full_name":"{FORK}"}}}},"base":{{"ref":"release/1.2","repo":{{"full_name":"o/r"}}}}}}"#
+    );
+    w.gh.script_approve_pull(Script::always(Ok(release)));
+    w.approve().unwrap();
+    assert_eq!(
+        &w.approve_calls()[3..7],
+        [
+            "workflows release/1.2",
+            "workflow ci.yml release/1.2",
+            "workflow docs.yaml release/1.2",
+            "token"
+        ]
+    );
+}
+
+#[test]
+fn a_base_branch_that_is_not_a_plain_name_is_never_read_into_a_url() {
+    for base in ["a b", "x;y", ""] {
+        let w = ready();
+        let text = format!(
+            r#"{{"number":7,"state":"open","changed_files":2,"head":{{"sha":"{H}","repo":{{"full_name":"{FORK}"}}}},"base":{{"ref":"{base}","repo":{{"full_name":"o/r"}}}}}}"#
+        );
+        w.gh.script_approve_pull(Script::always(Ok(text)));
+        assert_eq!(
+            w.approve().unwrap_err(),
+            Exit::from(&ApproveRefusal::FactUnreadable { k: "base_ref".into(), pr: pr7() })
+        );
+        assert_eq!(w.approve_calls(), ["pull"], "base {base:?}");
+    }
+}
+
+#[test]
+fn a_rehearsal_refuses_what_a_live_call_refuses() {
+    let mut w = ready();
+    w.cfg.posting = Posting::Off;
+    w.gh.script_workflow_token(Script::always(Ok(
+        r#"{"default_workflow_permissions":"write"}"#.into()
+    )));
+    refuses(&w, &ApproveRefusal::TokenNotReadOnly { pr: pr7(), repo: "o/r".into() });
+    stopped_before_the_runs(&w);
+}
+
+#[test]
+fn the_invariants_are_read_even_when_no_run_waits() {
+    let w = ready();
+    w.gh.script_approve_held_runs(Script::always(Ok(page(0, &[]))));
+    w.gh.script_workflow_token(Script::always(Ok(
+        r#"{"default_workflow_permissions":"write"}"#.into()
+    )));
+    refuses(&w, &ApproveRefusal::TokenNotReadOnly { pr: pr7(), repo: "o/r".into() });
+    assert_eq!(w.held_reads(), 0);
+}
+
+#[test]
+fn a_refused_path_is_named_before_the_invariants_are_read() {
+    let w = ready_with(&[".github/x.yml"]);
+    w.gh.script_workflow_token(Script::always(Ok(
+        r#"{"default_workflow_permissions":"write"}"#.into()
+    )));
+    refuses(&w, &denied("changes .github/x.yml", ".github/**", ""));
+    assert_eq!(w.approve_calls(), ["pull", "files"], "no workflow read");
 }
