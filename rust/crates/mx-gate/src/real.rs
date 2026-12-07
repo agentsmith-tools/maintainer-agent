@@ -521,6 +521,17 @@ impl GhPort for RealGh<'_> {
         ])
     }
 
+    fn workflow_file(&self, quoted: &str, sha: &Sha40) -> Result<String, GhFailure> {
+        let path = format!("repos/{}/contents/{quoted}?ref={}", self.slug, sha.as_str());
+        let ran =
+            self.gh(&["api", "-H", "Accept: application/vnd.github.raw+json", &path], GH_TIMEOUT);
+        if ran.ok() {
+            Ok(ran.stdout)
+        } else {
+            Err(GhFailure { exit: ran.code, output: String::new() })
+        }
+    }
+
     fn approve_held_runs(&self, sha: &Sha40) -> Result<String, GhFailure> {
         self.read_json(&[
             "api",

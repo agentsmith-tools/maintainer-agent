@@ -23,6 +23,7 @@ pub fn golden_receipt() -> String {
 pub const GOLDEN_HEAD: &str = "cc5e01302bbd828fbf516fca54e1a6e12738de7c";
 pub const FIXTURE_OBSERVED: &str = include_str!("../fixtures/observed-two-suites.json");
 pub const FIXTURE_DEPENDENCY: &str = include_str!("../fixtures/dependency.json");
+pub const FIXTURE_WORKFLOW: &str = include_str!("../fixtures/workflow.json");
 
 pub fn key() -> Key {
     Key::from_file_bytes(&golden_key()).unwrap()

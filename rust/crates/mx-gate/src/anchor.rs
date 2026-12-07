@@ -117,6 +117,8 @@ pub(crate) fn strong_lines() -> Vec<String> {
     // `approve_left3`, the same with `"$1"` for the pull request.
     lines.extend(bash_literal_lines(&source, "refuse3 \"approve runs of\" \"$pr\" \""));
     lines.extend(bash_literal_lines(&source, "refuse3 \"approve runs of\" \"$1\" \""));
+    // `verify-workflows` names its verb in words too: `refuse3 "verify the workflows of" "$pr" "<why>"`.
+    lines.extend(bash_literal_lines(&source, "refuse3 \"verify the workflows of\" \"$pr\" \""));
     // `lease_ask "<first line>" ...` is what a missing `maintainer` helper dies with, ahead of the
     // two lines `lease_ask` adds.
     lines.extend(bash_literal_lines(&source, "lease_ask \""));
@@ -172,6 +174,7 @@ pub(crate) fn strip_refuse3(line: &str) -> &str {
     line.strip_prefix("will not update #")
         .or_else(|| line.strip_prefix("will not merge #"))
         .or_else(|| line.strip_prefix("will not approve runs of #"))
+        .or_else(|| line.strip_prefix("will not verify the workflows of #"))
         .and_then(|rest| rest.split_once(": "))
         .map_or(line, |(_, why)| why)
 }

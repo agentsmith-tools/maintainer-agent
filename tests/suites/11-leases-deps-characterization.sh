@@ -602,6 +602,10 @@ case "$*" in
       : > "$D/put-done"; echo '{"message":"Updating pull request branch."}'; exit 0 ;;
   *"/reviews"*) cat "$D/reviews"; exit 0 ;;
   *"/rules/branches/"*) cat "$D/rules"; exit "$(cat "$D/rules-rc" 2>/dev/null || echo 0)" ;;
+  # The REST read of the pull request and its file list: inside a run, `merge` and `update` ask
+  # which files change, to know whether one is a workflow file (issue 330).
+  *"api --paginate repos/"*"/files?"*) cat "$D/files"; exit 0 ;;
+  *"api repos/"*"/pulls/"*) cat "$D/pull"; exit 0 ;;
   *"pr checks"*) cat "$D/checks"; exit 0 ;;
   *"pr merge"*)
       cp "${WN_STATE:?}/leases/window.json" "$D/window-at-merge.json" 2>/dev/null
@@ -654,6 +658,9 @@ wn_reset() {  # no window, no receipts, and a pull request that is BEHIND, appro
     echo APPROVED > "$wn/d/f.reviewDecision"; : > "$wn/d/f.closingIssuesReferences"
     echo main > "$wn/d/f.baseRefName"; printf 'deletion\nnon_fast_forward\n' > "$wn/d/rules"
     echo '[{"name":"rust","bucket":"pass"}]' > "$wn/d/checks"
+    printf '{"state":"open","changed_files":1,"head":{"sha":"%s","repo":{"full_name":"contrib/r"}},"base":{"repo":{"full_name":"o/r"}}}\n' \
+        "$wn_head" > "$wn/d/pull"
+    echo '[{"filename":"crates/x/src/lib.rs","status":"modified","patch":"@@ -1 +1 @@\n-a\n+b"}]' > "$wn/d/files"
     : > "$wn/d/calls"
     local n; for n in 7 8 9; do wn_pr "$n"; done
 }

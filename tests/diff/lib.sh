@@ -392,6 +392,78 @@ esac
 STUB
 }
 
+# mx_wf_files PATH:STATUS:BODY ...: the file list GitHub answers for a pull request. BODY is the patch of
+# the file: pin (a one-pin bump of actions/checkout in .github/workflows/ci.yml), run (a changed run: line),
+# comment (a comment added in a file with a flow list, a quoted cron and a block), blockcomment (a comment
+# added inside a run: block), dupkey (a comment added to a file that repeats a key), nesting (a comment added
+# to a file with a line that dedents to a column no level holds) or none (no patch).
+# MX_WF_TAG is the tab-separated answer for the tag (ref, type, sha) and MX_WF_TAG_RC its exit code;
+# MX_WF_OBJECT the answer for a tag object. mx_wf_head BODY is the file as it stands at the head.
+MX_WF_OLD="1111111111111111111111111111111111111111"
+MX_WF_NEW="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+mx_wf_files() {  # PATH:STATUS:BODY ...; BODY is pin, run, comment, blockcomment, dupkey, nesting or none
+    python3 -I -c '
+import json, sys
+old, new = sys.argv[1], sys.argv[2]
+bodies = {
+    "pin": "@@ -8,3 +8,3 @@ jobs:\n   build:\n     steps:\n-      - uses: actions/checkout@%s # v4.1.0\n+      - uses: actions/checkout@%s # v4.2.2\n" % (old, new),
+    "run": "@@ -10,2 +10,2 @@ jobs:\n     steps:\n-      - run: make\n+      - run: make all\n",
+    "comment": "@@ -1,3 +1,4 @@\n name: ci\n+# runs on pushes to main\n on:\n   push:\n",
+    "blockcomment": "@@ -10,3 +10,4 @@\n       - run: |\n           make a\n+          # note\n           make b\n",
+    "dupkey": "@@ -1,3 +1,4 @@\n name: ci\n+# runs on pushes to main\n on: push\n jobs:\n",
+    "nesting": "@@ -1,3 +1,4 @@\n name: ci\n+# runs on pushes to main\n on: push\n jobs:\n",
+}
+out = []
+for a in sys.argv[3:]:
+    path, status, body = a.split(":", 2)
+    entry = {"filename": path, "status": status}
+    if body != "none":
+        entry["patch"] = bodies[body]
+    out.append(entry)
+print(json.dumps(out))' "$MX_WF_OLD" "$MX_WF_NEW" "$@"
+}
+mx_wf_head() {  # BODY: the file at the head that the patch of that body leaves
+    case "$1" in
+        pin) printf 'name: ci\non: push\npermissions:\n  contents: read\nconcurrency: ci\n# build\njobs:\n  build:\n    steps:\n      - uses: actions/checkout@%s # v4.2.2\n' "$MX_WF_NEW" ;;
+        run) printf 'name: ci\non: push\npermissions:\n  contents: read\nconcurrency: ci\n# build\njobs:\n  build:\n    runs-on: x\n    steps:\n      - run: make all\n' ;;
+        comment) printf 'name: ci\n# runs on pushes to main\non:\n  push:\n    branches: [main]\n  schedule:\n    - cron: "41 6 * * 2"\njobs:\n  build:\n    steps:\n      - run: echo "ok"\n' ;;
+        blockcomment) printf 'name: ci\non: push\npermissions:\n  contents: read\nconcurrency: ci\n# build\njobs:\n  build:\n    steps:\n      - run: |\n          make a\n          # note\n          make b\n' ;;
+        dupkey) printf 'name: ci\n# runs on pushes to main\non: push\njobs:\n  build:\n    steps:\n      - run: make\nname: other\n' ;;
+        nesting) printf 'name: ci\n# runs on pushes to main\non: push\njobs:\n    build:\n      steps:\n  x: 1\n' ;;
+        *) return 1 ;;
+    esac
+}
+# mx_workflow_gh HEAD: a gh stub for `verify-workflows` and for `merge` on a receipt: pull request 5 at
+# HEAD with as many changed files as MX_WF_FILES lists, the file list, the tag and tag object answers,
+# and every question `merge` asks (as mx_merge_gh answers them).
+mx_workflow_gh() {
+    local a="$MX_WORK/gh-answers" n
+    mkdir -p "$a"
+    n="$(python3 -I -c 'import json, sys; print(len(json.loads(sys.argv[1])))' "$MX_WF_FILES")"
+    printf '%s\n' "$(mx_a_pull "$1" open "$n" contrib/r o/r)" > "$a/pull.json"
+    printf '%s\n' "$MX_WF_FILES" > "$a/files.json"
+    printf '%s\n' "${MX_WF_TAG:-}" > "$a/tag.txt"
+    printf '%s\n' "${MX_WF_OBJECT:-}" > "$a/object.txt"
+    printf '%s' "${MX_WF_HEAD:-}" > "$a/head.txt"
+    mx_stub gh "a=\"$a\"
+case \"\$*\" in
+  *'auth switch'*) exit 0 ;;
+  *'api user'*) echo testuser ;;
+$(mx_queue_arms)
+  *'/contents/'*) cat \"\$a/head.txt\" ;;
+  *'git/ref/tags/'*) cat \"\$a/tag.txt\"; exit ${MX_WF_TAG_RC:-0} ;;
+  *'git/tags/'*) cat \"\$a/object.txt\" ;;
+  *'/files?'*) cat \"\$a/files.json\" ;;
+  *'api repos/o/r/pulls/'*) cat \"\$a/pull.json\" ;;
+  *headRefOid*) echo $1 ;;
+  *mergeStateStatus*) echo CLEAN ;;
+  *reviewDecision*) echo APPROVED ;;
+  *closingIssuesReferences*) ;;
+  *'pr checks'*) printf '%s\\n' '[{\"name\":\"ci\",\"bucket\":\"pass\"}]' ;;
+  *'pr merge'*) echo 'stub gh: pr merge ran' ;;
+esac"
+}
+
 # mx_merge_gh HEAD: a gh stub that answers every question `maintainer-merge merge` asks so that the
 # merge goes ahead: testuser, the head HEAD, CLEAN, APPROVED, alice's pull request with testuser's
 # approval at HEAD, no closing issue, one passing check, and a base branch whose rules have no merge

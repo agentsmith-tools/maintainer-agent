@@ -155,17 +155,20 @@ no receipt at all.
 ### Rule 3: an unattended run spends only receipts the gate observed
 
 **The rule.** A run started by the timer cannot write an asserted receipt and
-cannot merge on one. Only `verify` (which watches a mutation fail) and
-`verify-deps` (which checks a dependency bump by rule) produce receipts a
-run may spend.
+cannot merge on one. Only `verify` (which watches a mutation fail),
+`verify-deps` (which checks a dependency bump by rule) and `verify-workflows`
+(which reads every changed workflow file whole and checks each pin against its tag)
+produce receipts a run may spend. A run merges a change to a workflow file only
+on a `workflow` or a `dependency` receipt.
 
 **Why it exists.** An asserted receipt is a human's sentence that a guard
 bites, and nothing checks it. An agent that skipped a step can write that
 sentence as readily as a true one.
 
 **Enforced in.** `cmd_receipt` refuses when `MAINTAINER_IN_RUN` is set, and
-`receipt_check` refuses any kind other than `observed` or `dependency` when it
-is set. `lib/run.sh` exports `MAINTAINER_IN_RUN` before the backend starts. The
+`receipt_check` refuses any kind other than `observed`, `dependency` or
+`workflow` when it is set, and `receipt_workflows` refuses a workflow path on
+any other kind. `lib/run.sh` exports `MAINTAINER_IN_RUN` before the backend starts. The
 wall denies `maintainer-merge receipt` in every spelling `render-settings.py`
 generates. Those are three layers, and all three stop a cooperative agent. None
 is a boundary against an agent that rewrites its own environment.
@@ -649,8 +652,8 @@ cache they filled as memory exhaustion (comment above the verify lock). A
 person at a keyboard is not made to wait for a timer, so runs yield.
 
 **Enforced in.** `lease_gate` in `bin/maintainer-merge` calls
-`maintainer lease check <pr>` before `verify`, `verify-deps`, `merge` and
-`update`. It exits on 1 (held by someone else) and on any other status
+`maintainer lease check <pr>` before `verify`, `verify-deps`,
+`verify-workflows`, `merge` and `update`. It exits on 1 (held by someone else) and on any other status
 (unreadable), because a gate that could not ask has not said "free". `cmd_merge`
 and `cmd_verify` hold per-pull-request `flock` locks under `receipts/`, and
 `lib/run.sh` holds `run.lock`. Liveness is asked of the lock, never of a pid
@@ -682,7 +685,7 @@ maintainer ([`docs/maintainer-doctrine.md`](../maintainer-doctrine.md)); an
 agent reads every word as input, so the decision is removed from it.
 
 **Enforced in.** `pr_or_die` in `bin/maintainer-merge`, called by `receipt`,
-`verify-deps`, `verify`, `merge` and `update`; `_SAFE_NAME` in
+`verify-deps`, `verify-workflows`, `verify`, `merge` and `update`; `_SAFE_NAME` in
 `bin/maintainer` for profile and task names; `receipt_field` and the other
 Python helpers, which take paths through `sys.argv`; `sed --sandbox` (rule 8);
 `lib/preamble-core.md` for the prompt-injection doctrine. The preamble is a
