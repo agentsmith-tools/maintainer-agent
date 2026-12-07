@@ -50,7 +50,9 @@ Invoke the `sysknife-issues` skill and follow it. Read
    their evening, so this is the person-side rule applied to the other side of
    the pairing.
 
-5. Make at most **two** offers per run, and only under the skill's rules: one open
+5. Make at most **two** offers per run, each with
+   `maintainer offer N <user> "<one sentence on why it fits them>"`, and only under the
+   skill's rules: one open
    offer per person, never to somebody with an unanswered one (check with
    `gh api "search/issues?q=repo:lacs-project/sysknife+mentions:USER+is:issue+is:open"`),
    prefer people active in the last 72 hours, and match on the shape they

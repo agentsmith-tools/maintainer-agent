@@ -1079,3 +1079,36 @@ out="$(asg_run off claimed)"; rc=$?
 [ "$rc" = 0 ] && grep -q 'would assign (POST=off): #60 to eve' <<<"$out" && [ ! -s "$asg/calls" ] \
     && ok "with POST off assign names what it would do and calls gh for nothing" \
     || bad "assign wrote or called gh at POST=off (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
+
+echo "== every profile runs the whole issue loop: spot, offer, assign, settle, release when stale =="
+# Vladimir's definition of autonomous (2026-12-07): the issues task spots new issues, assigns them to
+# the recent top contributors, and takes the issue back and reassigns it when the holder goes quiet.
+# Only sysknife did. magent's prompt said "skip the assignment step entirely" while jay23606 had six
+# merged pull requests, and mojo-dllm held issues with a `for:<handle>` label that its wall denies the
+# agent to create or remove, so a hold there could never be released. The shared verbs read CLAIM_LABEL,
+# and with it empty `claims` and `stale` print "tracks no claims" and exit 0: a green run that did nothing.
+iss_ran=0
+for wp in sysknife magent mojo-dllm; do
+    pe="$root/profiles/$wp/profile.env"; pi="$root/profiles/$wp/prompts/issues.md"
+    cl="$(sed -n 's/^CLAIM_LABEL="\(.*\)"[[:space:]]*$/\1/p' "$pe")"
+    [ -n "$cl" ] \
+        && ok "$wp: the profile names a claim label, so claims and stale have something to read" \
+        || bad "$wp: CLAIM_LABEL is empty, so claims and stale report nothing and the loop cannot run"
+    iss_ran=$((iss_ran+1))
+    for verb in 'maintainer offers' 'maintainer offer ' 'maintainer assign' 'maintainer settle' \
+                'maintainer stale' 'maintainer release' 'maintainer file-issue'; do
+        grep -qF -- "$verb" "$pi" \
+            && ok "$wp: the issues prompt tells the run to use \`$verb\`" \
+            || bad "$wp: the issues prompt never names \`$verb\`, so that step of the loop is left to the model's improvisation"
+        iss_ran=$((iss_ran+1))
+    done
+    for stale_text in 'Skip the assignment step' 'for:<handle>' 'never remove the label yourself'; do
+        { grep -qF -- "$stale_text" "$pi" || grep -qF -- "$stale_text" "$root/profiles/$wp/prompts/review.md"; } \
+            && bad "$wp: a prompt still says \"$stale_text\", which switches the loop off" \
+            || ok "$wp: no prompt says \"$stale_text\""
+        iss_ran=$((iss_ran+1))
+    done
+done
+[ "$iss_ran" = 33 ] \
+    && ok "the issue-loop table ran all 33 of its cases (3 profiles x 11)" \
+    || bad "the issue-loop table ran $iss_ran cases, not 33"

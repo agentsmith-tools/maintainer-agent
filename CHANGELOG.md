@@ -41,6 +41,15 @@ middle digit.
 
 ### Added
 
+- **The issues task runs the whole loop in all three profiles: spot, offer, assign, take back, reassign.**
+  Only sysknife did. The magent prompt told the run to skip the assignment step while `jay23606` had six merged
+  pull requests, and the mojo-dllm prompt held issues with a per-contributor `for:<handle>` label that the wall
+  denies the agent to create or remove, so a hold there could never be released. magent and mojo-dllm now set
+  `CLAIM_LABEL="claimed"` (with it empty, `maintainer claims` and `maintainer stale` print "tracks no claims" and
+  exit 0) and their issues prompts use `maintainer settle`, `assign`, `stale`, `release`, `offers`, `offer` and
+  `file-issue` the way sysknife's does: a hold quiet for `STALE_HOLD_DAYS` gets one check-in, then a release, and the
+  freed issue goes to the next eligible recent contributor. A suite case per profile pins the label and the seven
+  verbs, and refuses the old "skip the assignment step" and `for:<handle>` text.
 - **The magent and mojo-dllm profiles approve a first-time contributor's workflow runs, and `approve-runs` checks the base branch first.** ([#333](https://github.com/agentsmith-tools/maintainer-agent/issues/333))
   Only the sysknife profile set `APPROVE_RUNS`, so a fork pull request to either other repository waited for a
   person until the next look. Before it lists a run, `maintainer-merge approve-runs` now reads three facts of

@@ -131,7 +131,7 @@ receipt: see "Merging".
 - One blocking item, separated from the optional ones, with which is which. A long
   undifferentiated list makes a finished pull request look unfinished.
 - Close by naming one open issue that fits what they just demonstrated. Skip any issue
-  carrying another contributor's `for:<handle>` label.
+  that has an assignee or the `claimed` label.
 - Apply the stop-slop skill to it before you post.
 
 A pull request that is ready and that you left to the maintainer (the gate refused, or a

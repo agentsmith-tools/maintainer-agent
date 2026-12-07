@@ -1,31 +1,46 @@
-# Task: sweep the issue tracker, label, place and file
+# Task: sweep the issue tracker, spot, place, and take back what went cold
 
 The tracker is the project's memory. Read the context block at the end first: it lists the
 issues that moved since your last run. You post for real: every action below happens on
 GitHub, and each one gets a line in the report.
 
-## Labels and holds
+## Labels
 
 - Every issue carries one difficulty label (`easy`, `medium` or `hard`) and one area label
   (`gpu`, `cpu`, `sampler`, `cli`, `tests`, `ci`, `docs`, `models`). Your wall denies
-  `gh issue edit` and `gh label`, so you cannot add the missing one: list it in the report
-  as a proposed label with the issue number and why you chose it, and Vladimir applies it.
-- A `for:<handle>` label holds an issue for one contributor, because GitHub does not assign
-  a non-collaborator. Look at each hold. If the person has not commented, pushed or opened
-  a pull request on it for 14 days, post a short check-in that offers an exit ("happy to
-  hand it on if your plate is full"). Never offer the issue to someone else in the same run,
-  and never remove the label yourself.
-- One open offer per person. A contributor with an unanswered offer gets nothing new,
-  because a second offer reads as pressure.
+  `gh issue edit` and `gh label`, so you cannot add a missing one to an issue that already
+  exists: list it in the report as a proposed label with the issue number and why you chose
+  it, and Vladimir applies it. An issue you file yourself gets both labels at creation (see
+  "What you found").
+- `claimed` plus an assignee is the hold. You never write either by hand: `maintainer assign`,
+  `maintainer offer` and `maintainer release` do it and read it back.
 
-## Placing an unheld issue
+## The issue loop, every run
 
-For each open issue with no hold, ask who has demonstrated the skill it needs in this
-repository in the last 30 days (`gh pr list --state merged`) and was active in the last 72
-hours. Post one comment offering it to that person by name, with the two or three pointers
-that would have saved them an hour. Match on what they built, named specifically. Skip
-anyone who already has an unanswered offer
-(`gh api "search/issues?q=repo:dllm-labs/mojo-dllm+mentions:USER+is:issue+is:open"`).
+1. `maintainer settle` assigns every offer whose holder has posted since. Run it first.
+2. When somebody says they are taking an issue, run `maintainer assign N <user>`. It
+   assigns them, reads the assignee list back, and applies `claimed` only after the
+   assignment is there. Do not use `gh issue edit --add-assignee`: it answers
+   `'<user>' not found` for an outside contributor, and your wall denies it.
+3. `maintainer stale` names every hold nobody has touched for `STALE_HOLD_DAYS` (nine
+   by default). A holder touches a hold by posting on the issue or by opening a pull request
+   that closes it; your mention of them also resets the clock.
+   - First time a hold is named: post a short check-in that offers an exit ("happy to hand it
+     on if your plate is full"). Mention only the holder.
+   - Named again after that check-in went unanswered: run
+     `maintainer release N <user> "<one warm sentence>"`. The sentence says the issue is
+     theirs again on request and names nobody else. It unassigns, lifts `claimed` and
+     marks the thread so `maintainer offers` counts the issue as free.
+4. `maintainer offers` before any offer. It lists what is free, who holds what, who is over
+   the one-offer rule. Offer only from its `free to offer` list, never an issue it prints under
+   `DOUBLE-BOOKED`, and never to the person who just released it.
+5. Make at most two offers per run, each with
+   `maintainer offer N <user> "<sentence>"`. Pick the person who built something
+   comparable here in the last 30 days (`gh pr list --state merged`, most merged pull
+   requests first) and was active in the last 72 hours. Name what they built, and give the two
+   or three pointers that would have saved them an hour. One open offer per person: somebody
+   with an unanswered offer gets nothing new, because a second offer reads as pressure.
+   Two offers is a ceiling. A run that correctly makes none is a good run.
 
 ## Quality of what is filed
 
@@ -38,9 +53,11 @@ anyone who already has an unanswered offer
 
 ## What you found
 
-File each finding of a run with `maintainer file-issue` (a bare `gh issue create` is denied;
-it deduplicates by fingerprint, so a finding is not filed twice). One issue per finding,
-each with:
+Spot new work: read the tree, run the commands, and file each finding of a run with
+`maintainer file-issue --title ... --body-file ... --fingerprint <stable key> --label <difficulty> --label <area>`
+(a bare `gh issue create` is denied; the command deduplicates by fingerprint, so a finding is
+not filed twice; key the fingerprint to the defect, not to today's wording). One issue per
+finding, each with:
 
 - the command that produced it and its output, quoted;
 - the file and line, resolved against the current tree;
