@@ -194,6 +194,23 @@ MUTANTS = [
     ("sp-clock", "spend", C + "spend.rs", "    let now = ctx.clock.now_unix().to_string();", '    let now = "0".to_string();'),
     ("sp-step", "spend", C + "run.rs", "            spend(c, o);\n            Ok(())", "            Ok(())"),
     ("sp-empty-answer", "spend", C + "spend.rs", "    for line in said.split('\\n') {", "    for line in said.split('\\n').filter(|line| !line.is_empty()) {"),
+    # --- the workflow facts of a profile that sets APPROVE_RUNS=1 (issue 333) ---
+    ("apr-switch", "approve-facts", C + "github.rs", 'if ctx.settings.get("APPROVE_RUNS") != "1" || slug.is_empty()', "if slug.is_empty()"),
+    ("apr-slug", "approve-facts", C + "github.rs", '|| slug.is_empty() || ctx.command_v("gh").is_none() {\n        return;\n    }\n    let unread', '|| ctx.command_v("gh").is_none() {\n        return;\n    }\n    let unread'),
+    ("apr-main-ref", "approve-facts", C + "github.rs", 'let listing = format!("repos/{slug}/contents/.github/workflows?ref=main");', 'let listing = format!("repos/{slug}/contents/.github/workflows?ref=master");'),
+    ("apr-accept", "approve-facts", C + "github.rs", '"Accept: application/vnd.github.raw+json"', '"Accept: application/json"'),
+    ("apr-python-list", "approve-facts", C + "github.rs", "Some(call) if call.ok() && ctx.python_available() => read_workflow_list(&call.text()),", "Some(call) if call.ok() => read_workflow_list(&call.text()),"),
+    ("apr-python-token", "approve-facts", C + "github.rs", "Some(call) if call.ok() && ctx.python_available() => read_token(&call.text()),", "Some(call) if call.ok() => read_token(&call.text()),"),
+    ("apr-unreadable-ok", "approve-facts", C + "github.rs", "    if trigger || unreadable {\n        return;\n    }", "    if trigger {\n        return;\n    }"),
+    ("apr-trigger-ok", "approve-facts", C + "github.rs", "    if trigger || unreadable {\n        return;\n    }", "    if unreadable {\n        return;\n    }"),
+    ("apr-noperm-ok", "approve-facts", C + "github.rs", "    if !no_block {\n", "    if true {\n"),
+    ("apr-unreadable-flag", "approve-facts", C + "github.rs", "            unreadable = true;\n            continue;", "            continue;"),
+    ("apr-read-count", "approve-facts", C + "github.rs", "            None => read += 1,", "            None => {}"),
+    ("apr-noperm-count", "approve-facts", C + "github.rs", "                no_block = true;\n                read += 1;", "                no_block = true;"),
+    ("apr-token-severity", "approve-facts", C + "github.rs", "        TokenRead::Write => Item::warn(", "        TokenRead::Write => Item::fail("),
+    ("apr-trigger-severity", "approve-facts", C + "github.rs", "                out.add(Item::warn(\n                    format!(\"approve-runs: {file} on main names {word}", "                out.add(Item::fail(\n                    format!(\"approve-runs: {file} on main names {word}"),
+    ("apr-fix-permissions", "approve-facts", C + "github.rs", '"add a top-level permissions: block to that workflow",', '"add a permissions: block",'),
+    ("apr-none-text", "approve-facts", C + "github.rs", "(it lists none)", "(it is empty)"),
 ]
 
 

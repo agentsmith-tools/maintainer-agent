@@ -145,10 +145,13 @@ A first-time contributor's fork holds its workflow runs at `action_required`, an
 agent may release them through one verb: `maintainer-merge approve-runs <pr> <sha>`
 (issue 316, 2026-11-30). A run executes the workflow code of the head it belongs to,
 so the approval is a decision about what a stranger's change can run. The verb makes
-it only where the profile turns it on (`APPROVE_RUNS=1`, sysknife), only for the head
-the agent read, and only when no changed file or renamed-from path is under `.github/`
-or on the profile's list of paths that decide what a build executes. A fact it cannot
-read refuses, the run list has to add up to `total_count`, and a POST is not reported
+it only where the profile turns it on (`APPROVE_RUNS=1`: sysknife, and magent and
+mojo-dllm since issue 333), only for the head the agent read, and only when no changed
+file or renamed-from path is under `.github/` or on the profile's list of paths that
+decide what a build executes. It also reads three facts of the base branch at that call:
+no workflow names `pull_request_target` or `workflow_run`, every workflow declares a
+top-level `permissions:` block, and the default workflow token is read-only. A fact it
+cannot read refuses, the run list has to add up to `total_count`, and a POST is not reported
 until the runs are read back past `action_required`. The raw endpoint stays in every
 deny wall, so the verb is the agent's only path to an approval and the maintainer's
 click is unchanged.

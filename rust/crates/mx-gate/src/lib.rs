@@ -62,6 +62,7 @@ mod approve;
 mod approve_run;
 #[cfg(test)]
 mod approve_tests;
+mod approve_workflows;
 mod cli;
 mod decision;
 pub mod deps;
@@ -102,6 +103,10 @@ pub use approve::{
     ApprovableRun, ApproveRefusal, DenyGlob, FilesRead, NotDocuments, PullFacts, RunId, RunsRead,
     Sha40, check_files, documents, esc, normpath, pull_facts, pull_head, pull_head_and_changed,
     read_runs, split_globs,
+};
+pub use approve_workflows::{
+    BaseRef, TokenRead, WorkflowFault, WorkflowList, WorkflowName, check_workflow, read_token,
+    read_workflow_list,
 };
 pub use cli::{Command, CommandError, Exit, USAGE, parse_command};
 pub use decision::{Action, GateDecision, PROGRAM};

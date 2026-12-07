@@ -159,6 +159,7 @@ name = "mx-doctor"
 version = "0.1.0"
 dependencies = [
  "mx-core",
+ "mx-gate",
  "mx-ports",
  "mx-profile",
  "serde_json",

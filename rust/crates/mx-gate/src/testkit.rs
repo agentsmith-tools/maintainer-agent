@@ -3,10 +3,10 @@
 //! the gate then does.
 
 use crate::{
-    Account, ApprovableRun, Bypass, CommitId, Dirs, Exit, FakeGateGit, FakeGateStage, FakeGh,
-    FakeHelper, FakeIdentity, FakeLockPort, FakeSay, Gate, GateConfig, GhFailure, GhPort,
+    Account, ApprovableRun, BaseRef, Bypass, CommitId, Dirs, Exit, FakeGateGit, FakeGateStage,
+    FakeGh, FakeHelper, FakeIdentity, FakeLockPort, FakeSay, Gate, GateConfig, GhFailure, GhPort,
     HelperCall, Landing, LeaseAnswer, Ports, Posting, PrNumber, Review, RuntimeProbe, Sha40,
-    SpendToken, StampSource, UpdateFacts, VerifySettings, WhoAmI, WindowTake,
+    SpendToken, StampSource, UpdateFacts, VerifySettings, WhoAmI, WindowTake, WorkflowName,
 };
 use mx_ports::{EffectLog, FakeClock, FakeFs, Script};
 use mx_receipt::{DependencyFacts, FoldBase, Key, Part, Receipt, Signed, Stamp};
@@ -426,6 +426,18 @@ impl GhPort for Probe<'_> {
 
     fn workflow_file(&self, quoted: &str, sha: &Sha40) -> Answer<String> {
         self.world.gh.workflow_file(quoted, sha)
+    }
+
+    fn workflow_list(&self, base: &BaseRef) -> Answer<String> {
+        self.world.gh.workflow_list(base)
+    }
+
+    fn workflow_at_base(&self, name: &WorkflowName, base: &BaseRef) -> Answer<String> {
+        self.world.gh.workflow_at_base(name, base)
+    }
+
+    fn workflow_token(&self) -> Answer<String> {
+        self.world.gh.workflow_token()
     }
 
     fn approve_held_runs(&self, sha: &Sha40) -> Answer<String> {

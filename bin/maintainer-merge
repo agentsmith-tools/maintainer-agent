@@ -3233,7 +3233,10 @@ $(sed 's/^/    /' <<<"$put")"
 #      equal the runs read: the defect of maintainer-agent#116). Only a run of
 #      event pull_request whose head repository is the pull request's is
 #      approved; every other held run is listed and left alone
-#   5. the profile allows it: APPROVE_RUNS=1 (default 0, set for sysknife only)
+#   4b. the base branch passes three reads made at this call (issue 333): no workflow file names
+#      `pull_request_target` or `workflow_run`, every workflow file has a top-level `permissions:`
+#      block, and the default workflow token is read-only. A read that fails or is odd refuses
+#   5. the profile allows it: APPROVE_RUNS=1 (default 0; sysknife, magent and mojo-dllm set it)
 #   6. POST=off reads everything, prints the run ids it would approve, approves none
 #   7. after the POSTs the runs are read back, as `update` reads the head back
 #      (UPDATE_READBACK_READS, UPDATE_READBACK_WAIT); a run still at
@@ -3292,12 +3295,14 @@ try:
     head = d["head"]
     repo = (head.get("repo") or {}).get("full_name")
     base = ((d.get("base") or {}).get("repo") or {}).get("full_name")
+    bref = (d.get("base") or {}).get("ref")
     rows = [("head", head.get("sha")), ("state", d.get("state")), ("changed", d.get("changed_files")),
-            ("head_repo", repo), ("base_repo", base)]
+            ("head_repo", repo), ("base_repo", base), ("base_ref", bref)]
 except Exception:
     sys.exit(1)
 shapes = {"head": r"[0-9a-f]{40}", "state": r"open|closed", "changed": r"[0-9]+",
-          "head_repo": r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", "base_repo": r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"}
+          "head_repo": r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", "base_repo": r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+",
+          "base_ref": r"[A-Za-z0-9._/-]+"}
 for k, v in rows:
     if k == "changed" and count(v):
         v = str(v)
@@ -3420,6 +3425,60 @@ for i in sorted(runs):
         continue
     print("left=run %d: %s" % (i, why))
 '
+# The three facts of the base branch that make an approved fork run safe (issue 333): no workflow names
+# `pull_request_target` or `workflow_run`, every workflow has a top-level `permissions:` block, and the
+# default workflow token is read-only. Three programs, one per read, each with the data on stdin.
+#
+# The directory listing: `wf=NAME` for every .yml or .yaml entry in name order, exit 0. Exit 1 for a list that
+# is not entries with a text name and type, 4 and `bad=NAME` `why=WORDS` for the first workflow-named entry that
+# has an odd name or is not a plain file, 5 when no entry is named like a workflow.
+APPROVE_PY_WFLIST='
+try:
+    items = json.loads(sys.stdin.read())
+    if not isinstance(items, list):
+        raise ValueError("not a list")
+    rows = []
+    for it in items:
+        if not isinstance(it, dict) or not isinstance(it["name"], str) or not isinstance(it["type"], str):
+            raise ValueError("not an entry")
+        rows.append((it["name"], it["type"]))
+except Exception:
+    sys.exit(1)
+rows.sort()
+names = []
+for n, t in rows:
+    if not re.search(r"\.ya?ml\Z", n, re.I | re.A):
+        continue
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", n):
+        print("bad=" + esc(n)); print("why=its name is not a plain file name"); sys.exit(4)
+    if t != "file":
+        print("bad=" + esc(n)); print("why=its type is %s, not file" % esc(t, 30)); sys.exit(4)
+    names.append(n)
+if not names:
+    sys.exit(5)
+for n in names:
+    print("wf=" + n)
+'
+# One workflow file, as bytes. Exit 0; 3 and the trigger word it names (pull_request_target before
+# workflow_run, in any case of ASCII letters, so a comment trips it); 4 when no line starts with `permissions:`
+# in column 0 (the key is followed by a space, a tab, a carriage return or the end of the line).
+APPROVE_PY_WFCHECK='
+data = sys.stdin.buffer.read()
+low = data.lower()
+for w in (b"pull_request_target", b"workflow_run"):
+    if w in low:
+        print(w.decode()); sys.exit(3)
+if not re.search(rb"(?m)^permissions:(?:[ \t\r]|$)", data):
+    sys.exit(4)
+'
+# The default workflow token setting. Exit 0 for `read`, 3 for `write`, 1 for anything else.
+APPROVE_PY_TOKEN='
+try:
+    v = json.loads(sys.stdin.read())["default_workflow_permissions"]
+except Exception:
+    sys.exit(1)
+sys.exit(0 if v == "read" else 3 if v == "write" else 1)
+'
 approve_py() {  # $1 = the program, then its arguments; the data is on stdin
     local prog="$1"; shift
     python3 -I -c "${APPROVE_PY_PRELUDE}${prog}" "$@"
@@ -3438,6 +3497,50 @@ approve_runs_read() {  # $1 = head sha, $2 = the head repository
     local json
     json="$(gh api --paginate "repos/$REPO_SLUG/actions/runs?head_sha=$1&status=action_required&per_page=100" 2>/dev/null)" || return 1
     approve_py "$APPROVE_PY_RUNS" "$1" "$2" <<<"$json" 2>/dev/null
+}
+approve_unread() {  # $1 = pr, $2 = what could not be read
+    refuse3 "approve runs of" "$1" "could not read $2, so I cannot say what an approved fork run could hold. Nothing was approved."
+}
+# The workflow invariants of the base branch, read at this call. Each workflow file is read whole, in name
+# order, and the first failure ends the read: a refusal that names the file, or the setting, or what could not
+# be read. $1 = the pull request, $2 = its base branch.
+approve_workflows() {
+    local pr="$1" base="$2" json out rc=0 name file word why
+    local -a names
+    local what="the list of workflow files of $REPO_SLUG on $base (.github/workflows)"
+    json="$(gh api "repos/$REPO_SLUG/contents/.github/workflows?ref=$base" 2>/dev/null)" || approve_unread "$pr" "$what"
+    out="$(approve_py "$APPROVE_PY_WFLIST" <<<"$json" 2>/dev/null)" || rc=$?
+    case "$rc" in
+        0) ;;
+        4) name="$(sed -n 's/^bad=//p' <<<"$out")"; why="$(sed -n 's/^why=//p' <<<"$out")"
+           approve_unread "$pr" ".github/workflows/$name on $base ($why)" ;;
+        5) approve_unread "$pr" "a workflow file in .github/workflows on $base (it lists none)" ;;
+        *) approve_unread "$pr" "$what" ;;
+    esac
+    mapfile -t names <<<"$(sed -n 's/^wf=//p' <<<"$out")"
+    for name in "${names[@]}"; do
+        file=".github/workflows/$name"
+        json="$(gh api -H "Accept: application/vnd.github.raw+json" "repos/$REPO_SLUG/contents/$file?ref=$base" 2>/dev/null)" \
+            || approve_unread "$pr" "$file on $base"
+        rc=0; word="$(approve_py "$APPROVE_PY_WFCHECK" <<<"$json" 2>/dev/null)" || rc=$?
+        case "$rc" in
+            0) ;;
+            3) refuse3 "approve runs of" "$pr" "$file on $base names $word, so an approved fork run could hold a secret or a write token.
+  A maintainer reads that workflow before any run is approved." ;;
+            4) refuse3 "approve runs of" "$pr" "$file on $base has no top-level permissions: block, so its token takes the repository default.
+  A maintainer reads that workflow before any run is approved." ;;
+            *) approve_unread "$pr" "$file on $base" ;;
+        esac
+    done
+    what="the default workflow token of $REPO_SLUG (actions/permissions/workflow)"
+    json="$(gh api "repos/$REPO_SLUG/actions/permissions/workflow" 2>/dev/null)" || approve_unread "$pr" "$what"
+    rc=0; approve_py "$APPROVE_PY_TOKEN" <<<"$json" 2>/dev/null || rc=$?
+    case "$rc" in
+        0) ;;
+        3) refuse3 "approve runs of" "$pr" "the default workflow token of $REPO_SLUG is write, not read (actions/permissions/workflow), so an approved fork run could hold a write token.
+  A maintainer reads that setting before any run is approved." ;;
+        *) approve_unread "$pr" "$what" ;;
+    esac
 }
 # The runs this verb does not approve, listed, and the exit 3 that goes with them.
 approve_left3() {  # $1 = pr, $2 = head, $3 = the listed runs, one per line
@@ -3476,9 +3579,9 @@ cmd_approve_runs() {
     #       and repositories come from one answer. No `|| die` on the call: an
     #       unreadable pull request leaves $facts empty and the loop refuses on the
     #       first key it cannot find, naming it.
-    local facts head state changed head_repo base_repo k v
+    local facts head state changed head_repo base_repo base_ref k v
     facts="$(approve_facts "$pr")"
-    for k in head state changed head_repo base_repo; do
+    for k in head state changed head_repo base_repo base_ref; do
         v="$(grep -m1 "^$k=" <<<"$facts")" || die "could not read '$k' of #$pr from GitHub, so I will not approve its runs"
         printf -v "$k" '%s' "${v#*=}"
     done
@@ -3516,6 +3619,10 @@ cmd_approve_runs() {
         || die "could not read the head of #$pr again after its files, so I cannot say it did not move. Nothing was approved."
     [ "$head_again" = "$sha" ] \
         || die "the head of #$pr moved while its files were being read (it was ${sha:0:8}, it is ${head_again:0:8}). Nothing was approved; read it again."
+
+    # 3b. The three facts of the base branch that make an approved fork run safe (issue 333), read at this
+    #     call and before the run list, so a repository that fails one is refused even when no run waits.
+    approve_workflows "$pr" "$base_ref"
 
     # 4. The held runs for this head, whole.
     local rout rrc=0

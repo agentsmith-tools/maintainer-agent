@@ -1,8 +1,8 @@
 //! The `gh` port of the merge gate, and its fake.
 
 use crate::{
-    ApprovableRun, Bypass, CommitId, IssueNumber, Landing, MergeState, PrFacts, PrNumber, Sha40,
-    SpendToken,
+    ApprovableRun, BaseRef, Bypass, CommitId, IssueNumber, Landing, MergeState, PrFacts, PrNumber,
+    Sha40, SpendToken, WorkflowName,
 };
 use mx_core::Fact;
 use mx_ports::Script;
@@ -172,6 +172,20 @@ pub trait GhPort {
     /// path quoted for a URL, so nothing but `A-Za-z0-9_.-~/` and `%XX` reaches it.
     fn workflow_file(&self, quoted: &str, sha: &Sha40) -> Result<String, GhFailure>;
 
+    /// `gh api 'repos/R/contents/.github/workflows?ref=B'` (`approve_workflows`): the directory listing of the
+    /// workflows on the base branch, unread. The branch is a [`BaseRef`], so nothing but `[A-Za-z0-9._/-]` reaches
+    /// the URL. Standard error is dropped, as in the bash.
+    fn workflow_list(&self, base: &BaseRef) -> Result<String, GhFailure>;
+
+    /// `gh api -H 'Accept: application/vnd.github.raw+json' 'repos/R/contents/.github/workflows/NAME?ref=B'`
+    /// (`approve_workflows`): one workflow file of the base branch, byte for byte as GitHub sends it. The name is
+    /// a [`WorkflowName`], which only the listing can make, and the branch a [`BaseRef`].
+    fn workflow_at_base(&self, name: &WorkflowName, base: &BaseRef) -> Result<String, GhFailure>;
+
+    /// `gh api repos/R/actions/permissions/workflow` (`approve_workflows`): the default workflow token setting of
+    /// the repository, unread. Standard error is dropped.
+    fn workflow_token(&self) -> Result<String, GhFailure>;
+
     /// `gh api --paginate 'repos/R/actions/runs?head_sha=S&status=action_required&per_page=100'`
     /// (`approve_runs_read`): every page of the runs held for `sha`, unread. The sha is a [`Sha40`], so
     /// nothing but 40 hex digits reaches the URL.
@@ -251,6 +265,9 @@ pub enum GhCall {
     ApprovePull(PrNumber),
     ApproveFiles(PrNumber),
     WorkflowFile(String, String),
+    WorkflowList(String),
+    WorkflowAtBase(String, String),
+    WorkflowToken,
     ApproveHeldRuns(String),
     ApproveRun(String),
     OwnFacts(PrNumber),
@@ -317,6 +334,9 @@ pub struct FakeGh {
     approve_pull: Slot<Answer<String>>,
     approve_files: Slot<Answer<String>>,
     workflow_file: Slot<Answer<String>>,
+    workflow_list: Slot<Answer<String>>,
+    workflow_at_base: Slot<Answer<String>>,
+    workflow_token: Slot<Answer<String>>,
     approve_held_runs: Slot<Answer<String>>,
     approve_run: Slot<Answer<()>>,
     own_facts: Slot<Answer<String>>,
@@ -498,6 +518,21 @@ impl FakeGh {
         self.workflow_file.set(s);
     }
 
+    /// Scripts `workflow_list`.
+    pub fn script_workflow_list(&self, s: Script<Answer<String>>) {
+        self.workflow_list.set(s);
+    }
+
+    /// Scripts `workflow_at_base`, one answer per call in order.
+    pub fn script_workflow_at_base(&self, s: Script<Answer<String>>) {
+        self.workflow_at_base.set(s);
+    }
+
+    /// Scripts `workflow_token`.
+    pub fn script_workflow_token(&self, s: Script<Answer<String>>) {
+        self.workflow_token.set(s);
+    }
+
     /// Scripts `approve_held_runs`.
     pub fn script_approve_held_runs(&self, s: Script<Answer<String>>) {
         self.approve_held_runs.set(s);
@@ -676,6 +711,22 @@ impl GhPort for FakeGh {
     fn workflow_file(&self, quoted: &str, sha: &Sha40) -> Answer<String> {
         self.calls.push(GhCall::WorkflowFile(quoted.to_string(), sha.as_str().to_string()));
         self.workflow_file.next("GhPort::workflow_file")
+    }
+
+    fn workflow_list(&self, base: &BaseRef) -> Answer<String> {
+        self.calls.push(GhCall::WorkflowList(base.as_str().to_string()));
+        self.workflow_list.next("GhPort::workflow_list")
+    }
+
+    fn workflow_at_base(&self, name: &WorkflowName, base: &BaseRef) -> Answer<String> {
+        self.calls
+            .push(GhCall::WorkflowAtBase(name.as_str().to_string(), base.as_str().to_string()));
+        self.workflow_at_base.next("GhPort::workflow_at_base")
+    }
+
+    fn workflow_token(&self) -> Answer<String> {
+        self.calls.push(GhCall::WorkflowToken);
+        self.workflow_token.next("GhPort::workflow_token")
     }
 
     fn approve_held_runs(&self, sha: &Sha40) -> Answer<String> {

@@ -8,6 +8,9 @@ use crate::approve::{
     ApproveRefusal, DenyGlob, FilesRead, RunsRead, check_files, pull_facts, pull_head, read_runs,
     split_globs,
 };
+use crate::approve_workflows::{
+    BaseRef, TokenRead, WorkflowFault, WorkflowList, check_workflow, read_token, read_workflow_list,
+};
 use crate::engine::{R, die};
 use crate::{Action, Exit, Gate, Posting, PrNumber, Progress, Sha40};
 use std::time::Duration;
@@ -148,6 +151,10 @@ impl Gate<'_> {
             }));
         }
 
+        // 3b. The three facts of the base branch that make an approved fork run safe (issue 333), read at this
+        //     call: before the run list, so a repository that fails one is refused even when no run waits.
+        self.workflows_hold(pr, &facts.base_ref)?;
+
         // 4. The held runs for this head, whole.
         let unreadable_runs = || {
             refuse(ApproveRefusal::RunsUnreadable {
@@ -269,5 +276,70 @@ impl Gate<'_> {
         }
         self.p.say.say(&Progress::ApproveConfirmed { pr: pr.clone(), count: approvable.len() });
         if left.is_empty() { Ok(()) } else { Err(leave()) }
+    }
+
+    /// The workflow invariants of issue 333, in the order the issue names them, read of the base branch of the
+    /// pull request: no workflow file names `pull_request_target` or `workflow_run`, every workflow file has a
+    /// top-level `permissions:` block, and the default workflow token is read-only. The files are read in name
+    /// order, each one whole before the next is asked for, and the first failure ends the read. An answer that
+    /// cannot be read is a refusal that names what it could not read, never a pass.
+    fn workflows_hold(&self, pr: &PrNumber, base: &BaseRef) -> R<()> {
+        let refuse = |r: ApproveRefusal| Exit::from(&r);
+        let slug = &self.cfg.slug;
+        let branch = base.as_str();
+        let unreadable =
+            |what: String| refuse(ApproveRefusal::WorkflowsUnreadable { pr: pr.clone(), what });
+        let list_what =
+            || format!("the list of workflow files of {slug} on {branch} (.github/workflows)");
+        let token_what =
+            || format!("the default workflow token of {slug} (actions/permissions/workflow)");
+
+        let Ok(listing) = self.p.gh.workflow_list(base) else {
+            return Err(unreadable(list_what()));
+        };
+        let names = match read_workflow_list(&listing) {
+            WorkflowList::Names(names) => names,
+            WorkflowList::Unreadable => return Err(unreadable(list_what())),
+            WorkflowList::NoneListed => {
+                return Err(unreadable(format!(
+                    "a workflow file in .github/workflows on {branch} (it lists none)"
+                )));
+            }
+            WorkflowList::Entry { shown, why } => {
+                return Err(unreadable(format!(".github/workflows/{shown} on {branch} ({why})")));
+            }
+        };
+        for name in &names {
+            let file = format!(".github/workflows/{}", name.as_str());
+            let Ok(text) = self.p.gh.workflow_at_base(name, base) else {
+                return Err(unreadable(format!("{file} on {branch}")));
+            };
+            match check_workflow(&text) {
+                None => {}
+                Some(WorkflowFault::Trigger(word)) => {
+                    return Err(refuse(ApproveRefusal::WorkflowTrigger {
+                        pr: pr.clone(),
+                        file,
+                        base: branch.to_string(),
+                        word: word.to_string(),
+                    }));
+                }
+                Some(WorkflowFault::NoPermissions) => {
+                    return Err(refuse(ApproveRefusal::WorkflowNoPermissions {
+                        pr: pr.clone(),
+                        file,
+                        base: branch.to_string(),
+                    }));
+                }
+            }
+        }
+        let Ok(text) = self.p.gh.workflow_token() else { return Err(unreadable(token_what())) };
+        match read_token(&text) {
+            TokenRead::ReadOnly => Ok(()),
+            TokenRead::Write => {
+                Err(refuse(ApproveRefusal::TokenNotReadOnly { pr: pr.clone(), repo: slug.clone() }))
+            }
+            TokenRead::Unreadable => Err(unreadable(token_what())),
+        }
     }
 }

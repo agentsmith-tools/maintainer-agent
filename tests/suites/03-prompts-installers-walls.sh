@@ -292,7 +292,7 @@ all|merge|maintainer-merge merge <pr>`, once the checks are green
 all|workflow-human|without a human reading
 all|no-release|You never cut
 new|run-nothing|run nothing from
-new|approve-runs-unset|does not set `APPROVE_RUNS`
+new|approve-runs-base-facts|a workflow on the base branch
 magent|refusal|approve nothing and merge nothing
 magent|name-not-run|name the mutation, do not run it
 mojo|green-board|Never approve a pull request on a CODEOWNERS path on a green board alone
