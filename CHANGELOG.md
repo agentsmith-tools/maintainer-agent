@@ -228,6 +228,14 @@ middle digit.
 
 ### Fixed
 
+- **A commit runs the offline suite once, and a commit that only concludes a merge runs no hook.**
+  The pre-commit hook ran `tests/run-tests.sh` as its own step and again inside `scripts/check_claims.sh`,
+  which already fails with the first failing cases when the suite is red and counts its cases, so every
+  commit paid for the suite twice under the machine-wide lock. The separate step is gone and `check_claims.sh`
+  runs at nice 15. A commit that concludes `git merge` skips the hook: its parents were gated when they
+  landed and CI runs every gate on the merged tree of the pull request. Four worktrees committing in turn
+  waited about half an hour per commit in the lock queue.
+
 - **The Rust gate names the bash line of a missing argument again.** `missing_argument` held the line numbers
   of an older `bin/maintainer-merge` (406, 465, 1242, 1783 and 2155), and the generated differential showed
   them as 9 unexplained usage differences. Its test now reads each line from the bash file.

@@ -50,8 +50,8 @@ Two limits apply to the whole page.
    "a convention, not a gate". A convention still binds you. Review reads for it.
 
 The tests live in `tests/run-tests.sh` unless the entry names
-`tests/characterization/`. The pre-commit hook runs `tests/run-tests.sh`, the
-shellcheck sweep and the drift, figures and claims checks. It does not run
+`tests/characterization/`. The pre-commit hook runs the shellcheck sweep and the drift, figures and
+claims checks, and the claims check runs `tests/run-tests.sh` once. It does not run
 `tests/run-characterization.sh`: the cases take about 155 s, and running them
 there would double the time of every commit. CI runs it as its own job,
 `characterization`. That script holds the cases that pin what `maintainer-merge`
