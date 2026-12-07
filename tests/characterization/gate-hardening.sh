@@ -152,71 +152,15 @@ case_globs_one_line() {
 }
 cz_case "PROD_GLOBS on one line, blank separated: unchanged" case_globs_one_line
 
-# --- PB-5: a mutation that starts with a dash was read as a sed option -------------------
+# --- PB-5, PB-6: a mutation that starts with a dash, suite_extra_args split on every blank ------
 
-# Drives apply_mutation itself, as tests/run-tests.sh does, because the real
-# path needs a container.
-case_mutation_dash() {
-    local t="$CZ_CASE/tree"; mkdir -p "$t"
-    printf 'GUARD=on\n' > "$t/real.sh"
-    printf 's/GUARD=on/GUARD=SCRIPT/\n' > "$CZ_CASE/script.sed"
-    local rc=0
-    # shellcheck source=/dev/null
-    ( . "$CZ_MM" >/dev/null 2>&1
-      suite_mutate_glob() { printf '%s\n' '*.sh'; }
-      apply_mutation "$t" "-f$CZ_CASE/script.sed" ) >/dev/null 2>&1 || rc=$?
-    cz_check "the tree after a -f mutation" "$(cat "$t/real.sh")" "GUARD=on"
-    [ "$rc" != 0 ] || cz_note_fail "apply_mutation accepted a mutation that is a sed option"
-}
-cz_case "apply_mutation: a mutation starting with -f is an expression, so a host script never runs" case_mutation_dash
-
-case_mutation_dash_n() {
-    local t="$CZ_CASE/tree"; mkdir -p "$t"
-    printf 'GUARD=on\n' > "$t/real.sh"
-    local rc=0
-    # shellcheck source=/dev/null
-    ( . "$CZ_MM" >/dev/null 2>&1
-      suite_mutate_glob() { printf '%s\n' '*.sh'; }
-      apply_mutation "$t" "-n" ) >/dev/null 2>&1 || rc=$?
-    cz_check "the tree after a -n mutation" "$(cat "$t/real.sh")" "GUARD=on"
-    [ "$rc" != 0 ] || cz_note_fail "apply_mutation accepted -n"
-}
-cz_case "apply_mutation: a mutation of -n is refused and nothing changes (control, green before the fix)" case_mutation_dash_n
-
-case_mutation_plain() {
-    local t="$CZ_CASE/tree"; mkdir -p "$t"
-    printf 'GUARD=on\n' > "$t/real.sh"
-    local rc=0
-    # shellcheck source=/dev/null
-    ( . "$CZ_MM" >/dev/null 2>&1
-      suite_mutate_glob() { printf '%s\n' '*.sh'; }
-      apply_mutation "$t" 's/GUARD=on/GUARD=off/' ) >/dev/null 2>&1 || rc=$?
-    cz_check "exit code" "$rc" "0"
-    cz_check "the tree after an ordinary mutation" "$(cat "$t/real.sh")" "GUARD=off"
-}
-cz_case "apply_mutation: an ordinary expression still applies (control)" case_mutation_plain
-
-# --- PB-6: suite_extra_args was split on every blank ---------------------------------------
-
-case_extra_args() {
-    local n
-    # shellcheck source=/dev/null
-    n="$( . "$CZ_MM" >/dev/null 2>&1
-      suite_podman_args() { printf '%s\n' -v "$HOME/h o/.cargo:/cargo:O" -e X=1; }
-      split_extra_args podman "$CZ_CASE/scratch"
-      printf '%s|%s|%s' "${#EXTRA_ARGS[@]}" "${EXTRA_ARGS[1]}" "${EXTRA_ARGS[3]}" )"
-    cz_check "count, the argument holding a blank, the last" "$n" "4|$HOME/h o/.cargo:/cargo:O|X=1"
-}
-cz_case "suite_extra_args: one argument per line, a blank inside an argument stays inside it" case_extra_args
-
-case_extra_args_none() {
-    local n
-    # shellcheck source=/dev/null
-    n="$( . "$CZ_MM" >/dev/null 2>&1
-      split_extra_args podman "$CZ_CASE/scratch"
-      printf '%s' "${#EXTRA_ARGS[@]}" )"
-    cz_check "count for a suite with no suite_podman_args" "$n" "0"
-}
-cz_case "suite_extra_args: a suite that declares no extra arguments gives none" case_extra_args_none
+# These two decisions were cases that sourced the bash gate and called apply_mutation and
+# split_extra_args, so they could not run against a Rust tree (against one they failed or passed without
+# testing anything). They are Rust tests now; the bash functions have no oracle case any more:
+#   mx-sandbox/tests/real_sandbox.rs  a_mutation_that_is_a_sed_option_is_refused_before_it_can_reach_sed_pb_5
+#                                     an_ordinary_expression_still_applies_to_the_tree_pb_5_control
+#   mx-sandbox/src/mutation.rs        an_expression_that_starts_with_a_hyphen_is_refused
+#   mx-sandbox/src/limits.rs          one_argument_per_line_and_a_blank_inside_an_argument_stays_inside_it_pb_6
+#                                     nothing_printed_gives_no_words
 
 cz_finish

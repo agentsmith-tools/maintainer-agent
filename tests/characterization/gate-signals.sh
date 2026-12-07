@@ -58,24 +58,21 @@ cz_start_gate() {
     env -i "${pairs[@]}" python3 "$CZ_ROOT/launch.py" "$CZ_CASE/gate.pid" "$CZ_CASE/gate.rc" \
         "${front[@]}" bash "$CZ_MM" "$@" > /dev/null 2>&1 < /dev/null &
     CZ_LAUNCHER=$!
-    local n
-    for n in $(seq 1 100); do [ -s "$CZ_CASE/gate.pid" ] && break; sleep 0.1; done
+    for _ in $(seq 1 100); do [ -s "$CZ_CASE/gate.pid" ] && break; sleep 0.1; done
     CZ_GATE_PID="$(cat "$CZ_CASE/gate.pid" 2>/dev/null)"
     [ -n "$CZ_GATE_PID" ] || cz_note_fail "the launcher never started the gate"
 }
 
 # cz_wait_hung: waits until the stub has recorded that the gate is inside it.
 cz_wait_hung() {
-    local n
-    for n in $(seq 1 200); do [ -s "$CZ_CASE/hung" ] && return 0; sleep 0.1; done
+    for _ in $(seq 1 200); do [ -s "$CZ_CASE/hung" ] && return 0; sleep 0.1; done
     cz_note_fail "the gate never reached the slow step: $(head -c 300 "$CZ_CASE/gate.pid.err" 2>/dev/null | tr '\n' '|')"
     return 1
 }
 
 # cz_wait_gate_end: waits for the launcher to report how the gate ended (HOLD + 15 seconds at most).
 cz_wait_gate_end() {
-    local n
-    for n in $(seq 1 $(( (HOLD + 15) * 10 ))); do [ -s "$CZ_CASE/gate.rc" ] && break; sleep 0.1; done
+    for _ in $(seq 1 $(( (HOLD + 15) * 10 ))); do [ -s "$CZ_CASE/gate.rc" ] && break; sleep 0.1; done
     CZ_GATE_RC="$(cat "$CZ_CASE/gate.rc" 2>/dev/null)"
     [ -n "$CZ_GATE_RC" ] || cz_note_fail "the gate was still running $((HOLD + 15)) seconds after the signal"
     kill -KILL -- "-$CZ_GATE_PID" 2>/dev/null
