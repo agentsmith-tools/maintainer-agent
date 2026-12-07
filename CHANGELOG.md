@@ -10,6 +10,8 @@ middle digit.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-07
+
 ### Security
 
 - **The deny wall closes every GitHub write route that a `maintainer` verb does not own, and a probe proves it.** ([#352](https://github.com/agentsmith-tools/maintainer-agent/issues/352))
@@ -2119,7 +2121,8 @@ since 2026-09-02 and this repository since 2026-09-03.
 - `maintainer-repo prune` and `maintainer-merge merge` honour `POST=off`. Both
   write from inside a script, where no deny rule can see them.
 
-[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.0
 [0.13.0]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.13.0
 [0.12.0]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.12.0
 [0.11.0]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.11.0
