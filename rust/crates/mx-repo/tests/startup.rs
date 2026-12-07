@@ -23,7 +23,9 @@ impl Proc for Split<'_> {
     }
 }
 
-/// A tree with bin/, lib/ (profile.sh and defaults.env copied from the repository) and a home directory.
+/// A tree with bin/, lib/ and a home directory. `lib/defaults.env` is copied from the repository. `lib/profile.sh`
+/// is a marker the test writes itself: `mx-repo` only looks for the file to find its tree and sources nothing from
+/// it, so the test needs no copy of the shipped bash.
 struct Tree {
     scratch: Scratch,
 }
@@ -35,10 +37,10 @@ impl Tree {
         scratch.dir("bin");
         scratch.dir("lib");
         scratch.dir("home");
-        for name in ["profile.sh", "defaults.env"] {
-            std::fs::copy(root.join("lib").join(name), scratch.path("lib").join(name))
-                .expect("the repository has lib/");
-        }
+        std::fs::copy(root.join("lib/defaults.env"), scratch.path("lib/defaults.env"))
+            .expect("the repository has lib/defaults.env");
+        std::fs::write(scratch.path("lib/profile.sh"), "# the tree marker mx-repo looks for\n")
+            .expect("the marker");
         Self { scratch }
     }
 

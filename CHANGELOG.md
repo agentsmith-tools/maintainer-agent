@@ -236,7 +236,7 @@ middle digit.
   other children, removes the armed paths and the sandbox's own directories, gives the window back, and dies of
   the signal (128 + n). A pipeline that a handler killed holds before it answers, as `RealProc` calls do, so the
   gate prints no verdict about it. `tests/characterization/gate-signals.sh` (8 cases) and two end-to-end tests
-  measure it on both programs; the bash gate passes all 8, and the Rust gate failed 6 of them before the fix.
+  measure it on both programs: the bash gate and the Rust gate pass all 8 cases, and removing the handler turns the end-to-end tests red.
   The Rust gate no longer prints `line N:` in its messages, the bash gate's own line numbers (decision PB-7).
 - **The gate's text tests read frozen golden files, not `bin/maintainer-merge` or `lib/profile.sh`.** The recorder
   runs only with `MX_RECORD_GOLDEN=1` and replaces a golden file only with `MX_RECORD_GOLDEN_REPLACE=1`, after it
@@ -244,6 +244,14 @@ middle digit.
 - **The three `verify-deps` pin cases pass on the Rust tree.** The stub classifier of suite 06 left out the `pip`
   section, and the Rust gate refuses a verdict that omits a section (P3C-11). The stub prints `"pip": []` and a
   test and a differential variant hold the refusal.
+- **A commit runs the offline suite once, and a commit that only concludes a merge runs no hook.**
+  The pre-commit hook ran `tests/run-tests.sh` as its own step and again inside `scripts/check_claims.sh`,
+  which already fails with the first failing cases when the suite is red and counts its cases, so every
+  commit paid for the suite twice under the machine-wide lock. The separate step is gone and `check_claims.sh`
+  runs at nice 15. A commit that concludes `git merge` skips the hook: its parents were gated when they
+  landed and CI runs every gate on the merged tree of the pull request. Four worktrees committing in turn
+  waited about half an hour per commit in the lock queue.
+
 - **The Rust gate names the bash line of a missing argument again.** `missing_argument` held the line numbers
   of an older `bin/maintainer-merge` (406, 465, 1242, 1783 and 2155), and the generated differential showed
   them as 9 unexplained usage differences. Its test now reads each line from the bash file.

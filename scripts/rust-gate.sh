@@ -223,6 +223,11 @@ for rel in "${anchored[@]}"; do
     rm -f -- "$unanchored/$rel" || fail "unanchored (cannot delete $rel)"
     [ ! -e "$unanchored/$rel" ] || fail "unanchored ($rel is still in the copy)"
 done
+# Checked again where cargo starts, apart from the loop above: a copy that still holds one of the 20
+# files would make every test that reads it pass.
+for rel in "${anchored[@]}"; do
+    [ ! -e "$unanchored/$rel" ] || fail "unanchored ($rel is present in the copy where cargo test starts)"
+done
 out="$(cd "$unanchored/rust" && cargo test --workspace --locked --offline --no-fail-fast 2>&1)"; rc=$?
 if ! counts="$(tally <<<"$out")"; then fail "unanchored (could not read the result lines)" "$out"; fi
 read -r results passed failed ignored <<<"$counts"

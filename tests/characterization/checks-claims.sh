@@ -447,7 +447,7 @@ cc_case "a NUL byte in a renderer's output is dropped with the shell's warning, 
 cl_e2e_tree() {
     cc_claims_tree
     local f
-    for f in README.md CONTRIBUTING.md docs lib/backends evals/scenarios profiles scripts/render_figures.py; do
+    for f in README.md CONTRIBUTING.md docs rust/crates/mx-backends/src/lib.rs evals/scenarios profiles scripts/render_figures.py; do
         [ -e "$MX_TREE/$f" ] || { echo "characterization: MX_TREE has no $f" >&2; exit 2; }
         mkdir -p "$(dirname "$CZ_TREE/$f")"; rm -rf "${CZ_TREE:?}/$f"; cp -a "$MX_TREE/$f" "$CZ_TREE/$f"
     done

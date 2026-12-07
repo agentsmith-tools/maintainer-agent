@@ -169,8 +169,9 @@ days.
    pull request, name the mutation, do not run it: its code never runs on this host, and
    the gate runs the mutation below.
 4. CODEOWNERS names the refusals: `bin/maintainer-merge`, `lib/profile.sh`,
-   `scripts/render-settings.py`, `profiles/*/deny.json`, `lib/preamble-core.md` and
-   `.github/`. A change to one changes what an unattended agent may do on somebody's
+   `scripts/render-settings.py`, `profiles/*/deny.json`, `lib/preamble-core.md`,
+   `.github/`, `rust/crates/mx-gate/`, `rust/crates/mx-sandbox/`, `rust/crates/mx-receipt/`,
+   `rust/crates/mx-profile/` and `rust/crates/mx-run/src/`. A change to one changes what an unattended agent may do on somebody's
    machine, so it is never a one-reviewer change. Review it and post, then
    approve nothing and merge nothing: put the pull request at the top of the report under
    `## Ready to merge, awaiting Vladimir`, with those paths named.

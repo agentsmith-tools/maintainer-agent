@@ -50,8 +50,8 @@ Two limits apply to the whole page.
    "a convention, not a gate". A convention still binds you. Review reads for it.
 
 The tests live in `tests/run-tests.sh` unless the entry names
-`tests/characterization/`. The pre-commit hook runs `tests/run-tests.sh`, the
-shellcheck sweep and the drift, figures and claims checks. It does not run
+`tests/characterization/`. The pre-commit hook runs the shellcheck sweep and the drift, figures and
+claims checks, and the claims check runs `tests/run-tests.sh` once. It does not run
 `tests/run-characterization.sh`: the cases take about 155 s, and running them
 there would double the time of every commit. CI runs it as its own job,
 `characterization`. That script holds the cases that pin what `maintainer-merge`
@@ -746,7 +746,9 @@ bar; a prompt line that says a maintainer "may" be asked to waive a check.
 
 Where the rules live. `CODEOWNERS` names `bin/maintainer-merge`,
 `lib/profile.sh`, `scripts/render-settings.py`, `profiles/*/deny.json`,
-`lib/preamble-core.md` and `.github/` explicitly. Rules also live in
+`lib/preamble-core.md`, `.github/`, `rust/crates/mx-gate/`, `rust/crates/mx-sandbox/`,
+`rust/crates/mx-receipt/`, `rust/crates/mx-profile/` and `rust/crates/mx-run/src/`
+explicitly. Rules also live in
 `lib/run.sh`, `bin/maintainer`, `bin/maintainer-repo`, `lib/backends/*.sh`,
 `profiles/*/opencode.json`, `profiles/*/verify.d/*.sh`, `install.sh`,
 `platform/*` and the characterization cases under `tests/characterization/`.
