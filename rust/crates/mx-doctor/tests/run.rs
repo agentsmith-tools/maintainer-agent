@@ -126,7 +126,7 @@ fn bash_only_path(dir: &std::path::Path) -> PathBuf {
 }
 
 #[test]
-fn a_whole_run_prints_the_eleven_headings_in_order_then_the_summary_and_exits_one_on_a_failure() {
+fn a_whole_run_prints_the_twelve_headings_in_order_then_the_summary_and_exits_one_on_a_failure() {
     let dir = scratch("whole");
     let home = dir.join("home");
     let share = home.join(".local/share/maintainer");
@@ -166,6 +166,7 @@ fn a_whole_run_prints_the_eleven_headings_in_order_then_the_summary_and_exits_on
             "Deployment",
             "Profile and containment",
             "Backend",
+            "Spend",
             "Commands the prompts tell the agent to run",
             "GitHub identity",
             "Posting",

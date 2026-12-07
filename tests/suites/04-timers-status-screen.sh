@@ -694,8 +694,10 @@ MAINTAINER_IN_RUN="other/review" PATH="$stub_dir:$PATH" \
 # D18) and refuses this one, so the block is source-coupled. The block after it makes the
 # same measurement through a shipped backend, and holds for any tree.
 if sc_case 4; then
-envh="$stub_dir/envrun"; mkdir -p "$envh/backends" "$envh/profiles/envp/prompts" "$envh/bin"
+envh="$stub_dir/envrun"; mkdir -p "$envh/backends" "$envh/profiles/envp/prompts" "$envh/bin" "$envh/scripts"
 cp "$root/lib/run.sh" "$envh/run.sh"; cp "$root/lib/profile.sh" "$envh/profile.sh"; cp "$root/lib/defaults.env" "$envh/defaults.env"
+# The spend guard is asked before any model task (magent#358): no script, no run.
+cp "$root/scripts/cost-guard.py" "$envh/scripts/cost-guard.py"
 cp "$root/lib/preamble-core.md" "$root/lib/prose-style.md" "$envh/"
 cat > "$envh/backends/envdump.sh" <<'BACKEND'
 backend_name() { printf 'envdump'; }
@@ -719,6 +721,9 @@ BACKEND="envdump"
 LOCK_WAIT=5
 REQUIRED_COMMANDS="gh"
 KNOWN_NAMES=""
+COST_RUN_MAX_USD=25
+COST_DAY_MAX_USD=200
+COST_MONTH_MAX_USD=2000
 ENVP
 printf '# task\n' > "$envh/profiles/envp/prompts/review.md"
 printf '# site\n' > "$envh/profiles/envp/prompts/common-preamble.md"

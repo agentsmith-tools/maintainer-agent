@@ -11,6 +11,7 @@
   would: mkdir -p @HOME@/.local/share/maintainer/scripts
   would: cp @TREE@/scripts/check_drift.py @HOME@/.local/share/maintainer/scripts/check_drift.py
   would: cp @TREE@/scripts/classify_dependency_bump.py @HOME@/.local/share/maintainer/scripts/classify_dependency_bump.py
+  would: cp @TREE@/scripts/cost-guard.py @HOME@/.local/share/maintainer/scripts/cost-guard.py
   would: cp @TREE@/scripts/render-settings.py @HOME@/.local/share/maintainer/scripts/render-settings.py
   would: cp @TREE@/scripts/render_figures.py @HOME@/.local/share/maintainer/scripts/render_figures.py
   would: cp @TREE@/scripts/resolve_image_digest.py @HOME@/.local/share/maintainer/scripts/resolve_image_digest.py

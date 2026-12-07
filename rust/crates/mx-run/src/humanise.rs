@@ -52,6 +52,12 @@ pub fn humanise(raw: &str, lock_wait: &str, account: &str) -> String {
     } else if raw.contains("no rehearsal wall") {
         "POST=off, but no rehearsal deny wall is deployed for this profile.\nfix  ./install.sh"
             .to_string()
+    } else if raw.contains("spend limit reached") {
+        format!(
+            "{raw}\nfix  wait for the window to pass, or raise the limit in profile.env (maintainer-doctor says to what)"
+        )
+    } else if raw.starts_with("cost guard:") {
+        format!("{raw}\nfix  maintainer-doctor")
     } else {
         raw.to_string()
     }
@@ -177,6 +183,27 @@ mod tests {
             h("POST=off but backend 'claude' has no rehearsal wall rendered for 'fx'"),
             "POST=off, but no rehearsal deny wall is deployed for this profile.\nfix  ./install.sh"
         );
+    }
+
+    #[test]
+    fn a_spend_limit_stop_points_at_the_window_and_the_profile() {
+        assert_eq!(
+            h("spend limit reached: the last 24 hours cost 50.00 of 47.01 USD"),
+            "spend limit reached: the last 24 hours cost 50.00 of 47.01 USD\nfix  wait for the window to pass, or raise the limit in profile.env (maintainer-doctor says to what)"
+        );
+    }
+
+    #[test]
+    fn a_cost_guard_refusal_points_at_the_doctor() {
+        assert_eq!(
+            h(
+                "cost guard: its answer holds no verdict. No model task starts without a decision. See /l"
+            ),
+            "cost guard: its answer holds no verdict. No model task starts without a decision. See /l\nfix  maintainer-doctor"
+        );
+        // The prefix is the whole pattern: the words in the middle of a message do not match.
+        let raw = "the cost guard: said nothing";
+        assert_eq!(h(raw), raw);
     }
 
     #[test]

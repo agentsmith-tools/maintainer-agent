@@ -40,6 +40,7 @@ PLAIN_TOOLS = ("bash sh env python3 sed grep awk sort uniq cut tr head tail wc c
                "false tee tar xargs ln").split()
 LOGGED_ENV = ["HOME", "USER", "TZ", "LC_ALL", "TMPDIR", "CZ_CASE_DIR", "GH_TOKEN"]
 GIT_DATE = "2026-01-05T12:00:00+00:00"
+REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../.."))
 
 
 def real(name):
@@ -230,13 +231,17 @@ def healthy(fx, rng):
     """A healthy Linux deployment; later steps break one thing each."""
     s = fx.share
     fx.mkdir(s + "/backends")
+    # The spend guard (magent#358): the doctor asks the real script, so both builds read the same records.
+    with open(os.path.join(REPO, "scripts", "cost-guard.py"), "rb") as guard:
+        fx.put(s + "/scripts/cost-guard.py", guard.read(), 0o755)
     fx.put(s + "/run.sh", "#!/bin/sh\n", 0o755)
     fx.put(s + "/run-instance.sh", "#!/bin/sh\n", 0o755)
     fx.put(s + "/backends/claude.sh", "backend\n")
     fx.put(fx.home + "/.local/bin/maintainer", "#!/bin/sh\n", 0o755)
     fx.put(fx.home + "/.local/bin/maintainer-merge", "#!/bin/sh\n", 0o755)
     fx.profile_vars.update({"REPO_SLUG": "o/r", "REPO_PATH": fx.repo, "GH_ACCOUNT": "testuser",
-                            "STATE_DIR": fx.state, "POST": "off", "REQUIRED_COMMANDS": "gh git"})
+                            "STATE_DIR": fx.state, "POST": "off", "REQUIRED_COMMANDS": "gh git",
+                            "COST_RUN_MAX_USD": "20", "COST_DAY_MAX_USD": "100", "COST_MONTH_MAX_USD": "1000"})
     fx.put(fx.pdir + "/deny.json", "{}\n")
     fx.put(s + "/scripts/wall_probe.py", PROBE_STUB)
     fx.answer("wall-probe", PROBE_OK, 0)
@@ -906,6 +911,54 @@ def d_unbound(fx, rng):
         fx.profile_lines.append("unset " + name)
 
 
+def usage_record(cost):
+    return json.dumps({"subtype": "success", "is_error": False, "num_turns": 23, "cost_usd_estimate": cost,
+                       "main_loop": {"input_tokens": 42, "output_tokens": 7995},
+                       "totals": {"input_tokens": 42, "output_tokens": 7995}}) + "\n"
+
+
+def d_spend(fx, rng):
+    """The Spend section: the script that answers, the limits a profile holds, and the records it reads."""
+    k = rng.choice(["ok"] * 4 + ["no-script", "no-run-key", "no-day-key", "no-month-key", "bad-key", "zero-key",
+                                 "crash", "unknown-level", "silent", "records", "records-unknown", "second-profile",
+                                 "second-profile-no-state", "warn-line"])
+    fx.notes.append("spend=" + k)
+    guard = fx.share + "/scripts/cost-guard.py"
+    if k == "no-script":
+        fx.remove = getattr(fx, "remove", []) + [guard]
+    elif k.startswith("no-") and k.endswith("-key"):
+        fx.profile_vars.pop({"no-run-key": "COST_RUN_MAX_USD", "no-day-key": "COST_DAY_MAX_USD",
+                             "no-month-key": "COST_MONTH_MAX_USD"}[k], None)
+    elif k == "bad-key":
+        fx.profile_vars["COST_DAY_MAX_USD"] = rng.choice(["lots", "-3", "1e3", "3.", ".5", "12 34"])
+    elif k == "zero-key":
+        fx.profile_vars["COST_MONTH_MAX_USD"] = rng.choice(["0", "0.00"])
+    elif k in ("crash", "unknown-level", "silent", "warn-line"):
+        body = {"crash": "raise SystemExit(%d)\n" % rng.randint(1, 9),
+                "unknown-level": 'print("maybe\\tx\\ty")\n',
+                "silent": "raise SystemExit(0)\n",
+                "warn-line": 'print("warn\\ta warning\\ta fix")\nprint("ok\\tall fine\\t")\nprint("fail\\ta failure\\twith its fix")\n'}[k]
+        fx.put(guard, "#!/usr/bin/env python3\n" + body, 0o755)
+    elif k in ("records", "records-unknown"):
+        for i in range(rng.randint(1, 9)):
+            hours = rng.choice([1, 5, 9, 30, 80, 200, 500, 800])
+            stamp = time.strftime("%Y-%m-%dT%H-%M", time.gmtime(ago_epoch(fx.t0, hours + i * 24, 20)))
+            task = rng.choice(["review", "issues"])
+            if k == "records" or rng.random() < 0.5:
+                fx.put("%s/logs/%s-%s.usage.json" % (fx.state, stamp, task), usage_record(round(rng.uniform(0.2, 40), 2)))
+            if k == "records-unknown":
+                fx.put("%s/logs/%s-%s.commands" % (fx.state, stamp, task), "gh issue list\n")
+    elif k.startswith("second-profile"):
+        other = fx.share + "/profiles/other"
+        fx.mkdir(other)
+        if k == "second-profile":
+            fx.put(other + "/profile.env", 'STATE_DIR="%s/other-state"\n' % fx.case)
+            stamp = time.strftime("%Y-%m-%dT%H-%M", time.gmtime(ago_epoch(fx.t0, 3, 20)))
+            fx.put("%s/other-state/logs/%s-review.usage.json" % (fx.case, stamp), usage_record(round(rng.uniform(1, 90), 2)))
+        else:
+            fx.put(other + "/profile.env", "REPO_SLUG=o/other\n")
+
+
 def d_python(fx, rng):
     if rng.random() < 0.15:
         fx.nopython = True
@@ -937,7 +990,7 @@ def d_nosha(fx, rng):
 
 
 DIMENSIONS = [d_os, d_args, d_profiles, d_install, d_wall, d_backend, d_commands, d_identity, d_post, d_repo,
-              d_runs, d_scheduler, d_podman, d_sandbox, d_audit, d_token, d_tasks, d_deployed, d_unbound, d_python, d_tmp, d_nosha]
+              d_runs, d_scheduler, d_podman, d_sandbox, d_audit, d_token, d_tasks, d_deployed, d_unbound, d_spend, d_python, d_tmp, d_nosha]
 
 
 # --- writing a host to disk -------------------------------------------------------

@@ -225,6 +225,11 @@ MUTANTS = [
     ("M104", S + "util.rs", "stage.cwd = Some(ctx.repo_path.clone());", "stage.cwd = Some(PathBuf::from(shown(&ctx.repo_path)));",
      "the working directory is a lossy copy of the checkout path"),
     ("M105", S + "claude.rs", '"python3".to_string(),', '"python".to_string(),', "the filter runs under another program name"),
+    ("M106", S + "claude.rs", "    plain && text.bytes().any(|byte| (b'1'..=b'9').contains(&byte))", "    plain", "a cap of zero is accepted"),
+    ("M107", S + "claude.rs", "        Some((whole, fraction)) => digits(whole) && digits(fraction),", "        Some((whole, fraction)) => digits(whole) || digits(fraction),", "a cap with only one side of the point is accepted"),
+    ("M108", S + "claude.rs", '            "--max-budget-usd".to_string(),\n            cap.to_string(),\n', "", "the cap is checked and never passed to claude"),
+    ("M109", S + "claude.rs", "        if !is_spend_cap(cap) {", "        if false {", "a run handed no cap starts uncapped"),
+    ("M110", S + "claude.rs", '        let cap = ctx.var("MAINTAINER_RUN_BUDGET_USD").unwrap_or_default();', '        let cap = ctx.var("MAINTAINER_RUN_BUDGET_USD").unwrap_or("25.00");', "no cap reads as 25 dollars"),
 ]
 
 LIMIT_BYTES = 24 << 30  # address space of one cargo run; rustc maps a lot, so this is generous

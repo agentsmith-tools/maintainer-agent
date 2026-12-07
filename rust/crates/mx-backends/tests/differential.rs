@@ -148,6 +148,14 @@ fn xs(count: usize) -> Vec<u8> {
     vec![b'x'; count]
 }
 
+/// What the bash accepts as a spend cap, written out here and not borrowed from the port: digits,
+/// optionally a point and more digits, and at least one digit that is not zero.
+fn positive_number(text: &str) -> bool {
+    let (whole, fraction) = text.split_once('.').map_or((text, None), |(w, f)| (w, Some(f)));
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    digits(whole) && fraction.is_none_or(digits) && text.bytes().any(|b| (b'1'..=b'9').contains(&b))
+}
+
 impl Sc {
     fn new(backend: &'static str, label: &str) -> Self {
         let mut programs = BTreeSet::from([program_of(backend)]);
@@ -155,6 +163,10 @@ impl Sc {
             programs.insert("python3");
         }
         let mut vars = BTreeMap::new();
+        // run.sh hands the claude backend the cap scripts/cost-guard.py computed (magent#358).
+        if backend == "claude" {
+            vars.insert("MAINTAINER_RUN_BUDGET_USD".to_string(), "25.00".to_string());
+        }
         if backend == "opencode" {
             vars.insert("OPENCODE_MODEL".to_string(), OPENCODE_DEFAULT_MODEL.to_string());
             vars.insert("GROQ_API_KEY".to_string(), "env-key-value".to_string());
@@ -299,7 +311,10 @@ impl Sc {
         if opencode_model_missing {
             self.divergence = Some(Divergence::ModelUnset);
         }
-        if self.backend == "claude" && self.task.contains('-') {
+        // The bash reaches the variable name only once it has accepted the spend cap. A cap it
+        // refuses ends backend_run first, and the port refuses it the same way.
+        let cap = self.vars.get("MAINTAINER_RUN_BUDGET_USD").map(String::as_str);
+        if self.backend == "claude" && self.task.contains('-') && cap.is_some_and(positive_number) {
             self.divergence = Some(Divergence::TaskNotAName);
         }
         if self.backend == "codex" && self.repo_raw.is_some() {
@@ -1378,6 +1393,12 @@ fn random_scenario(rng: &mut Rng, backend: &'static str, index: usize) -> Sc {
             (*rng.pick(&["sonnet", "", "haiku", " "])).to_string(),
         );
     }
+    if backend == "claude" && rng.chance(30) {
+        sc.vars.insert(
+            "MAINTAINER_RUN_BUDGET_USD".to_string(),
+            (*rng.pick(&["3", "12.50", "0", "x", "", "1e2", "0.01", "00.00", "7."])).to_string(),
+        );
+    }
     if backend == "opencode" {
         sc.vars.remove("GROQ_API_KEY");
         match rng.below(10) {
@@ -1504,6 +1525,21 @@ fn claude_scenarios() -> Vec<Sc> {
     let c = |label: &str| Sc::new("claude", label);
     list.extend(vec![
         c("no settings file").no_file("settings.json"),
+        c("no spend cap").no_var("MAINTAINER_RUN_BUDGET_USD"),
+        c("empty spend cap").var("MAINTAINER_RUN_BUDGET_USD", ""),
+        c("zero spend cap").var("MAINTAINER_RUN_BUDGET_USD", "0"),
+        c("zero spend cap with a point").var("MAINTAINER_RUN_BUDGET_USD", "0.00"),
+        c("spend cap of three").var("MAINTAINER_RUN_BUDGET_USD", "3"),
+        c("spend cap with leading zeros").var("MAINTAINER_RUN_BUDGET_USD", "007.50"),
+        c("spend cap with a trailing point").var("MAINTAINER_RUN_BUDGET_USD", "3."),
+        c("spend cap with a leading point").var("MAINTAINER_RUN_BUDGET_USD", ".5"),
+        c("spend cap with an exponent").var("MAINTAINER_RUN_BUDGET_USD", "1e3"),
+        c("spend cap with a sign").var("MAINTAINER_RUN_BUDGET_USD", "+3"),
+        c("spend cap with a blank").var("MAINTAINER_RUN_BUDGET_USD", "3 "),
+        c("spend cap with two points").var("MAINTAINER_RUN_BUDGET_USD", "3.5.1"),
+        c("spend cap that is a word").var("MAINTAINER_RUN_BUDGET_USD", "lots"),
+        c("spend cap with a newline").var("MAINTAINER_RUN_BUDGET_USD", "3\n"),
+        c("spend cap of cents").var("MAINTAINER_RUN_BUDGET_USD", "0.05"),
         c("rehearsal wall rendered").file("settings-rehearsal.json"),
         c("run holds the rehearsal wall")
             .file("settings-rehearsal.json")
@@ -1935,9 +1971,9 @@ fn the_bash_run_of_each_backend_starts_the_programs_the_port_plans() {
     precondition();
     let claude = bash_calls(&Sc::new("claude", "oracle").var("THINKING_review", "9"));
     for line in [
-        "CALL claude\nARGC 12\nARG -p\nARG --settings\n",
+        "CALL claude\nARGC 14\nARG -p\nARG --settings\n",
         "ARG bypassPermissions\nARG --model\nARG opus\nARG --add-dir\n",
-        "ARG stream-json\nARG --verbose\n",
+        "ARG --max-budget-usd\nARG 25.00\nARG --output-format\nARG stream-json\nARG --verbose\n",
         "ENV MAX_THINKING_TOKENS=9\nENV CLAUDE_CODE_SUBAGENT_MODEL=<unset>\n",
         "ENVNAMES LC_ALL MAX_THINKING_TOKENS PATH\n",
         "FDS stdout=pipe stderr=file n/a\n",

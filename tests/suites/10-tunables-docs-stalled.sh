@@ -399,7 +399,7 @@ echo "== the documentation is held to the code, by one checker =="
 # reason, is what fails. A bare non-zero exit is not evidence: argparse exits
 # non-zero for a check it has never heard of.
 chk="$root/scripts/check_drift.py"
-for name in cli-verbs config-docs env-vars doc-paths readme-counts readme-profiles changelog-links; do
+for name in cli-verbs config-docs env-vars spend-limits doc-paths readme-counts readme-profiles changelog-links; do
     if sc_case 1; then
     out="$(python3 "$chk" --root "$root" --only "$name" 2>&1)"; rc=$?
     [ "$rc" = 0 ] && grep -q "ok: $name" <<<"$out" \
@@ -470,6 +470,16 @@ drift_fresh; printf '\n# reads ${MAINTAINER_ZZ_NEW:-}\nx="${MAINTAINER_ZZ_NEW:-}
 drift_bites env-vars 'MAINTAINER_ZZ_NEW' "a new MAINTAINER_ variable in code is caught"
 drift_fresh; sed -i '/^| `GH_BACKOFF` |/d' "$dr/docs/configuration.md"
 drift_bites config-docs 'GH_BACKOFF' "a key in lib/defaults.env with no row in docs/configuration.md is caught"
+drift_fresh; sed -i '/^| `COST_ALERT_PERCENT` |/d' "$dr/docs/configuration.md"
+drift_bites config-docs 'COST_ALERT_PERCENT' "a spend tunable with no row in docs/configuration.md is caught"
+drift_fresh; sed -i '/^| `COST_DAY_MAX_USD` |/d' "$dr/docs/configuration.md"
+drift_bites spend-limits 'COST_DAY_MAX_USD.*no row|no row.*COST_DAY_MAX_USD' "a spend limit the docs leave out is caught"
+drift_fresh; printf '\nCOST_MONTH_MAX_USD=500\n' >> "$dr/lib/defaults.env"
+drift_bites spend-limits 'COST_MONTH_MAX_USD.*default' "a default for a spend limit is caught, because a limit nobody chose guards nothing"
+drift_fresh; sed -i 's/^## Spend limits, which have no default$/## Limits/' "$dr/docs/configuration.md"
+drift_bites spend-limits 'no .*Spend limits.* section' "a docs page with no section for the limits is caught"
+drift_fresh; printf '| `COST_FLOOR_MAX_USD` | invented |\n' >> "$dr/docs/configuration.md"
+drift_bites spend-limits 'COST_FLOOR_MAX_USD' "a limit the docs describe and the checker does not know is caught"
 drift_fresh; sed -i 's/^VERIFY_PIDS=512$/VERIFY_PIDS=999/' "$dr/lib/defaults.env"
 drift_bites config-docs 'VERIFY_PIDS.*999|999.*VERIFY_PIDS' "a documented default that no longer matches lib/defaults.env is caught"
 drift_fresh; printf '\n# see docs/nonexistent-page.md\n' >> "$dr/bin/maintainer-repo"

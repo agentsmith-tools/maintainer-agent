@@ -40,7 +40,7 @@ fn without(rig: &mut Rig, name: &str, extra: &[(&str, &str)]) {
 #[test]
 fn an_unset_floor_grace_or_lease_limit_ends_the_run_with_status_1_and_the_bash_line_numbers() {
     for (name, line) in
-        [("DENY_WALL_MIN_RULES", 92), ("RED_GRACE_HOURS", 208), ("DOCTOR_LEASE_HOURS", 484)]
+        [("DENY_WALL_MIN_RULES", 92), ("RED_GRACE_HOURS", 248), ("DOCTOR_LEASE_HOURS", 524)]
     {
         let mut rig = Rig::new(&[]);
         without(
@@ -87,7 +87,7 @@ fn an_unset_run_limit_warns_on_line_210_and_goes_on_without_asking_gh_for_runs()
     assert_eq!(github::repository(&rig.ctx(), &mut o), Ok(()));
     assert_eq!(
         String::from_utf8_lossy(&o.stderr),
-        "maintainer-doctor: line 210: DOCTOR_RUN_LIMIT: unbound variable\n"
+        "maintainer-doctor: line 250: DOCTOR_RUN_LIMIT: unbound variable\n"
     );
     assert!(has_warn(
         &o.report,
@@ -522,7 +522,7 @@ fn an_unset_lease_limit_with_a_leases_directory_prints_line_454_then_line_463() 
     assert_eq!(stop, Stop::Exit(1));
     assert_eq!(
         String::from_utf8_lossy(&o.stderr),
-        "maintainer-doctor: line 475: DOCTOR_LEASE_HOURS: unbound variable\nmaintainer-doctor: line 484: DOCTOR_LEASE_HOURS: unbound variable\n"
+        "maintainer-doctor: line 515: DOCTOR_LEASE_HOURS: unbound variable\nmaintainer-doctor: line 524: DOCTOR_LEASE_HOURS: unbound variable\n"
     );
 }
 

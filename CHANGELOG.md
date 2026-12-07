@@ -41,6 +41,32 @@ middle digit.
 
 ### Added
 
+- **A spend limit per run, per day and per month.** ([#358](https://github.com/agentsmith-tools/maintainer-agent/issues/358))
+  Nothing bounded what an unattended pass could spend, and a run that made no model call read the same as a
+  cheap one. `lib/run.sh` now asks `scripts/cost-guard.py` before every model task. The guard sums
+  `cost_usd_estimate` from the `*.usage.json` files in the state directory of every profile over the trailing
+  24 hours and over the calendar month, and compares the sums with `COST_DAY_MAX_USD` and `COST_MONTH_MAX_USD`.
+  At or over a limit the task does not start: it is recorded as a failure of the new class `budget`, the run
+  exits 75 (the unit counts that as success, so no second popup follows), and the next day or month resumes the
+  task with nobody resetting anything. Alerts go out at 80 percent and at the limit through the desktop and
+  `MAINTAINER_ALERT_CMD`, once per day or month for the whole machine, one marker for every profile. The claude backend gets `--max-budget-usd`: 2 times
+  the 95th percentile of the task's cost over its last 30 days, never below 3 dollars and never above the
+  profile's `COST_RUN_MAX_USD`. A task with fewer than 5 such runs gets the ceiling. A task that hits its cap is retried at the next slot and spends up to its cap again until the day limit stops it. A usage record whose cost is a string, NaN, infinity or negative stops every run until someone repairs it. `maintainer-doctor` has a
+  Spend section that says whether the backend bills per token or by subscription window, fails for a limit the
+  profile leaves out and prints a figure to start from, and warns about runs that left no usage record. A run
+  with no model call or no cost is recorded as suspect in `state/suspect-<task>.json`. The three limits have no
+  default, because a limit nobody chose guards nothing: `sysknife`, `magent` and `mojo-dllm` carry theirs, each
+  with its derivation in a `# reason:` comment, and a profile with fewer than 5 runs in 30 days leaves them
+  out and cannot start a model task until it chooses. A guard that cannot answer (a missing script, a
+  malformed limit, no `python3`) stops the run with exit 78 and never lets it through. Deterministic verbs and
+  the merge window do not call the guard and keep working over a limit. `codex`, `cursor` and `opencode` take no
+  cap and write no usage record, so only the day and month sums gate them, over the claude spend alone. The
+  figure is Claude Code's own estimate from its price table and no invoice. A run can overshoot a limit by at
+  most its own cap, because the guard is asked before a run and not during one. The Rust `run`,
+  `maintainer-doctor` and claude backend carry the same behaviour. Holding a stopped task until the window
+  passes is [#346](https://github.com/agentsmith-tools/maintainer-agent/issues/346) and does not exist yet:
+  `record_budget_stop` in `lib/run.sh` and in the Rust `run` is where a stop would become a hold.
+
 - **Review prompts for outside pull requests in the magent and mojo-dllm profiles.** ([#337](https://github.com/agentsmith-tools/maintainer-agent/issues/337))
   The magent prompt said this repository gets no pull requests from outside, and the mojo-dllm prompt forbade
   the steps the sysknife prompt takes, so a contributor's pull request reached no review in either profile.

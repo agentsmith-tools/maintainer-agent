@@ -129,6 +129,28 @@ MUTANTS = [
     ("M58", P + "real_pipe.rs", "OpenOptions::new().create(true).append(true).open(path)", "OpenOptions::new().create(true).write(true).truncate(true).open(path)", "an appended file is truncated"),
     ("M59", P + "real_pipe.rs", '.env("LC_ALL", plain_locale(self.locale.as_deref()));', '.env("LC_ALL", "C");', "the locale of the caller is not passed"),
     ("M60", P + "real_pipe.rs", "        command.arg0(name).args(&stage.argv.as_slice()[1..]).env_clear();", "        command.arg0(name).args(&stage.argv.as_slice()[1..]);", "a stage inherits the whole environment"),
+    # the spend guard (magent#358)
+    ("B01", R + "pass/spend.rs", '        (0, "ok") | (3, "stop") => {}', '        (0, "ok") | (3, "stop") | (0, "stop") => {}', "a 0 that says stop is read as a clear"),
+    ("B02", R + "pass/spend.rs", "        if message.is_empty() {", "        if false {", "a stop with no sentence stops anyway, with nothing to record"),
+    ("B03", R + "pass/spend.rs", "    if !is_cap_shape(&cap) {", "    if false {", "an ok with no cap lets the run start uncapped"),
+    ("B04", R + "pass/spend.rs", '                self.export("MAINTAINER_RUN_BUDGET_USD", &cap);\n', "", "the cap never reaches the backend"),
+    ("B05", R + "pass/locked.rs", "        self.spend_guard()?;\n", "", "no model task asks the guard"),
+    ("B06", R + "pass/locked.rs", "        self.spend_guard()?;\n        self.write_lease();\n", "        self.write_lease();\n        self.spend_guard()?;\n", "the lease is written before the guard decides"),
+    ("B07", R + "pass.rs", "        self.judge_spend();\n", "", "no run is judged for what it spent"),
+    ("B08", R + "pass/spend.rs", "                self.record_budget_stop(&message);\n                self.cost_raise(&answer, &message);\n                Err(Stop(75))", "                self.record_budget_stop(&message);\n                self.cost_raise(&answer, &message);\n                Err(Stop(1))", "a stop exits 1 and raises the unit's failure popup"),
+    ("B09", R + "pass/spend.rs", "        Stop(78)\n", "        Stop(1)\n", "a refusal exits 1, not 78"),
+    ("B10", R + "pass/spend.rs", '        if level == "100" {', '        if level == "10" {', "the stop popup is never critical"),
+    ("B11", R + "pass/spend.rs", '        } else if !level.is_empty() && level != "none" {', "        } else if !level.is_empty() {", "an alert of none raises a popup"),
+    ("B12", R + "pass/spend.rs", '            self.append_log(&format!("{text}\\n"));\n', "", "the 80 percent text is not in the log"),
+    ("B13", R + "pass/spend.rs", "        self.tee(message);\n        self.record_failure(message);", "        self.tee(message);", "a stop leaves no failure marker"),
+    ("B14", R + "pass/spend.rs", "        self.tee(message);\n        self.record_failure(message);", "        self.record_failure(message);", "a stop is not on standard error or in the log"),
+    ("B15", R + "humanise.rs", '} else if raw.starts_with("cost guard:") {', '} else if raw.contains("cost guard:") {', "a message that merely mentions the guard gets its fix"),
+    ("B16", R + "pass/spend.rs", "        .find_map(|line| line.strip_prefix(prefix.as_str()))", "        .filter_map(|line| line.strip_prefix(prefix.as_str()))\n        .last()", "the last field wins, not the first"),
+    ("B17", R + "pass/spend.rs", '        let first = answer.lines().next().unwrap_or("");', '        let first = answer.lines().last().unwrap_or("");', "the reason is the last line, not the first"),
+    ("B18", R + "pass/spend.rs", '        if !self.host().on_path("python3") {', "        if false {", "a search path with no python3 reads the clock and asks"),
+    ("B19", R + "pass/spend.rs", "        argv.extend([self.profile.clone(), self.task.clone()]);", "        argv.extend([self.task.clone(), self.profile.clone()]);", "the guard is told the task as the profile"),
+    ("B20", R + "pass/spend.rs", '                self.cost_raise(&answer, "");\n', "", "the 80 percent alert is never raised"),
+    ("B21", R + "pass/spend.rs", "    if !std::fs::metadata(&guard).is_ok_and(|meta| meta.is_file()) {", "    if false {", "a tree with no guard script starts the run"),
 ]
 
 
