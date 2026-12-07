@@ -10,7 +10,10 @@
 #   6. the receipt interop run: the bash gate and mx-receipt write receipts and
 #      each verifies the other's (rust/crates/mx-receipt/tests/interop.sh)
 #   7. the compile_fail examples fail with the code in their tag
-#   8. the tests on a copy of the tree without the 20 bash programs the Rust
+#   8. the frozen messages of the bash gate (rust/crates/mx-gate/tests/golden/messages.txt and
+#      rust/crates/mx-sandbox/tests/golden/cmd_verify.txt) still equal what bin/maintainer-merge says
+#      (it leaves with the bash gate)
+#   9. the tests on a copy of the tree without the 20 bash programs the Rust
 #      programs replace: no test may read one of them
 # Each step prints one `[rust-gate]` line. Exit 0 with `no rust workspace` only
 # when rust/Cargo.toml does not exist: a missing tool or a missing file inside an
@@ -169,10 +172,24 @@ read -r cf_n cf_f <<<"$summary"
 [ "${cf_f:-1}" = 0 ] || fail "compile-fail codes ($cf_f failed)" "$out"
 say "compile-fail codes: ok ($cf_n examples, each fails with the code in its tag)"
 
-# 8. no test may read one of the 20 bash programs the Rust programs replace. A test that
+# 8. the gate's tests read frozen messages, and nothing else of the bash gate. While the bash gate
+# stands, the frozen text must equal it: a run with MX_RECORD_GOLDEN=1 reads bin/maintainer-merge,
+# compares it with the golden files and fails when they differ (it never rewrites them without
+# MX_RECORD_GOLDEN_REPLACE=1). An ambient MX_RECORD_GOLDEN_REPLACE=1 would make the run rewrite a stale
+# golden file and pass, so the step unsets it. The step leaves with the bash gate, in the change that deletes it.
+out="$(cd "$ws" && env -u MX_RECORD_GOLDEN_REPLACE MX_RECORD_GOLDEN=1 cargo test --locked --offline -p mx-gate --lib -p mx-sandbox --test bash_text 2>&1)"; rc=$?
+if ! counts="$(tally <<<"$out")"; then fail "golden (could not read the result lines)" "$out"; fi
+read -r results passed failed ignored <<<"$counts"
+[ "$rc" = 0 ] && [ "${failed:-1}" = 0 ] \
+    || fail "golden (the frozen messages differ from bin/maintainer-merge, or a test failed: cargo exited $rc, $failed failed)" "$out"
+[ "${results:-0}" -gt 0 ] && [ "${passed:-0}" -gt "$MIN_TESTS" ] \
+    || fail "golden (only ${passed:-0} tests ran in $results binaries; more than $MIN_TESTS must)" "$out"
+say "golden: ok ($passed passed, $failed failed; the frozen messages equal bin/maintainer-merge)"
+
+# 9. no test may read one of the 20 bash programs the Rust programs replace. A test that
 # does passes here, where the files stand, and goes red the day they are deleted. Copy the
 # tree (every file git lists, as rust/scripts/assemble-tree.sh does), delete the 20, and run
-# the workspace's tests on the copy. The list is the one in the plan of 2026-12-06 (class a).
+# the whole workspace's tests on the copy. The list is the one in the plan of 2026-12-06 (class a).
 # It leaves with the files, in the change that deletes them.
 anchored=(
     bin/maintainer-doctor bin/maintainer-merge bin/maintainer-repo evals/run-evals.sh install.sh
@@ -181,11 +198,6 @@ anchored=(
     platform/macos/install-launchd.sh platform/posix/install-cron.sh scripts/check_claims.sh
     scripts/shellcheck-sweep.sh scripts/verify-action-pins.sh tests/containment-probe.sh
 )
-# Crates whose tests still read bin/maintainer-merge. They are left out of the run on the
-# copy until their tests read frozen files, and the next step fails once they pass without
-# it, so the exclusion cannot outlive the fix. Emptying this list is the end of the ratchet.
-still_anchored=(mx-gate mx-sandbox)
-
 [ "${#anchored[@]}" = 20 ] || fail "unanchored (the list names ${#anchored[@]} files, not 20)"
 unanchored="$(mktemp -d "${TMPDIR:-/tmp}/rust-gate-unanchored.XXXXXX")" || fail "unanchored (cannot make a scratch directory)"
 listing="$unanchored.list"
@@ -217,9 +229,7 @@ done
 for rel in "${anchored[@]}"; do
     [ ! -e "$unanchored/$rel" ] || fail "unanchored ($rel is present in the copy where cargo test starts)"
 done
-skip=()
-for crate in "${still_anchored[@]}"; do skip+=(--exclude "$crate"); done
-out="$(cd "$unanchored/rust" && cargo test --workspace --locked --offline --no-fail-fast "${skip[@]}" 2>&1)"; rc=$?
+out="$(cd "$unanchored/rust" && cargo test --workspace --locked --offline --no-fail-fast 2>&1)"; rc=$?
 if ! counts="$(tally <<<"$out")"; then fail "unanchored (could not read the result lines)" "$out"; fi
 read -r results passed failed ignored <<<"$counts"
 [ "${results:-0}" -gt 0 ] || fail "unanchored (cargo printed no 'test result:' line, so nothing ran)" "$out"
@@ -228,17 +238,3 @@ read -r results passed failed ignored <<<"$counts"
 [ "${ignored:-1}" = 0 ] || fail "unanchored ($ignored ignored; an ignored test reads as green)" "$out"
 [ "${passed:-0}" -gt "$MIN_TESTS" ] || fail "unanchored (only ${passed:-0} tests ran; more than $MIN_TESTS must)" "$out"
 say "unanchored: ok ($passed passed, $failed failed, $ignored ignored, in $results test binaries, with 20 bash programs deleted)"
-
-# The crates left out above must still fail on the copy. One that passes has lost its anchor,
-# and the exclusion has to go.
-if [ "${#still_anchored[@]}" -gt 0 ]; then
-    pkgs=()
-    for crate in "${still_anchored[@]}"; do pkgs+=(-p "$crate"); done
-    out="$(cd "$unanchored/rust" && cargo test --locked --offline --no-fail-fast "${pkgs[@]}" 2>&1)"; rc=$?
-    if ! counts="$(tally <<<"$out")"; then fail "unanchored ratchet (could not read the result lines)" "$out"; fi
-    read -r results passed failed ignored <<<"$counts"
-    [ "${results:-0}" -gt 0 ] || fail "unanchored ratchet (cargo printed no 'test result:' line)" "$out"
-    [ "$rc" != 0 ] && [ "${failed:-0}" -gt 0 ] \
-        || fail "unanchored ratchet (${still_anchored[*]} pass without the 20 files, so remove them from still_anchored)" "$out"
-    say "unanchored ratchet: ok (${still_anchored[*]} still read a deleted file: $failed failed, to be fixed before the list is emptied)"
-fi

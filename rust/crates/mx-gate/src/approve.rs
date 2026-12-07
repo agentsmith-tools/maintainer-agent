@@ -894,14 +894,11 @@ mod tests {
 
     #[test]
     fn the_usage_error_is_the_printf_of_the_bash_gate() {
-        let source = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../bin/maintainer-merge"
-        ))
-        .unwrap();
+        let lines = crate::anchor::usage_printf_lines();
+        assert_eq!(lines.len(), 1, "the bash gate has one APPROVE_RUNS usage printf: {lines:?}");
         assert!(
-            source.contains("printf 'maintainer-merge: APPROVE_RUNS must be 0 or 1, not %q\\n' \"$APPROVE_RUNS\" >&2; exit 64"),
-            "the bash line moved or changed"
+            lines[0].contains("printf 'maintainer-merge: APPROVE_RUNS must be 0 or 1, not %q\\n' \"$APPROVE_RUNS\" >&2; exit 64"),
+            "the bash line moved or changed: {lines:?}"
         );
         let refusal = ApproveRefusal::ProfileValue { quoted: "yes".into() };
         assert_eq!(refusal.to_string(), "APPROVE_RUNS must be 0 or 1, not yes");

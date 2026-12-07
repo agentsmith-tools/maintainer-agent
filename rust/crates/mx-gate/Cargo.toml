@@ -24,6 +24,7 @@ mx-sandbox.workspace = true
 mx-suite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+signal-hook.workspace = true
 thiserror.workspace = true
 
 [features]

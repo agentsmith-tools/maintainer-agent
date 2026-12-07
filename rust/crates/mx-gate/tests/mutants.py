@@ -40,6 +40,8 @@ Q = "crates/mx-gate/src/queue.rs"
 U = "crates/mx-gate/src/update.rs"
 O = "crates/mx-gate/src/own.rs"
 F = "crates/mx-gate/src/facts.rs"
+M = "crates/mx-gate/src/main.rs"
+TR = "crates/mx-gate/src/trap.rs"
 
 RUN_FIRST = "        self.stage_gate(tree)?;\n        match self.p.sandbox.run_container(spec, log) {"
 MUTANTS = [
@@ -67,11 +69,11 @@ MUTANTS = [
  ("A11", A, "    for (name, value) in pick_env(&RUNTIME_ENV_NAMES, |name| vars.get(name).cloned()) {", "    for (name, value) in pick_env(&RUNTIME_ENV_NAMES, |_| None) {", "the container runtime gets none of its own variables"),
  ("A17", A, "    let mut env = child_env(vars);\n    for (name, value) in pick_env(", "    let mut env = Vec::new();\n    for (name, value) in pick_env(", "the container runtime gets none of what a child gets"),
  ("A18", A, "        if env.iter().all(|(have, _)| *have != name) {\n            env.push((name, value));", "        {\n            env.push((name, value));", "a variable the runtime and a child both get is handed over twice"),
- ("A19", A, '        Some("merge") => 2577,', '        Some("merge") => 2578,', "merge names a bash line of a missing argument that is not the bash gate's"),
- ("A12", A, "        Runtime::Podman,\n        runtime_env(vars),", "        Runtime::Docker,\n        runtime_env(vars),", "the sandbox is built for docker"),
+ ("A19", A, 'stderr: format!("{argv0}: {position}: {name}\\n") }', 'stderr: format!("{argv0}: line 1: {position}: {name}\\n") }', "a missing argument names a line of a bash file that is archived"),
+ ("A12", A, "            Runtime::Podman,\n            runtime_env(vars),", "            Runtime::Docker,\n            runtime_env(vars),", "the sandbox is built for docker"),
  ("A13", A, "        Arc::new(RealPipe::new(search_path, None)),", '        Arc::new(RealPipe::new("", None)),', "the container runtime is not found on the search path"),
  ("A14", A, "    let stage = RealStage::new(&sandbox, exe);", '    let stage = RealStage::new(&sandbox, Path::new("/nonexistent"));', "the gate stages a file that is not itself"),
- ("A15", A, "        Arc::new(RealProc::new(search_path, child_env(vars))),\n        Arc::new(RealPipe", "        Arc::new(RealProc::new(search_path, Vec::new())),\n        Arc::new(RealPipe", "the sandbox's git gets no environment"),
+ ("A15", A, "            Arc::new(RealProc::new(search_path, child_env(vars))),\n            Arc::new(RealPipe", "            Arc::new(RealProc::new(search_path, Vec::new())),\n            Arc::new(RealPipe", "the sandbox's git gets no environment"),
  ("A16", A, "        Arc::new(RealProc::new(search_path, suite_env(vars, &pick))),", "        Arc::new(RealProc::new(search_path, Vec::new())),", "the suites get no environment"),
  ("S01", SR, "        *self.shared.work.lock().unwrap_or_else(PoisonError::into_inner) = Some(work.to_path_buf());", "        *self.shared.work.lock().unwrap_or_else(PoisonError::into_inner) = None;\n        let _ = work;", "the real suite host forgets the tree it was told"),
  # The merge window (issue 315): the bash window_gate and its giveback, in the engine and its adapters.
@@ -79,10 +81,10 @@ MUTANTS = [
  ("N02", E, "        let window = self.window_gate(pr, Action::Update)?;\n", "        let window = WindowGuard { helper: self.p.helper, say: self.p.say, took: false };\n", "update never asks for the merge window"),
  ("N03", H, "            Ok(WindowTake::Held { output }) => {\n                Err(GateDecision::WindowHeld { pr: pr.clone(), action, output })\n            }\n", "            Ok(WindowTake::Held { output }) => {\n                drop(output);\n                Ok(Self { took: false })\n            }\n", "a window another actor holds is read as free"),
  ("N04", H, "            Ok(WindowTake::Unreadable { output }) => {\n                Err(GateDecision::WindowUnreadable { pr: pr.clone(), action, output })\n            }\n", "            Ok(WindowTake::Unreadable { output }) => {\n                drop(output);\n                Ok(Self { took: false })\n            }\n", "a window that cannot be read is read as free"),
- ("N05", E, "        self.took = false;\n        self.release();\n    }", "        self.took = false;\n    }", "a merge that landed never gives the window back"),
- ("N06", E, "        if self.took {\n            self.release();\n        }\n    }\n}", "        if false && self.took {\n            self.release();\n        }\n    }\n}", "a refusal after the take never gives the window back"),
+ ("N05", E, "        self.took = false;\n        self.release();\n        self.settle();\n    }", "        self.took = false;\n        self.settle();\n    }", "a merge that landed never gives the window back"),
+ ("N06", E, "        if self.took {\n            self.release();\n        }\n        self.settle();", "        if false && self.took {\n            self.release();\n        }\n        self.settle();", "a refusal after the take never gives the window back"),
  ("N07", H, "            Ok(WindowTake::Renewed) => Ok(Self { took: false }),", "            Ok(WindowTake::Renewed) => Ok(Self { took: true }),", "a failing call gives back a window the actor already held"),
- ("N08", E, "    fn keep(mut self) {\n        self.took = false;\n    }", "    fn keep(self) {\n        drop(self);\n    }", "an update that landed gives the window back"),
+ ("N08", E, "    fn keep(mut self) {\n        self.took = false;\n        self.settle();\n    }", "    fn keep(mut self) {\n        self.settle();\n    }", "an update that landed gives the window back"),
  ("N09", E, "        let open = if self.cfg.posting == Posting::Off {", "        let open = if false {", "a rehearsal takes the window"),
  ("N10", E, "        let open = if self.cfg.posting == Posting::Off {", "        let open = if true {", "a live call only checks the window"),
  ("N11", D, "            Self::WindowHeld { .. } => 3,", "            Self::WindowHeld { .. } => 1,", "a held window exits 1 and not 3"),
@@ -233,6 +235,17 @@ MUTANTS = [
  ("O114", O, "            if mark.state != \"success\" {", "            if !matches!(mark.state.as_str(), \"success\" | \"failure\") {", "a commit status in failure counts as a pass"),
  ("O115", O, "filter(|c| !c.is_empty()).unwrap_or(\"null\");", "filter(|c| !c.is_empty()).unwrap_or(\"success\");", "a completed check run with no conclusion counts as a pass"),
  ("O116", F, "        if self.fail != 0 {\n            return Err(GateDecision::FailingChecks { pr, count: self.fail });", "        if false {\n            return Err(GateDecision::FailingChecks { pr, count: self.fail });", "a failing check of the board is ignored"),
+# PB-8: a signal that ends a verify or a merge cleans up as the bash EXIT trap does.
+ ("T01", M, "    mx_gate::trap::install();\n", "", "a signal ends a verify or a merge with no cleanup at all"),
+ ("T03", E, "let held = took.then(crate::trap::WindowHeld::new);", "let held = None;", "a merge window that was taken is not known to a signal"),
+ ("T04", A, "            drop(crate::helper::Helper::window_release(&helper));", "            let _ = &helper;", "the signal handler never gives the window back"),
+ ("T05", A, "                sandbox.remove_scratch();\n", "", "the private git index of an extraction stays after a signal"),
+ ("T06", TR, "    let _ = mx_ports::kill_live_pipelines();\n", "", "the container run outlives the gate that a signal ended"),
+ ("T07", TR, "[SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM];", "[SIGINT, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM];", "SIGHUP kills the gate with no cleanup"),
+ ("T08", TR, "                drop(std::fs::remove_dir_all(&path));\n            } else {", "            } else {", "an armed scratch directory is not removed by a signal"),
+ ("T09", TR, "        if self.held.load(Ordering::SeqCst) > 0\n", "        if self.held.load(Ordering::SeqCst) > 99\n", "a held window is not given back by a signal"),
+ ("T10", TR, "        if !self.settled {\n            self.settled = true;\n            self.registry.held.fetch_sub(1, Ordering::SeqCst);", "        if !self.settled {\n            self.settled = true;", "a window that was given back still counts as held"),
+
 ]
 
 

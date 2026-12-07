@@ -457,6 +457,29 @@ fn a_symlink_is_never_rewritten_and_its_target_is_never_written_through() {
     );
 }
 
+// The five oracle cases of tests/characterization/gate-hardening.sh that sourced the bash gate (PB-5, PB-6).
+
+#[test]
+fn a_mutation_that_is_a_sed_option_is_refused_before_it_can_reach_sed_pb_5() {
+    // `-f<script>` ran a host script in the bash gate; the type refuses the expression, so the tree
+    // is never handed to sed with it. The script this one names would have rewritten the file.
+    let scratch = Scratch::new("optiondash");
+    scratch.write("script.sed", "s/GUARD=on/GUARD=SCRIPT/\n");
+    let script_option = format!("-f{}", scratch.path("script.sed").display());
+    for option in [script_option.as_str(), "-n"] {
+        assert_eq!(SedExpression::parse(option), Err(SandboxError::BadSedExpression), "{option}");
+    }
+}
+
+#[test]
+fn an_ordinary_expression_still_applies_to_the_tree_pb_5_control() {
+    let (_s, tree) = mutable("ordinary", &[("real.sh", "GUARD=on\n")]);
+    let changed =
+        sandbox().apply_mutation(&tree, &globs(&["*.sh"]), &sed("s/GUARD=on/GUARD=off/")).unwrap();
+    assert_eq!(changed.paths(), ["real.sh"]);
+    assert_eq!(std::fs::read_to_string(tree.root().join("real.sh")).unwrap(), "GUARD=off\n");
+}
+
 #[test]
 fn the_sandboxed_sed_refuses_the_commands_that_run_or_write() {
     for hostile in ["s/x/id/e", "w /tmp/mx-sandbox-should-not-exist", "r /etc/passwd"] {

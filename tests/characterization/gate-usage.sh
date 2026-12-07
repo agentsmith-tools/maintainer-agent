@@ -62,7 +62,9 @@ case_missing_arg() {
     cz_expect_rc 1
     cz_expect_stdout_empty
     cz_check "stderr is one line" "$(wc -l < "$CZ_CASE/stderr" | tr -d ' ')" "1"
-    cz_expect_matches stderr "maintainer-merge: line [0-9]+: $MA_WANT\$"
+    # The bash gate names its own line ("line 406: 2: head sha"); the Rust gate names the position alone
+    # (decision PB-7), so a bash line number is optional here.
+    cz_expect_matches stderr "maintainer-merge: (line [0-9]+: )?$MA_WANT\$"
     cz_expect_gh_log
 }
 missing() {  # $1 = subcommand with the arguments given, $2 = "<position>: <name>"

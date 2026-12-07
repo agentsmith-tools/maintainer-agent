@@ -276,6 +276,22 @@ middle digit.
 
 ### Fixed
 
+- **A signal ends the Rust gate the way it ended the bash gate: no scratch directory, no held merge window.** The bash
+  gate removes its scratch directories and gives back the merge window in an `EXIT` trap that SIGHUP, SIGINT,
+  SIGTERM and `timeout` all run. The Rust gate ran no destructor on a signal, so a verify that `timeout` ended left
+  its source checkout and cargo target under the state directory, and a merge that was ended while `gh pr merge`
+  ran kept the window until it expired. `mx_gate::trap` now stops the container run, forwards the signal to the
+  other children, removes the armed paths and the sandbox's own directories, gives the window back, and dies of
+  the signal (128 + n). A pipeline that a handler killed holds before it answers, as `RealProc` calls do, so the
+  gate prints no verdict about it. `tests/characterization/gate-signals.sh` (8 cases) and two end-to-end tests
+  measure it on both programs: the bash gate and the Rust gate pass all 8 cases, and removing the handler turns the end-to-end tests red.
+  The Rust gate no longer prints `line N:` in its messages, the bash gate's own line numbers (decision PB-7).
+- **The gate's text tests read frozen golden files, not `bin/maintainer-merge` or `lib/profile.sh`.** The recorder
+  runs only with `MX_RECORD_GOLDEN=1` and replaces a golden file only with `MX_RECORD_GOLDEN_REPLACE=1`, after it
+  compares. `scripts/rust-gate.sh` runs it as a step of its own.
+- **The three `verify-deps` pin cases pass on the Rust tree.** The stub classifier of suite 06 left out the `pip`
+  section, and the Rust gate refuses a verdict that omits a section (P3C-11). The stub prints `"pip": []` and a
+  test and a differential variant hold the refusal.
 - **A commit runs the offline suite once, and a commit that only concludes a merge runs no hook.**
   The pre-commit hook ran `tests/run-tests.sh` as its own step and again inside `scripts/check_claims.sh`,
   which already fails with the first failing cases when the suite is red and counts its cases, so every

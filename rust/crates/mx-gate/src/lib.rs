@@ -88,6 +88,7 @@ mod real_tests;
 mod staleness;
 #[cfg(test)]
 mod testkit;
+pub mod trap;
 mod update;
 mod verify;
 mod verify_run;

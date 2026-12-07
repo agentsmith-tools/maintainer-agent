@@ -1,0 +1,9 @@
+{
+  "pr": 12345,
+  "head": "abcdef0",
+  "kind": "asserted",
+  "proof": "long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long ",
+  "recorded_at": "2026-12-07T01:53:18.198771+00:00",
+  "recorded_by": "interop-user",
+  "signature": "a7d879882b626657929eca8454fe0d0a2b48e0efdf5bc36792c13e85b70b0001"
+}

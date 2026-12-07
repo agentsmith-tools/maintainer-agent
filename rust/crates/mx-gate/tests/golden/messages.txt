@@ -1,0 +1,349 @@
+@@ die "
+cannot create \0
+cannot create a scratch directory in \0
+no receipt key at \0; run ./install.sh
+pull request must be a positive integer, not '\0'
+\0\n  no `maintainer` helper beside \0 or on PATH.\n  Install the agent (./install.sh) or put `maintainer` on PATH, then retry.
+will not \0 #\0: another actor has leased it.\n  \0\n  Ask them, wait for it to expire, or have them `maintainer lease release \0`.
+could not read the lease on #\0, so I will not \0 it:\n  \0
+could not read the merge window, so I will not \0 #\0:\n  \0
+could not read the base branch of #\0, so I cannot tell whether it uses a merge queue and will not \0 it
+could not read the rules of \0, so I cannot tell whether #\0 uses a merge queue and will not \0 it:\n  \0
+\0 is '\0', not a whole number of seconds, so I will not enqueue #\0
+#\0 was enqueued and then closed without being merged. Nothing was merged; the receipt is kept.
+#\0 was enqueued and is not merged: its state reads '\0' after waiting up to \0 seconds.\n  The group may still be running, or the entry left the queue. The receipt is kept; read the pull request before acting on it.
+gh could not confirm an account (gh exited \0); if the token was rejected, run gh auth login -h github.com as \0
+gh is authenticated as '\0', not \0
+this profile declares no PROD_GLOBS, so nothing can say\n  whether production code moved since the receipt. Set it in profile.env, for example:\n    PROD_GLOBS="bin/* lib/* scripts/* .github/*"
+no verification receipt for #\0. Prove the guard bites, then: maintainer-merge receipt \0 <sha> '<proof>'
+receipt for #\0 is not readable JSON
+the receipt for #\0 carries no signature, so it was not written by\n  `maintainer-merge verify`. A receipt that anything can write proves nothing.\n  Run: maintainer-merge verify \0 <head> <test> <mutation>
+the receipt for #\0 does not match its signature: it was edited\n  after it was written, or written by something other than the gate.
+the receipt at \0 was earned for #\0, not #\0.\n  It carries a valid signature because the signature covers the receipt's\n  bytes and those bytes are unchanged; the filename is not signed. Run\n  `maintainer-merge verify \0 <head> <test> <mutation>` and earn one for\n  this pull request.
+the receipt for #\0 is '\0', not 'observed'. An unattended run merges\n  only on a receipt `maintainer-merge verify` produced by watching the\n  mutation fail, or `verify-deps` for a pure dependency bump, or\n  `verify-workflows` for a workflow change of comments and pins.
+#\0: I could not read the changed files, so I cannot tell whether the\n  receipt covers them. Refusing rather than merging on a question I did not ask.
+#\0: the changed file list came back empty, which is not an answer.
+the receipt for #\0 was earned by: \0\n  Those suites do not run all of the production code this merge would land, so\n  the receipt proves less than the merge claims. Prove the rest:\n    maintainer-merge verify-part \0 \0 <test> <mutation> <suite>
+#\0: I could not read the changed files, so I cannot tell whether the\n  receipt covers them. Refusing rather than merging on a question I did not ask.
+the changed files of #\0 name \0 twice, so the pages overlapped and a file may be missing. Refusing.
+the changed files of #\0 came back incomplete (read \0, GitHub counts \0; it lists at most 3000), so I cannot tell which are workflow files. Refusing.
+#\0: I could not read the changed files, so I cannot tell whether the\n  receipt covers them. Refusing rather than merging on a question I did not ask.
+#\0 changes \0, a path that is not plain printable ASCII, so I will not name it to a suite. Refusing.
+the receipt for #\0 is a workflow receipt, and #\0 changes no file under .github/workflows/. It proves nothing about this diff.
+PROD_GLOBS does not name \0, so a push after the workflow receipt could change it\n  unseen. Add .github/* to PROD_GLOBS in the profile.
+cannot fetch #\0
+production code changed since the verified head \0:\n\0\n  The receipt no longer describes this tree. Re-verify and record a new one.
+could not read whether #\0 is a draft or carries the \0 label, so I will not \0 a pull request of yours on it
+could not read the base branch of #\0, so I cannot tell how many approving reviews it requires and will not \0 it
+could not read the branch protection of \0, so I cannot tell how many approving reviews it requires and will not \0 #\0:\n  \0
+could not read the rules of \0, so I cannot tell how many approving reviews they require and will not \0 #\0:\n  \0
+RESERVED_PATHS names no path, so I cannot tell which paths the maintainer keeps and will not \0 #\0 past the \0 approving review(s) \0 requires. List them in profile.env.
+could not read #\0 from GitHub, so I cannot tell which paths it changes and will not \0 it
+the head of #\0 is not \0 any more (GitHub says \0), so the files I read may describe another commit, and I will not \0 it
+could not read the changed files of #\0, so I cannot tell which paths it changes and will not \0 it
+the changed files of #\0 name \0 twice, so the pages overlapped and a file may be missing, and I will not \0 it
+the changed files of #\0 came back incomplete (read \0, GitHub counts \0; it lists at most 3000), so I cannot tell which paths it changes and will not \0 it
+could not read the changed files of #\0, so I cannot tell which paths it changes and will not \0 it
+could not read #\0 from GitHub, so I cannot tell which paths it changes and will not \0 it
+the head of #\0 is not \0 any more (GitHub says \0), so the files I read may describe another commit, and I will not \0 it
+\0 has no standing approval of #\0 at \0. An approval of an older head, somebody else's approval, or a later change request does not count.
+could not read the reviews of #\0, so I cannot say \0 approved \0. Refusing.
+could not read the reviews of #\0, so I cannot tell whether a review at \0 asks for changes, and will not \0 it
+could not read the reviews of #\0, so I cannot tell whether a review at \0 asks for changes, and will not \0 it
+could not read the branch of #\0, so I cannot tell who pushed to it and will not \0 it
+could not read who pushed to the branch of #\0 up to \0, so I will not \0 it
+could not read whether \0 is an admin of \0, so I will not \0 #\0 past the \0 approving review(s) \0 requires
+could not read whether the branch protection of \0 exempts admins, so I will not \0 #\0 past its \0 approving review(s)
+could not read ruleset \0 of \0, so I cannot tell whether it exempts \0 and will not \0 #\0:\n  \0
+could not read the id of \0, so I cannot tell whether ruleset \0 lists it as a bypass actor and will not \0 #\0
+\0 names no required check, so --admin would merge #\0 with nothing proven at \0
+could not read the check runs of \0, and --admin would merge #\0 past any required check nobody read:\n  \0
+could not read the commit statuses of \0, and --admin would merge #\0 past any required check nobody read:\n  \0
+could not read the commit statuses of \0, and --admin would merge #\0 past any required check nobody read:\n  \0
+could not read the check runs of \0, and --admin would merge #\0 past any required check nobody read:\n  \0
+#\0: the required check '\0' has not reported at \0, and --admin would merge past it
+#\0: the required check '\0' is still running at \0, and --admin would merge past it
+#\0: the required check '\0' ended '\0' at \0, and --admin would merge past it
+could not read the check runs of \0, and --admin would merge #\0 past any required check nobody read:\n  \0
+an unattended run may not assert a receipt.\n  Only `maintainer-merge verify` earns one, because only it observes the\n  mutation. If this pull request cannot be mutation-proven, say so in the report\n  and leave the merge to a human.
+head sha looks truncated: \0
+could not record the receipt (is '\0' a pull request number?)
+could not ask GitHub whether \0 has a branch named \0, so the pin is unverified:\n\n\0
+the pin comment is not a branch: \0 names '\0', and GitHub\n  answers \0 for refs/heads/\0. A name that resolves to another ref\n  is how a pin to a pull request's head passes as a branch.
+could not ask GitHub whether \0 \0 is on \0, so the pin is unverified:\n\n\0
+the pin comment is not true: \0 is pinned to \0,\n  which is not reachable from \0 in \0 (compare says '\0'). A\n  branch pin off its branch is a commit nobody on that branch published.
+could not ask GitHub for the tag \0 in \0, so the pin is unverified:\n\n\0
+the pin comment is not a tag: \0 names '\0', and GitHub\n  answers \0 for refs/tags/\0. A name that resolves to another\n  ref is how a pin to a pull request's head passes as a release.
+the tag \0 in \0 is nested more than 4 tag objects deep\n  without reaching a commit, so the pin is unverified.
+could not read the tag object \0 behind \0 \0, so the pin is unverified:\n\n\0
+the tag \0 in \0 points at a \0, not a commit,\n  so no pin can be on it.
+the pin comment is not true: \0 is pinned to\n  \0 and \0 \0 is \0. A pin whose comment names a\n  version it is not on is the shape a supply-chain swap hides in.
+head sha looks truncated: \0
+no dependency classifier at \0; run ./install.sh
+could not read the head of #\0
+could not read the head of #\0
+#\0 is at \0, not \0. It moved while you were reading it.
+could not read the diff for #\0:\n\n\0
+the diff for #\0 is empty, so nothing was classified
+the dependency classifier ran past \0s on #\0, so nothing was classified
+#\0 is not a pure dependency bump, so it needs a real receipt:\n\n\0
+could not read the action pins out of the classifier verdict
+could not read the base images out of the classifier verdict
+could not count the action pins the classifier declared
+could not count the base images the classifier declared
+could not read the pip packages out of the classifier verdict
+could not count the pip packages the classifier declared
+the classifier declared \0 action pin(s) and \0\n  were verified. A receipt is a claim about all of them, so this one is not\n  written. Nothing here says the bump is bad; it says the check did not run.
+no image resolver at \0; run ./install.sh
+could not ask the registry what \0:\0 is,\n  so the pin is unverified:\n\n\0
+the base image pin is not the tag it claims: \0:\0\n  resolves to \0 and the Dockerfile pins \0. A digest\n  that is not the one its tag names is the shape a base-image swap hides in.
+the classifier declared \0 base image(s) and\n  \0 were verified. No receipt written: the check did not run.
+no PyPI verifier at \0; run ./install.sh
+could not confirm \0==\0 against PyPI,\n  so the pin is unverified:\n\n\0
+the classifier declared \0 pip package(s) and\n  \0 were verified. No receipt written: the check did not run.
+could not read the pip files out of the classifier verdict
+no whole-file pip check at \0; run ./install.sh
+could not read the base branch of #\0
+could not read the base branch of #\0
+could not ask GitHub for the merge base of #\0
+GitHub gave no merge base for #\0: '\0'
+the requirements path '\0' is not a plain path, so it is not put in an API URL
+could not read \0 at the merge base \0
+could not read \0 at the head \0
+\0, read whole the way pip reads it, is not a version bump:\n\n\0
+could not read the pip packages for \0 out of the verdict
+could not read the whole-file answer for \0
+the diff and the whole file disagree about \0:\n  diff:  \0\n  files: \0\n  A bump the two readings describe differently is not one this gate can vouch for.
+could not record the dependency receipt
+this profile declares no verify.d/ suites; see docs/verifying.md
+no suite '\0' in \0
+the '\0' suite does not cover every changed path:\n\0\n  A receipt from a suite that does not run the changed code proves nothing.
+no single suite in \0 covers every changed path:\n\0\n\n  Suites that would cover the rest between them: \0.\n  Paths no suite covers at all: \0.\n\n  A receipt written by a suite that does not run the changed code proves\n  nothing, so this refuses rather than picking the closest suite. Add a suite\n  for the uncovered paths, or split the pull request along suite lines.
+the test filter may hold only letters, digits and _ . : / - and spaces, and may not start with -: '\0'
+head sha looks truncated: \0
+no container runtime; install podman or docker. No container, no receipt.
+cannot open the verify lock for #\0
+another verify of #\0 is already running in this state directory.\n  One actor per action, and this one builds the whole workspace twice. Wait for\n  it, or remove \0/.verify-\0.lock if you are sure nothing else is\n  running.
+could not read the changed files for #\0
+this profile declares no verify.d/ suites; see docs/verifying.md
+verify-part needs the suite named, because a part cannot be inferred:\n    maintainer-merge verify-part \0 <sha> <test> <mutation> <suite>\n  Suites here: \0
+no suite '\0' in \0
+the '\0' suite runs none of the production paths #\0 changes, so\n  proving it bites here adds nothing a merge re-checks. Name the suite that\n  runs the code you mean to prove.
+the '\0' suite needs \0, and this machine has \0
+the suite scratch is inside the extracted tree
+cannot fetch #\0
+head is \0, not the \0 you named
+cannot extract #\0; nothing was verified
+the tree for #\0 contains symlink(s) pointing outside itself, and the\n  mutation step runs on the host:\n\0\n  Refusing. Review this by reading.
+the dependency fetch was refused before it got a network:\n\n\0
+the dependency fetch failed. That is my container's network or a\n  lockfile that does not match the manifests, not the pull request's test:\n\n\0
+the unmutated run was KILLED (exit \0), so it never reached a verdict.\n\n  That is my container hitting its memory cap or its timeout, not #\0. Raise\n  MAINTAINER_VERIFY_MEMORY or lower MAINTAINER_CARGO_JOBS and run it again.\n  Do NOT report the contributor as failing their own test.
+the unmutated test failed on my suite environment, not the pull request.\n\n  the line that says so:\n\0\n\n  the last of the run:\n\0\n\n  That is a missing binary or an unexecutable path inside the verify\n  container, so it says nothing about #\0. Fix the suite in\n  profiles/*/verify.d/ (suite_image, suite_needs, the mount flags) and run\n  this again. Do NOT report the contributor as failing their own test.
+the test does not pass unmutated (rc=\0); nothing to prove yet\n\0
+'\0' produced no evidence it ran anything; a vacuous pass proves nothing\n\0
+mutation failed to apply, or used a sandboxed sed command (e/w/r are refused)
+the mutation changed nothing, so this run says nothing about the guard.\n\n  sed matched no line in any file this suite mutates:\n    \0\n  Either the expression matches nothing, or the file it targets is outside that\n  list. Re-run with a mutation that lands inside it. This is not a verdict about\n  #\0.
+the mutation landed only outside production code, so this run says\n  nothing about the guard.\n\n  changed by the mutation:\n\0\n  none of which matches this profile's PROD_GLOBS:\n    \0\n\n  A mutation inside a test proves the test notices its own edit. The receipt is\n  a claim about the production code the test is supposed to hold, so break that\n  instead and watch '\0' go red. No receipt written.
+the mutation landed on production code this pull request did not change, so this\n  run says nothing about the change.\n\n  changed by the mutation:\n\0\n  production files this pull request changed:\n\0\n\n  Break one of the files the pull request changed and watch '\0' go red.\n  No receipt written.
+THE GUARD DOES NOT BITE: '\0' still passes with the mutation applied.\n  This is the defect the gate exists for. No receipt written.
+the mutated run was KILLED (exit \0), so nothing was proved.\n\n  A killed container is not a guard biting. Raise MAINTAINER_VERIFY_MEMORY or\n  lower MAINTAINER_CARGO_JOBS and run it again. No receipt written.
+a receipt for #\0 already exists at this head and its signature does\n  not check out (code \0). Refusing to fold a new proof into it and re-seal\n  it, because the seal is the only reason merge believes what it says. Delete\n  \0/\0.json and prove each part again.
+no receipt for #\0
+cannot open the merge lock for #\0
+another merge of #\0 is already running in this state directory.\n  One watcher per action. If you are sure nothing else is merging, remove\n  \0/.merge-\0.lock and try again.
+could not read the head commit of #\0; refusing to merge without a head to pin it to
+the head commit of #\0 came back as '\0', which is not a commit id; refusing to merge without a head to pin it to
+#\0 reviewDecision is '\0', not APPROVED
+#\0: I could not read which issues this closes:\n\n  \0\n\n  A pull request that closes nothing and a question that could not be asked\n  produce the same empty answer here, and one of them means every claim check\n  below inspects nothing. Refusing instead.
+#\0: I could not read who opened this pull request:\n\n  \0\n\n  Every claim check below compares against that name, and comparing against an\n  empty one matches nobody and blocks nothing. Refusing instead.
+#\0 closes #\0 and I could not read who was pointed at it:\n\n  no `maintainer` helper beside \0 or on PATH\n\n  That question decides whether merging this takes somebody's work away.\n  Install the agent (./install.sh) or put `maintainer` on PATH, then retry.
+#\0 closes #\0 and I could not read who was pointed at it:\n\n  \0\n\n  That question decides whether merging this takes somebody's work away, so\n  the gate refuses rather than assuming the answer is nobody.
+#\0 closes #\0, and \0 was pointed at #\0\n  by the maintainer and has not been released from it. \0 was not.\n\n  Somebody was told that issue was theirs, in public, where other contributors\n  read it and stayed off it. Merging this spends their evening. Talk to both\n  before it lands, and if the offer is genuinely stale release it on the thread\n  first: a release comment has to @mention them and carry the release marker,\n  or nothing but a human can see it.
+#\0 closes #\0 and I could not read its labels:\n\n  \0\n\n  The '\0' label is how this project records that somebody was\n  promised an issue, so a merge decided without reading it is decided blind.
+#\0 closes #\0 and I could not read who it is assigned to:\n\n  \0\n\n  An unread assignee list and an empty one are the same string here, and one of\n  them means somebody's name is on this issue and I cannot see it.
+#\0 closes #\0, which carries the '\0' label and is\n  assigned to \0, not to \0.\n\n  Merging this takes their work away. Talk to both before it lands, and if the\n  assignment is stale, unassign it on the thread first so the record matches.
+#\0 closes #\0 and I could not read who has posted there:\n\n  \0\n\n  A reserved issue with a second voice on it is the case a human has to look\n  at, and I cannot tell whether this is one.
+#\0 closes #\0, which carries the '\0' label, has no\n  assignee, and \0 also posted there besides \0.\n\n  Merging this takes their work away, and the label is public: other\n  contributors read it and stayed off the issue. Talk to both of them first.\n  If the claim is genuinely stale, release it on the thread before merging.
+#\0 is BEHIND its base; its checks describe a different tree. Update the branch and let it re-run. When it is approved and only that is missing: maintainer-merge update \0
+#\0 has conflicts (mergeStateStatus DIRTY)
+#\0 is BLOCKED: a required review or check is missing
+#\0 mergeStateStatus is '\0'; only CLEAN and HAS_HOOKS may merge
+#\0 reported no checks at all; refusing
+could not read the check list for #\0; gh returned:\n\0
+the check counts for #\0 came back as '\0'/'\0'/'\0'/'\0'/'\0'/'\0', which is not a number. Refusing.
+#\0 has \0 failing check(s)
+#\0 has \0 pending check(s)
+#\0 has \0 cancelled check(s); a cancelled check never reported a verdict. Re-run it.
+#\0 has an empty check list; an empty board is a failure, not a pass
+#\0: \0 of \0 checks are pass or skipping; the rest are in a bucket this gate does not accept
+#\0: all \0 checks were skipped, so nothing ran
+merge failed
+could not read '\0' of #\0 from GitHub, so I will not touch its branch
+the head of #\0 read as '\0', which is not a 40-hex commit; refusing to name it to GitHub
+#\0 has conflicts (mergeStateStatus DIRTY). Conflicts are never resolved by this agent; the author resolves them.
+#\0 mergeStateStatus is '\0', not BEHIND, so Update branch is not what is missing. Refusing.
+#\0 is Dependabot's. A commit of ours on its branch stops it rebasing, so use: maintainer deps rebase \0
+#\0 reviewDecision is '\0', not APPROVED. An unapproved pull request is not waiting only for Update branch.
+the head of #\0 moved after I read it (GitHub: expected_head_sha did not match). Nothing was updated. Read it again:\n\0
+GitHub refused the update of #\0, so nothing was updated:\n\0
+GitHub accepted the update of #\0, but \0 reads did not show it done (head \0, state \0): not confirmed.\n  Do not assume it worked. Read the pull request again before acting on it.
+the head sha must be 40 lower-case hex digits, not \0
+APPROVE_RUNS_DENY_GLOBS names no path, so no change would be refused; I will not approve any run. Leave the default, or list the paths to refuse.
+could not read '\0' of #\0 from GitHub, so I will not approve its runs
+the head of #\0 is \0, not \0. It moved after you read it, or you read another pull request. Nothing was approved; read it again.
+#\0 is \0, not open, so there is no run of it to approve
+#\0 comes from this repository, not from a fork, so this verb has no run of it to approve
+GitHub reports no changed file for #\0 (changed_files is 0), which is not a diff to read; it may not be computed yet. Nothing was approved.
+the changed files of #\0 name \0 twice, so the pages overlapped and a file may be missing. Nothing was approved.
+the changed files of #\0 came back incomplete (read \0, GitHub counts \0; it lists at most 3000), so I cannot say what it touches. Nothing was approved.
+could not read the changed files of #\0, so I cannot say what it touches. Nothing was approved.
+could not read the head of #\0 again after its files, so I cannot say it did not move. Nothing was approved.
+the head of #\0 moved while its files were being read (it was \0, it is \0). Nothing was approved; read it again.
+the runs at action_required for \0 came back incomplete (read \0, GitHub counts \0), so I cannot say which wait for approval. Nothing was approved.
+could not read the workflow runs of #\0 at \0, so I cannot say which wait for approval. Nothing was approved.
+a run id from GitHub read as '\0', which is not a number; refusing to name it. Nothing was approved.
+GitHub refused to approve run \0 of #\0, so it was not approved:\n\0
+GitHub accepted the approval of #\0, but \0 reads did not show runs past action_required (\0): not confirmed.\n  Do not assume CI started. Read the runs again before acting on it.
+the head sha must be 40 lower-case hex digits, not \0
+could not read '\0' of #\0 from GitHub, so I will not verify its workflows
+the head of #\0 is \0, not \0. It moved after you read it, or you read another pull request. No receipt was written; read it again.
+GitHub reports no changed file for #\0 (changed_files is 0), which is not a diff to read; it may not be computed yet. No receipt was written.
+the changed files of #\0 name \0 twice, so the pages overlapped and a file may be missing. No receipt was written.
+the changed files of #\0 came back incomplete (read \0, GitHub counts \0; it lists at most 3000), so I cannot say what it touches. No receipt was written.
+#\0 changes no file under .github/workflows/, so this verb has nothing to check. No receipt was written.
+the patch GitHub sent for \0 does not read as a unified diff, so I cannot say which lines it changes. No receipt was written.
+could not read the changed files of #\0, so I cannot say what it touches. No receipt was written.
+the workflow check declared \0 action pin(s) and \0 were verified. No receipt was written: the check did not run.
+cannot create a scratch directory for the workflow files. No receipt was written.
+could not read \0 at \0 from GitHub, so I cannot compare it with its base. No receipt was written.
+the workflow check named \0 of \0 workflow file(s) to read whole. No receipt was written: the check did not run.
+the patch GitHub sent for \0 does not match the file at the head, so I cannot rebuild the file before it. No receipt was written.
+could not compare the workflow files of #\0 with their base. No receipt was written.
+could not read the head of #\0 again after its files, so I cannot say it did not move. No receipt was written.
+the head of #\0 moved while its files were being read (it was \0, it is \0). No receipt was written; read it again.
+could not record the workflow receipt
+@@ lease_ask "
+cannot tell whether #\0 is leased, so I will not \0 it:
+cannot tell whether the merge window is free, so I will not \0 #\0:
+@@ refuse3 "$verb" "$pr" "
+another actor holds the merge window.\n  \0\n  Wait for it to expire, or have them `maintainer lease release --window`.
+it changes \0, a workflow file, and its receipt is '\0', not 'workflow'.\n  An unattended run merges a workflow change only on a receipt `maintainer-merge verify-workflows` wrote at this head.
+\0 is not a workflow file, and a workflow receipt proves only the workflow files.\n  No suite ran on it. Prove the pull request with `maintainer-merge verify`, or leave the merge to a maintainer.
+it is yours and still a draft. Mark it ready for review when it is.
+it is yours and does not carry the \0 label, which is how you say it is finished. Add the label when it is.
+it is yours, and its receipt was earned at \0, not at its head \0. A pull request of yours takes only a receipt earned at its head, so verify it again.
+it is yours, and it \0, which RESERVED_PATHS keeps for the maintainer (pattern \0)\0. The maintainer has to merge it.
+a review at \0 asks for changes. Answer that review first.
+it is yours and a review at \0 asks for changes. Answer that review first.
+it is yours, but its branch lives in another repository, where I cannot read who pushed to it. The maintainer has to merge it.
+it is yours, and \0 pushed to its branch (\0 to \0), not \0. Somebody else may have pushed to it, so the maintainer has to merge it.
+it is yours, and \0 in the \0 of \0 is a rule --admin would skip. The maintainer has to merge it.
+it is yours, \0 requires \0 approving review(s) (branch protection \0, rules \0), and \0 is not an admin of \0, so nothing exempts it. Somebody else has to approve it.
+it is yours, and the branch protection of \0 requires \0 approving review(s) and enforces them on admins too. Somebody else has to approve it.
+it is yours, and ruleset \0 requires \0 approving review(s) on \0 and lists neither the admin role nor \0 as a bypass actor. Somebody else has to approve it.
+@@ refuse3 "approve runs of" "$1" "
+could not read \0, so I cannot say what an approved fork run could hold. Nothing was approved.
+the runs below wait for approval at \0 and are not this verb's to approve:\n\0\n  A maintainer decides what to do with them.
+@@ refuse3 "approve runs of" "$pr" "
+\0 on \0 names \0, so an approved fork run could hold a secret or a write token.\n  A maintainer reads that workflow before any run is approved.
+\0 on \0 has no top-level permissions: block, so its token takes the repository default.\n  A maintainer reads that workflow before any run is approved.
+the default workflow token of \0 is write, not read (actions/permissions/workflow), so an approved fork run could hold a write token.\n  A maintainer reads that setting before any run is approved.
+this profile does not approve workflow runs (APPROVE_RUNS=0); the maintainer does
+it \0, which matches the refused pattern \0\0.\n  A maintainer reads that diff before any of its workflow code runs.
+@@ refuse3 "verify the workflows of" "$pr" "
+\0 is \0, not modified.\n  A workflow file that is added, removed, renamed or copied, or whose mode changed, goes to a maintainer.
+\0 is not a .yml or .yaml file.\n  A workflow receipt covers only those files. A maintainer reads this one.
+GitHub sent no patch for \0 (a binary file, or a diff too large to show),\n  so its lines cannot be read. A maintainer reads it.
+\0 changes no line GitHub shows, so what changed is its mode or nothing.\n  A maintainer reads it.
+\0: the \0 line \0 \0:\n    \0\n  A workflow change passes only as blank lines, whole-line comments and uses: lines\n  pinned to a tagged commit. A maintainer reads this one.
+\0: \0 \0; I read each file whole before a change counts.\n  A maintainer reads this one.
+@@ say "
+could not give back the merge window; it expires on its own:\n    \0
+the receipt is a DEPENDENCY receipt: nothing but dependency metadata\n     changed, and every action pin was checked against its tag
+the receipt is a WORKFLOW receipt: every changed workflow line is blank, a comment\n     or an action pin checked against its tag
+the receipt is ASSERTED, not observed: it records a claim a\n     human made, and nothing here checked it
+head moved \0 -> \0, \0; receipt still applies
+receipt recorded for #\0 at \0 (asserted, not observed)
+pin: \0 \0 is reachable from \0 (GitHub agrees)
+pin: \0 \0 = \0 (GitHub agrees)
+image: \0:\0 = \0 (the registry agrees)
+pip: \0==\0, \0 (PyPI agrees)
+pip file: \0 read whole at \0 and \0 (same bump as the diff)
+dependency receipt recorded for #\0 at \0 (\0 line(s), \0 pin(s), \0 image(s), \0 pip package(s) verified)
+suite: \0 (\0 under \0)
+note: could not seed a git index in the extracted tree; a test that\n  asks git what is tracked will fail for that reason and not for the code's.
+fetching what the lockfile pins (network, no build scripts, --locked)
+running '\0' unmutated
+\0 suite: evidence of \0 executed unit(s), passing unmutated
+applying the mutation and re-running
+the receipt on disk is for #\0 at \0, not this head; starting a new one
+receipt recorded for #\0 at \0 (observed: clean pass, mutated fail)
+no receipts recorded
+#\0: yours, labelled \0, and \0 requires no approving review; \0 checks pass, \0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid
+#\0: yours, labelled \0, and \0 requires \0 approving review(s), which \0 bypasses as an admin; \0 checks pass, \0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid
+#\0: approved, \0 checks pass, \0 skipped, 0 fail, 0 pending, 0 cancelled, receipt valid
+#\0: merging with --admin, the admin bypass
+enqueued #\0
+merged #\0
+#\0 closes no issue, so nothing was closed by this merge.
+  If it resolves one, close it by hand and say which commit did it.
+POST=off: every condition holds and the merge is NOT being made
+         it would take the merge window first (note: merge #\0) and release it after the merge
+         it would merge with --admin, the admin bypass
+         the base branch uses a merge queue: it would enqueue #\0 and wait up to \0 seconds for it to read MERGED
+         re-run with posting on to land it
+#\0 is \0: nothing to update
+#\0: BEHIND, yours, labelled \0, and \0 requires no approving review; receipt valid, no other lease
+#\0: BEHIND, yours, labelled \0, and \0 requires \0 approving review(s), which \0 bypasses as an admin; receipt valid, no other lease
+#\0: BEHIND, approved by \0 at \0, receipt valid, no other lease
+POST=off: every condition holds and the branch is NOT being updated
+         it would take the merge window first (note: update #\0) and keep it for the merge
+         it would run: gh api -X PUT repos/\0/pulls/\0/update-branch -f expected_head_sha=\0
+#\0 updated: new head \0 (was \0), mergeStateStatus \0
+the required checks must re-run on the new head, and `maintainer-merge merge \0` refuses until they are green
+#\0 is yours: no approval stood, so the update dismissed none
+reviewDecision is still APPROVED after the update
+reviewDecision is now '\0': the update dismissed the approval.
+The review must be re-posted at \0. That is allowed only if `git diff`, three-dot / tree-merge,
+of the verified head \0 against \0 shows no production or workflow change;
+this command approves nothing. Read the diff, then decide.
+the merge window stays with you; `maintainer-merge merge` gives it back, and it expires on its own
+#\0: fork \0, head \0, changed files read: \0, none matches a refused path
+#\0: no workflow run at \0 waits for approval; nothing was approved
+POST=off: every condition holds and no run is being approved
+         it would approve run \0: gh api -X POST repos/\0/actions/runs/\0/approve
+approved run \0 of #\0 at \0 (changed files checked: \0)
+#\0: runs approved: \0; read back, none of them is at action_required
+#\0: head \0, changed files read: \0, workflow files: \0, changed workflow lines: \0, pins to check: \0
+workflow receipt recorded for #\0 at \0 (\0 changed line(s) in \0 workflow file(s), \0 pin(s) verified against their tags)
+@@ table
+"pr": int(pr), "head": head, "kind": "dependency",
+"pr": int(pr), "head": head, "kind": "observed",
+"R1": "holds a character outside printable ASCII",
+"R2": "is not blank, a whole-line comment or a uses: line",
+"R3": "does not pin a 40-hex commit SHA",
+"R4": "has no tag comment after its SHA",
+"R5": "does not name one plain tag in its comment",
+"R6": "names an action that is not plain owner/repo[/dir] segments",
+"R7A": "does not replace a uses: line of the same action at the same indentation",
+"R7R": "is not replaced by a uses: line of the same action at the same indentation",
+"R9": "holds ${{, the start of a GitHub expression",
+"Control": "holds a control character, a Unicode line break or a replacement character",
+"Marker": "is a YAML document marker or directive",
+"Continues": "is indented past the key of the value before it, so it may go on from that value",
+"NotEntry": "is not a plain mapping entry or sequence item",
+"Quote": "holds a quoted string that does not end on its line",
+"Flow": "holds a flow collection that does not close on its line",
+"Indicator": "starts a value with an anchor, an alias, a tag or another YAML indicator",
+"ColonInValue": "holds a colon and a space inside a value",
+"Duplicate": "repeats a key of its mapping",
+"Empty": "holds no YAML content: it is empty, or only blank lines and comments",
+"Nesting": "does not line up with the levels above it",
+"Differs": "has no counterpart in the other file: only blank lines, comments outside a block scalar and the uses: of a step may change",
+"pr": int(pr), "head": head, "kind": "workflow",
+@@ update_refuse3 "$pr" "
+this branch uses a merge queue; the pull request is not BEHIND and needs no update
+the author must press Update branch; they have not allowed maintainer edits
+the author must press Update branch; GitHub did not let this account push to the head repository:\n\0
+@@ usage-printf
+*) printf 'maintainer-merge: APPROVE_RUNS must be 0 or 1, not %q\\n' "$APPROVE_RUNS" >&2; exit 64 ;;
