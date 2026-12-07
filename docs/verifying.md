@@ -44,6 +44,61 @@ diff and checks pins and image digests instead. `verify-part` proves one suite's
 share of a diff that no single suite covers, and `merge` checks that the parts
 add up to every production path.
 
+`verify-workflows <pr> <head-sha>` is the path for a change under
+`.github/workflows/` that is only blank lines, whole-line comments and action
+pins. It reads the changed files from the API's file list, reads each file
+whole at the head, and checks each pin against its tag the way `verify-deps`
+does. As with `verify-deps`, a pin moved to any valid tag of the same action
+earns a receipt, a downgrade to an older verified tag included, because the issue
+allows it: the verb checks that the tag resolves to the SHA and that the action
+stays the same, and does not check that the version goes up. Only `.yml` and
+`.yaml` files count as workflow files. Any other file under `.github/workflows/`
+(a script, say) is not covered by this receipt and exits 3, in the verb and, as a
+path beside a workflow receipt, in `merge`. No suite runs to write the receipt,
+so `merge` takes it only for a pull request whose every changed path is a
+workflow file; a doc or any other path beside the pin bump exits 3, even when a
+suite covers it.
+
+The verb reads the files with a reader written for plain workflow YAML, not with
+a YAML library. For every changed file it fetches the file at the head, rebuilds
+the file at the base from the head and the patch (a patch that does not fit the
+head exits 1), and reads both. The two files must hold the same lines, with
+three exceptions: blank lines, whole-line comments outside a block scalar, and
+the `uses:` line of a step whose action stays the same and whose ref moves to a
+40-hex SHA that names a tag in its comment, which GitHub must resolve to that
+SHA. Every other difference leaves a line with no counterpart and refuses: a
+changed value, an added, removed or moved key, a changed `${{ }}` expression, a
+comment inside a `run: |` block (it is shell), a changed indentation. The
+lines are compared in order, so a key that moves refuses even when its text is
+the same.
+
+The reader refuses a file it cannot read as plain, on either side, even when the
+change itself is a comment. The reasons, each a row of the shared case table:
+
+- a control character, a Unicode line break or a replacement character;
+- a document marker or directive (`---`, `...`, `%`), which covers a second
+  document;
+- a line that is not a mapping entry or a sequence item, or that is indented
+  past the key of the value before it and so may go on from that value;
+- an anchor, an alias, a tag, a merge key or another YAML indicator at the start
+  of a value;
+- a quoted string or a flow collection that does not end on its line;
+- a colon and a space inside a value;
+- a key repeated in one mapping;
+- a line that does not line up with the levels above it: a dedent to a column no
+  open level holds, a level deeper than a line that holds a value or a block
+  scalar header, a line of a block scalar between its column and the column of
+  its first line, a sequence item at the column of a mapping key that has a
+  value, or a mapping key at the column of a sequence item (a sequence at the
+  column of the key before it, when that key has no value, is plain YAML and
+  stays);
+- a file with no YAML content, which includes an empty answer from GitHub.
+
+A block scalar (`|` or `>`) is read as text: its lines are compared as they
+are, and a comment line inside one counts as a changed line. The refusal names
+the file, the side (base or head), the line and the reason, and exits 3. A
+`uses:` pin bump that passes the comparison still goes through the tag check.
+
 ## A suite
 
 A profile's `verify.d/<name>.sh` is sourced by the gate and defines functions.

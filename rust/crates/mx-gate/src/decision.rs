@@ -233,7 +233,7 @@ pub enum GateDecision {
     ///   only on a receipt \`maintainer-merge verify\` produced by watching the
     ///   mutation fail, or \`verify-deps\` for a pure dependency bump."
     #[error(
-        "the receipt for #{pr} is '{kind}', not 'observed'. An unattended run merges\n  only on a receipt `maintainer-merge verify` produced by watching the\n  mutation fail, or `verify-deps` for a pure dependency bump."
+        "the receipt for #{pr} is '{kind}', not 'observed'. An unattended run merges\n  only on a receipt `maintainer-merge verify` produced by watching the\n  mutation fail, or `verify-deps` for a pure dependency bump, or\n  `verify-workflows` for a workflow change of comments and pins."
     )]
     ReceiptNotObserved { pr: PrNumber, kind: String },
 
@@ -820,7 +820,7 @@ pub(crate) mod tests {
             // receipt_check, unattended and asserted
             (
                 GateDecision::ReceiptNotObserved { pr: pr(), kind: "asserted".into() },
-                "the receipt for #7 is 'asserted', not 'observed'. An unattended run merges\n  only on a receipt `maintainer-merge verify` produced by watching the\n  mutation fail, or `verify-deps` for a pure dependency bump.".into(),
+                "the receipt for #7 is 'asserted', not 'observed'. An unattended run merges\n  only on a receipt `maintainer-merge verify` produced by watching the\n  mutation fail, or `verify-deps` for a pure dependency bump, or\n  `verify-workflows` for a workflow change of comments and pins.".into(),
             ),
             // receipt_covers: the files could not be read
             (
@@ -1203,6 +1203,7 @@ pub(crate) mod tests {
         all.extend(crate::update::samples().into_iter().map(|(_, text)| text));
         all.extend(crate::own::samples().into_iter().map(|(_, text)| text));
         all.extend(crate::approve::samples().into_iter().map(|(_, text)| text));
+        all.extend(crate::workflows::samples().into_iter().map(|(_, text)| text));
         all.extend(crate::verify::samples().into_iter().map(|(_, text)| text));
         all.extend(crate::progress::samples().into_iter().map(|(_, text)| text));
         all.extend(crate::deps::refusal_texts());
@@ -1271,6 +1272,12 @@ pub(crate) mod tests {
             "no receipt key at",
             "is not a number",
             "a bash 4 array",
+            // verify-workflows: the bash reads the files whole in a second python run, from files in a
+            // directory it makes; the Rust gate holds the files in memory and has no second run whose count
+            // or failure could differ.
+            "cannot create a scratch directory for the workflow files",
+            "workflow file(s) to read whole",
+            "could not compare the workflow files of #",
         ];
         let mut missing = Vec::new();
         for literal in &literals {

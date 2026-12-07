@@ -1233,7 +1233,7 @@ out="$(zenv bash "$root/bin/maintainer-repo" fixup '12; rm -rf x' 2>&1)"; rc=$?
 zrepo
 
 # --- the prompts, the defaults and the docs agree with the code ----------------
-for zp in sysknife magent _template; do
+for zp in sysknife magent mojo-dllm _template; do
     zf_prompt="$root/profiles/$zp/prompts/review.md"
     grep -q 'maintainer: fixup-items v1 head=' "$zf_prompt" && grep -q '`maintainer stalled`' "$zf_prompt" \
         && grep -q 'maintainer-repo fixup <pr> --dry-run' "$zf_prompt" \
@@ -1241,20 +1241,33 @@ for zp in sysknife magent _template; do
         || bad "$zp: its review prompt lacks the fixup marker or the stalled/fixup steps"
 done
 # The marker the prompts show must be one the parser accepts, or every review
-# written from them is substantive and the whole path is dead.
-python3 -B - "$root" <<'PYEOF' && ok "the marker example in the prompts parses, kinds and all" || bad "the prompts' marker example is rejected by the parser"
+# written from them is substantive and the whole path is dead. It must also name only
+# kinds the profile can finish: a profile with no FIXUP_COUNT_CMD gets a refusal for
+# test-count from `maintainer-repo fixup`, so its prompt shows rebase and doc-line and
+# says why a count is not offered (profiles/magent and profiles/mojo-dllm).
+python3 -B - "$root" <<'PYEOF' && ok "the marker example in the prompts parses, and offers only the kinds its profile can finish (4 profiles)" || bad "the prompts' marker example is rejected by the parser, or offers a kind its profile cannot finish"
 import importlib.machinery, importlib.util, re, sys
 root = sys.argv[1]
 sys.argv = ["maintainer", "--help"]
 loader = importlib.machinery.SourceFileLoader("m", root + "/bin/maintainer")
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("m", loader))
 loader.exec_module(m)
-for prof in ("sysknife", "magent", "_template"):
+ran = 0
+for prof in ("sysknife", "magent", "mojo-dllm", "_template"):
     t = open(f"{root}/profiles/{prof}/prompts/review.md").read()
     line = next(l for l in t.splitlines() if l.startswith("    <!-- maintainer: fixup-items v1"))
     line = line.strip().replace("<the 40-hex head you reviewed>", "a" * 40)
     head, items = m._fixup_items("Words.\n\n" + line)
-    assert head == "a" * 40 and [k for k, _ in items] == ["rebase", "test-count"], (prof, items)
+    env = open(f"{root}/profiles/{prof}/profile.env").read()
+    counts = any(l.startswith("FIXUP_COUNT_CMD=") for l in env.splitlines())
+    want = ["rebase", "test-count"] if prof in ("sysknife", "_template") else ["rebase", "doc-line"]
+    assert head == "a" * 40 and [k for k, _ in items] == want, (prof, items)
+    # magent and mojo-dllm declare no FIXUP_COUNT_CMD. If one ever does, its prompt has to be
+    # revisited, so the test fails until the example and the sentence about counts change with it.
+    if prof in ("magent", "mojo-dllm"):
+        assert not counts, (prof, "sets FIXUP_COUNT_CMD: say how a count is finished in its review prompt")
+    ran += 1
+assert ran == 4, ran
 PYEOF
 for zk in FIXUP_QUIET_DAYS FIXUP_NOTICE_DAYS FIXUP_MAX_LINES; do
     if sc_case 1; then

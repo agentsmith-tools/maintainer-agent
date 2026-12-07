@@ -223,7 +223,7 @@ check "no code line of a prompt is denied by its profile's live wall ($(grep '^d
     "$(sed -n 's/^code_lines=[0-9]* denied=\([0-9]*\)$/\1/p' <<<"$denied")" "0"
 
 echo "== every profile's rendered wall denies every write route and allows every control =="
-want_verdicts=13280   # pinned: the table grows only on purpose
+want_verdicts=13284   # pinned: the table grows only on purpose
 for wp_name in _template magent mojo-dllm sysknife; do
     out="$(python3 -B "$wp" "$root/profiles/$wp_name" /home/fakeuser 2>&1)"; rc=$?
     check "$wp_name: the wall probe exits 0 (${out%%$'\n'*})" "$rc" "0"

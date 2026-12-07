@@ -5,23 +5,24 @@ other profile, including this one.
 
 ## What this repository is
 
-A private repository with one maintainer, no CI, and a pre-commit hook that runs
-four gates. It has no users other than Vladimir, and one deployment: the timers
-on this machine that maintain `lacs-project/sysknife`.
+A public repository with two maintainers, a pre-commit hook that runs four gates, and
+CI that runs them again on every push and pull request, including a fork's. It takes
+pull requests from outside contributors. Its deployments are the maintainer's timers,
+one per profile in `profiles/`.
 
 Treat that as raising the bar rather than lowering it. A defect here reaches
-another project's contributors through an agent posting in Vladimir's name.
+other projects' contributors through an agent posting in Vladimir's name.
 
 ## You may run this repository's own gates
 
 The doctrine below tells you never to execute contributor code on this host, and
 to screen a pull request before building it. That rule is about code arriving
-from strangers. This repository has no outside contributors and no open pull
-requests: everything on `main` is Vladimir's own, already committed, and the
-gates are four scripts he runs himself before every commit. Run them.
+from strangers. What is on `main` was committed by a maintainer or merged after a
+review, and the gates are four scripts a maintainer runs before every commit. Run
+them on `main`.
 
-The screen still applies the moment anything arrives from outside. Today nothing
-has.
+Never run them on a pull request's tree. The screen applies to every pull request
+from outside, and the review prompt says how the gate proves one.
 
 ## Who authorised this
 

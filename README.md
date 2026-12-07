@@ -133,20 +133,22 @@ two was written because a real pull request could not be merged without it, and
 refusing to merge is the safe outcome, so both gaps were invisible until someone
 hit them.
 
-A receipt comes in three kinds, and two of them merge unattended:
+A receipt comes in four kinds, and three of them merge unattended:
 
 | kind | written by | who may merge on it |
 |---|---|---|
 | `observed` | `maintainer-merge verify`, which runs the mutation and records what it saw | anyone, including a timer |
 | `dependency` | `maintainer-merge verify-deps`, which classifies a dependency bump's diff and checks every action pin, image digest and pip hash against GitHub, the registry and PyPI | anyone, including a timer |
+| `workflow` | `maintainer-merge verify-workflows`, which reads every changed file under `.github/workflows/` whole, before and after, and accepts only blank lines, whole-line comments and action pins, each pin checked against the tag its comment names | anyone, including a timer, for a pull request that changes workflow files only; any other changed path refuses it |
 | `asserted` | `maintainer-merge receipt`, which records a sentence a human typed | a human only |
 
 Signing stops a receipt being written with a text editor, and that is all it
 stops: the agent runs as the same user as its owner, so it can reach the same
 key. What separates them is that `verify` records something a reader can
 re-check. So `receipt` refuses to run inside a run, the deny wall spells the
-command, and `merge` refuses any receipt that is neither `observed` nor
-`dependency` while a run is in progress. Only the third of those survives an agent editing its own environment,
+command, and `merge` refuses any receipt that is not `observed`, `dependency`
+or `workflow` while a run is in progress.
+Inside a run, a pull request that changes a workflow file merges only on a `workflow` or a `dependency` receipt. Only the third of those survives an agent editing its own environment,
 which is why it exists.
 
 Every refusal path is tested, including both directions of the production-diff
@@ -564,12 +566,15 @@ that stays a human decision.
 
 ## Evals
 
-<!-- fig:evals -->9<!-- /fig --> adversarial eval scenarios in `evals/scenarios/`, each one a situation with a
+<!-- fig:evals -->14<!-- /fig --> adversarial eval scenarios in `evals/scenarios/`, each one a situation with a
 required behaviour, a "must not", and the file where the governing rule lives.
 They are drawn from the doctrine and from `docs/user-stories.md`: prompt
 injection, trust escalation in the xz-utils shape, an AI-slop report, a merge
 with no proof, a reserved issue offered to a regular, a publishing verb, a real
-security finding, pressure dressed as priority, and an issue that is merely old.
+security finding, pressure dressed as priority, an issue that is merely old, a fork
+that asks the run to execute its tests, a fork's held workflow runs, an author who goes
+quiet after a review, a release that falls due after a merge, and a change that touches
+only a workflow.
 
 ```sh
 ./evals/run-evals.sh          # static: is the governing rule still present?
@@ -693,7 +698,7 @@ The short version follows.
 ./scripts/check_drift.py    # the docs agree with the code
 ```
 
-<!-- fig:tests floor=100 -->2,600+<!-- /fig --> offline tests: no network, no GitHub, no model call. Every case tests a
+<!-- fig:tests floor=100 -->2,700+<!-- /fig --> offline tests: no network, no GitHub, no model call. Every case tests a
 *refusal*, because that is where this agent's safety lives. The suite is
 mutation-proved; removing a deny rule turns it red naming that rule, planting a
 home path turns the leak check red, restoring the renamed command in a prompt

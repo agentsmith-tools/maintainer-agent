@@ -181,18 +181,19 @@ pub(crate) fn shell_quote(word: &str) -> String {
     out
 }
 
-/// `${N:?name}`: bash names its own file and the line of the read (bash 1200, 1259, 2036, 2577, 3010
-/// and 3378), so the Rust program does the same with the line of each. A change that moves those
+/// `${N:?name}`: bash names its own file and the line of the read (bash 1260, 1395, 2106, 2647, 3081, 3450
+/// and 4263), so the Rust program does the same with the line of each. A change that moves those
 /// lines of `bin/maintainer-merge` moves these numbers, and the test below, which reads them from
 /// the bash gate, fails until they move too.
 fn missing_argument(argv0: &str, args: &[String], position: u8, name: &str) -> Exit {
     let line = match args.first().map(String::as_str) {
-        Some("receipt") => 1200,
-        Some("verify-deps") => 1259,
-        Some("verify" | "verify-part") => 2036,
-        Some("merge") => 2577,
-        Some("approve-runs") => 3378,
-        _ => 3010,
+        Some("receipt") => 1260,
+        Some("verify-deps") => 1395,
+        Some("verify" | "verify-part") => 2106,
+        Some("merge") => 2647,
+        Some("approve-runs") => 3450,
+        Some("verify-workflows") => 4263,
+        _ => 3081,
     };
     Exit { code: 1, stderr: format!("{argv0}: line {line}: {position}: {name}\n") }
 }
@@ -531,6 +532,18 @@ fn run_inner(
             verify: &settings,
         },
     );
+    if let Command::VerifyWorkflows { pr, sha } = &command {
+        // The tags are asked the way `verify-deps` asks them: `gh` with the credentials, through the
+        // same adapter, so a pin is checked one way.
+        let mut net_env = child_env(vars);
+        net_env.extend(
+            TOKENS.iter().filter_map(|n| vars.get(*n).map(|v| ((*n).to_string(), v.clone()))),
+        );
+        let net_proc = RealProc::new(search_path, net_env);
+        let net = crate::deps::RealNet::new(&net_proc, PathBuf::new(), PathBuf::new());
+        gate.verify_workflows(pr, sha, &net)?;
+        return Ok(0);
+    }
     let printed = gate.run(command)?;
     drop(std::io::stdout().write_all(&printed.stdout));
     drop(std::io::stderr().write_all(printed.stderr.as_bytes()));
@@ -684,6 +697,7 @@ mod tests {
             ("merge", "cmd_merge"),
             ("update", "cmd_update"),
             ("approve-runs", "cmd_approve_runs"),
+            ("verify-workflows", "cmd_verify_workflows"),
         ] {
             assert_eq!(
                 line(sub),

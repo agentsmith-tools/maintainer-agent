@@ -548,7 +548,7 @@ out="$(HOME="$mgcopy" PATH="/usr/bin:/bin" MAINTAINER_STATE="$lsd" MAINTAINER_AC
     || bad "merge passed the lease gate with no helper (rc=$rc): $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-140)"
 rm -f "$lsd/leases/pr-3"[1-4].json "$stub_dir/gh"
 # The prompts carry the rule, because the agent reads them and never the code.
-for f in lib/preamble-core.md profiles/sysknife/prompts/review.md profiles/_template/prompts/review.md; do
+for f in lib/preamble-core.md profiles/sysknife/prompts/review.md profiles/magent/prompts/review.md profiles/mojo-dllm/prompts/review.md profiles/_template/prompts/review.md; do
     grep -q 'maintainer lease check <pr>' "$root/$f" && grep -qi 'skip' "$root/$f" \
         && ok "$f tells a review to check the lease and skip a leased PR" \
         || bad "$f does not tell a review to run 'maintainer lease check <pr>'"
@@ -602,6 +602,10 @@ case "$*" in
       : > "$D/put-done"; echo '{"message":"Updating pull request branch."}'; exit 0 ;;
   *"/reviews"*) cat "$D/reviews"; exit 0 ;;
   *"/rules/branches/"*) cat "$D/rules"; exit "$(cat "$D/rules-rc" 2>/dev/null || echo 0)" ;;
+  # The REST read of the pull request and its file list: inside a run, `merge` and `update` ask
+  # which files change, to know whether one is a workflow file (issue 330).
+  *"api --paginate repos/"*"/files?"*) cat "$D/files"; exit 0 ;;
+  *"api repos/"*"/pulls/"*) cat "$D/pull"; exit 0 ;;
   *"pr checks"*) cat "$D/checks"; exit 0 ;;
   *"pr merge"*)
       cp "${WN_STATE:?}/leases/window.json" "$D/window-at-merge.json" 2>/dev/null
@@ -654,6 +658,9 @@ wn_reset() {  # no window, no receipts, and a pull request that is BEHIND, appro
     echo APPROVED > "$wn/d/f.reviewDecision"; : > "$wn/d/f.closingIssuesReferences"
     echo main > "$wn/d/f.baseRefName"; printf 'deletion\nnon_fast_forward\n' > "$wn/d/rules"
     echo '[{"name":"rust","bucket":"pass"}]' > "$wn/d/checks"
+    printf '{"state":"open","changed_files":1,"head":{"sha":"%s","repo":{"full_name":"contrib/r"}},"base":{"repo":{"full_name":"o/r"}}}\n' \
+        "$wn_head" > "$wn/d/pull"
+    echo '[{"filename":"crates/x/src/lib.rs","status":"modified","patch":"@@ -1 +1 @@\n-a\n+b"}]' > "$wn/d/files"
     : > "$wn/d/calls"
     local n; for n in 7 8 9; do wn_pr "$n"; done
 }
@@ -983,7 +990,7 @@ out="$(rvw -- 7)"
 grep -qi 'not leased' <<<"$out" && ! grep -q 'gone' <<<"$out" && ok "an expired lease is reported as free" || bad "an expired lease was reported as held: $out"
 rm -f "$lsd/leases/pr-7.json"
 rm -f "$stub_dir/gh"
-for f in profiles/sysknife/prompts/review.md profiles/_template/prompts/review.md; do
+for f in profiles/sysknife/prompts/review.md profiles/magent/prompts/review.md profiles/mojo-dllm/prompts/review.md profiles/_template/prompts/review.md; do
     grep -q 'maintainer reviewed <pr>' "$root/$f" \
         && ok "$f uses 'maintainer reviewed' instead of a hand-built activity loop" \
         || bad "$f does not point the review at 'maintainer reviewed <pr>'"
@@ -1464,7 +1471,7 @@ for pdj in "$root"/profiles/*/deny.json; do
         && bad "$pn: the wall denies the maintainer helper, so deps rebase is unreachable" \
         || ok "$pn: the wall leaves maintainer deps rebase reachable, and that is the only new path"
 done
-for f in profiles/sysknife/prompts/review.md profiles/magent/prompts/review.md profiles/_template/prompts/review.md; do
+for f in profiles/sysknife/prompts/review.md profiles/magent/prompts/review.md profiles/mojo-dllm/prompts/review.md profiles/_template/prompts/review.md; do
     txt="$(cat "$root/$f")"
     grep -qE '^## ([0-9]+\. )?Dependabot pull requests' <<<"$txt" && grep -q 'maintainer deps rebase' <<<"$txt" \
       && grep -q 'maintainer-merge verify-deps' <<<"$txt" && grep -q -- '--approve' <<<"$txt" \
