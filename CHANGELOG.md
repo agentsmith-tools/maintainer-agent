@@ -42,16 +42,16 @@ middle digit.
 ### Added
 
 - **Host limits for scheduled runs: one run at a time, a disk floor, and timers written from the profiles.** ([#361](https://github.com/agentsmith-tools/maintainer-agent/issues/361))
-  On 2026-11-30 the laptop woke and seven units started in the same second. The per-profile lock held tasks of
-  one profile apart and let three profiles run model sessions and container verifies side by side; their memory
-  peaks added up to 25.3 GiB, all of the 25.3 GiB the machine reported as available. `lib/run.sh` now takes a
+  The per-profile lock held tasks of one profile apart and let three profiles run model sessions and container
+  verifies side by side; their memory peaks can add up to all of the 25.3 GiB the machine reports as available. `lib/run.sh` now takes a
   host slot after the profile lock: `HOST_MAX_RUNS` slot files under the runtime directory, held on descriptor 8 until the run
   ends, which the agent inherits as it inherits the profile lock. A run that finds every slot busy waits on one
   and exits 75 when `LOCK_WAIT` is spent; that wait draws on the same `LOCK_WAIT` budget as the profile lock,
   so both fit inside the unit's `TimeoutStartSec`. Before it starts, a run reads the free space of the state
   directory, the podman storage and `TMPDIR`. Below `MIN_FREE_GIB` it exits 75 and names the mount; a `df`
   that fails or prints nothing usable refuses with exit 1. A `HOST_MAX_RUNS`, `MIN_FREE_GIB` or
-  `CATCHUP_SPREAD_SECONDS` that is not a number refuses the run and names the key. Each `profile.env` states
+  `CATCHUP_SPREAD_SECONDS` that is not a number refuses the run and names the key, and a `MIN_FREE_GIB` above
+  999999 refuses with exit 64. Each `profile.env` states
   the three values with a `# reason:` line and the measurement behind it (journal memory peaks of 77 runs,
   `free`, `du`, `podman images`).
   The cadence gate compares seconds and gives a firing the timer's own jitter (`RandomizedDelaySec` plus
@@ -67,8 +67,9 @@ middle digit.
   `[A-Za-z0-9_]` before it writes anything: `run-instance.sh` splits the unit instance on the last hyphen, so a
   hyphenated task would start a different task. `new-profile.sh` writes the `ONCALENDAR_<task>` lines and no
   unit file. The eight static files under `platform/linux/maintainer@*.timer` are gone; their schedules moved
-  to the three profiles unchanged. `mx-run` and `mx-install` follow the same rules, and `tests/suites/10`
-  holds `CATCHUP_SPREAD_SECONDS` plus `LOCK_WAIT` below `TimeoutStartSec` for every profile.
+  to the three profiles unchanged. `mx-run`, `mx-install` and `mx-profile` follow the same rules. `tests/suites/10` counts the timers the
+  profiles define and holds `CATCHUP_SPREAD_SECONDS` at or above the queue (timers x 513 s / `HOST_MAX_RUNS`)
+  and below `TimeoutStartSec` once `LOCK_WAIT` is added: 14 timers fit, a 15th does not.
 
 - **Review prompts for outside pull requests in the magent and mojo-dllm profiles.** ([#337](https://github.com/agentsmith-tools/maintainer-agent/issues/337))
   The magent prompt said this repository gets no pull requests from outside, and the mojo-dllm prompt forbade

@@ -165,8 +165,8 @@ case_slot_bad_count() {
     rz_expect_backend_never_started
     rz_expect_flock_calls
 }
-for BAD in 0 x 1.5 -1; do
-    cz_case "host slot: HOST_MAX_RUNS=$BAD refuses before anything locks" case_slot_bad_count
+for BAD in 0 x 1.5 -1 ''; do
+    cz_case "host slot: HOST_MAX_RUNS='$BAD' refuses before anything locks" case_slot_bad_count
 done
 
 case_slot_preview() {
@@ -497,9 +497,38 @@ case_disk_bad_floor() {
     cz_expect_stderr_has "MIN_FREE_GIB='$BAD' is not a whole number of at least 1"
     rz_expect_backend_never_started
 }
-for BAD in x 0 -5 1.5; do
-    cz_case "disk floor: MIN_FREE_GIB=$BAD refuses the run" case_disk_bad_floor
+for BAD in x 0 -5 1.5 ''; do
+    cz_case "disk floor: MIN_FREE_GIB='$BAD' refuses the run" case_disk_bad_floor
 done
+
+# The floor is multiplied by 1048576 to get KiB. A value too large for that product wraps to a
+# negative number in shell arithmetic and the floor then passes at one KiB free, so a value above
+# the cap refuses the run before any arithmetic. Exit 64: the profile is wrong, not the host.
+case_disk_floor_too_big() {
+    rz_disk_setup
+    rz_backend_trap
+    rz_df "$RZ_STATE" 1 /mnt/state
+    rz_profile_add "MIN_FREE_GIB=$BIG"
+    rz_run fx review
+    cz_expect_rc 64
+    cz_expect_stderr_has "MIN_FREE_GIB='$BIG' is above 999999, the largest floor accepted (GiB)"
+    rz_expect_backend_never_started
+    rz_expect_flock_calls
+}
+BIG=9999999999999; cz_case "disk floor: MIN_FREE_GIB=$BIG, which overflows the KiB product, refuses with 64 and not as a pass" case_disk_floor_too_big
+BIG=1000000;       cz_case "disk floor: MIN_FREE_GIB=$BIG, one above the cap, refuses with 64" case_disk_floor_too_big
+
+case_disk_floor_at_cap() {
+    rz_disk_setup
+    rz_backend_trap
+    rz_df "$RZ_STATE" 1 /mnt/state
+    rz_profile_add "MIN_FREE_GIB=999999"
+    rz_run fx review
+    cz_expect_rc 75
+    cz_expect_stderr_has "below MIN_FREE_GIB=999999; no run started"
+    rz_expect_backend_never_started
+}
+cz_case "disk floor: MIN_FREE_GIB=999999, the cap itself, is a floor and stops a run with 1 KiB free" case_disk_floor_at_cap
 
 case_disk_floor_from_profile() {
     rz_disk_setup

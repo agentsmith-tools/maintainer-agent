@@ -56,6 +56,13 @@ impl Pass<'_, '_> {
             ));
             return Err(Stop(1));
         };
+        // The floor times 1048576 must fit, so the bash refuses more than six digits.
+        if min_free.len() > limits::MIN_FREE_GIB_DIGITS {
+            self.alert(&format!(
+                "MIN_FREE_GIB='{min_free}' is above 999999, the largest floor accepted (GiB); set it in profile.env"
+            ));
+            return Err(Stop(64));
+        }
         let spread = text(self, "CATCHUP_SPREAD_SECONDS");
         let Some(spread_n) = limits::digits(&spread) else {
             self.alert(&format!(

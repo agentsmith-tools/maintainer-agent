@@ -487,7 +487,7 @@ impl Pass<'_, '_> {
         // tools it may call then do: `maintainer-repo prune` pushes branch
         // deletions from inside a script, which no deny rule can see.
         self.export("MAINTAINER_POST", &post);
-        let name = self.required("BACKEND", 555)?;
+        let name = self.required("BACKEND", 556)?;
         self.backend_name.clone_from(&name);
         // Decision D18: the bash joins BACKEND into a path and sources it, so a
         // name with a slash or a dot-dot reaches any file. A backend here is one of
@@ -497,7 +497,7 @@ impl Pass<'_, '_> {
         let Some(backend) = found else {
             if !refused_name {
                 let dir = self.tree.backend_dir.display().to_string();
-                self.bash_error(555, &format!("{dir}/{name}.sh: No such file or directory"));
+                self.bash_error(556, &format!("{dir}/{name}.sh: No such file or directory"));
             }
             self.alert(&format!("no backend '{name}'"));
             return Err(Stop(64));

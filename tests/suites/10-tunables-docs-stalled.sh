@@ -104,23 +104,42 @@ tsec="$(sed -n 's/^TimeoutStartSec=//p' "$root/platform/linux/maintainer@.servic
     || bad "LOCK_WAIT=$(dget LOCK_WAIT) is not below TimeoutStartSec=$tsec: a waiting run would be killed by systemd first"
 
 # A run that was late sleeps its catch-up offset and then spends LOCK_WAIT on the profile lock and
-# the host slot together. The two add up inside the unit's start budget, or systemd kills a run
-# that was only waiting its turn. Every profile states its own spread, so every profile is checked,
-# and the count says how many were read: a loop over no profile passes.
+# the host slot together. Two things must hold for every profile, and both depend on how many
+# timers the profiles define, so the count comes from the profiles and not from a number typed here:
+#   the spread covers the queue    spread >= timers x RUN_SECONDS / HOST_MAX_RUNS, rounded up
+#   the two fit the start budget   spread + LOCK_WAIT < TimeoutStartSec
+# RUN_SECONDS is the median run measured over 77 runs; the profiles' own comments carry it. With
+# the 7200 s of room that 10800 - 3600 leaves, 14 timers fit (7182 s) and a 15th does not (7695 s).
+RUN_SECONDS=513
+spread_ok() {  # timers, slots, spread, lock wait, start budget
+    local need=$(( ($1 * RUN_SECONDS + $2 - 1) / $2 ))
+    [ "$3" -ge "$need" ] && [ $(( $3 + $4 )) -lt "$5" ]
+}
+spread_ok 8 1 4104 3600 "$tsec" && spread_ok 14 1 7182 3600 "$tsec" \
+    && ! spread_ok 15 1 7695 3600 "$tsec" && ! spread_ok 15 1 7182 3600 "$tsec" \
+    && ! spread_ok 8 1 4103 3600 "$tsec" && spread_ok 15 2 3848 3600 "$tsec" \
+    && ok "the spread rule accepts 8 and 14 timers, refuses a 15th however the spread is set, and refuses a spread below the queue" \
+    || bad "the spread rule is wrong for 8, 14 or 15 timers against TimeoutStartSec=$tsec"
+timer_count=0
+for pe in "$root"/profiles/*/profile.env; do
+    case "$pe" in */_template/*) continue ;; esac
+    timer_count=$((timer_count + $(grep -c '^ONCALENDAR_' "$pe")))
+done
 spread_checked=0; spread_bad=""
 for pe in "$root"/profiles/*/profile.env; do
     case "$pe" in */_template/*) continue ;; esac
     sp="$(sed -n 's/^CATCHUP_SPREAD_SECONDS="\{0,1\}\([0-9]*\)"\{0,1\}$/\1/p' "$pe" | head -1)"
     lwp="$(sed -n 's/^LOCK_WAIT="\{0,1\}\([0-9]*\)"\{0,1\}$/\1/p' "$pe" | head -1)"
-    : "${sp:=$(dget CATCHUP_SPREAD_SECONDS)}" "${lwp:=$(dget LOCK_WAIT)}"
+    slots="$(sed -n 's/^HOST_MAX_RUNS="\{0,1\}\([0-9]*\)"\{0,1\}$/\1/p' "$pe" | head -1)"
+    : "${sp:=$(dget CATCHUP_SPREAD_SECONDS)}" "${lwp:=$(dget LOCK_WAIT)}" "${slots:=$(dget HOST_MAX_RUNS)}"
     spread_checked=$((spread_checked + 1))
-    if ! [ -n "$tsec" ] || ! [ $(( sp + lwp )) -lt "$tsec" ]; then
+    if ! [ -n "$tsec" ] || ! spread_ok "$timer_count" "$slots" "$sp" "$lwp" "$tsec"; then
         spread_bad="$spread_bad $(basename "$(dirname "$pe")"):$sp+$lwp"
     fi
 done
-[ "$spread_checked" -ge 3 ] && [ -z "$spread_bad" ] \
-    && ok "CATCHUP_SPREAD_SECONDS plus LOCK_WAIT stays below TimeoutStartSec (${tsec}s) in all $spread_checked profiles" \
-    || bad "spread plus LOCK_WAIT reaches TimeoutStartSec=$tsec (profiles checked: $spread_checked):$spread_bad"
+[ "$spread_checked" -ge 3 ] && [ "$timer_count" -ge 8 ] && [ -z "$spread_bad" ] \
+    && ok "CATCHUP_SPREAD_SECONDS covers the $timer_count timers and, with LOCK_WAIT, stays below TimeoutStartSec (${tsec}s) in all $spread_checked profiles" \
+    || bad "spread does not cover $timer_count timers or reaches TimeoutStartSec=$tsec (profiles checked: $spread_checked):$spread_bad"
 
 # The MCP verify deadline covers what the containers may legitimately use.
 mcp_deadline() {  # env assignments as arguments -> the timeout maintainer_verify really runs under

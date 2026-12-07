@@ -410,10 +410,10 @@ overdue_stamp_report() {  # $1 = the report
 
 # What the machine allows a run, as opposed to what the repository allows (magent#361).
 #
-# On 2026-11-30 at 11:30:26 the laptop woke and seven units started in the same second. The
-# per-profile lock held tasks of one profile apart and let the three profiles run model
-# sessions and podman verifies side by side; the peaks of the seven were 0.3 to 10.4 GiB. An
-# out-of-memory kill lands in `killed-silently`, a failure that needs a person.
+# The per-profile lock holds tasks of one profile apart and lets profiles run model sessions and
+# podman verifies side by side. Their memory adds up, and an out-of-memory kill lands in
+# `killed-silently`, a failure that needs a person. The figures behind the three values are in
+# the profile.env files.
 #
 # Three limits, all declared in profile.env with the reason beside the number:
 #   HOST_MAX_RUNS           how many runs of ALL profiles may work at once
@@ -427,6 +427,7 @@ host_limits_check() {
         alert "HOST_MAX_RUNS='$HOST_MAX_RUNS' is not a whole number of at least 1; set it in profile.env"; exit 1 ;; esac
     case "$MIN_FREE_GIB" in ''|*[!0-9]*|0|0[0-9]*)
         alert "MIN_FREE_GIB='$MIN_FREE_GIB' is not a whole number of at least 1; set it in profile.env"; exit 1 ;; esac
+    [ "${#MIN_FREE_GIB}" -le 6 ] || { alert "MIN_FREE_GIB='$MIN_FREE_GIB' is above 999999, the largest floor accepted (GiB); set it in profile.env"; exit 64; }
     case "$CATCHUP_SPREAD_SECONDS" in ''|*[!0-9]*)
         alert "CATCHUP_SPREAD_SECONDS='$CATCHUP_SPREAD_SECONDS' is not a whole number of seconds; set it in profile.env"; exit 1 ;; esac
 }

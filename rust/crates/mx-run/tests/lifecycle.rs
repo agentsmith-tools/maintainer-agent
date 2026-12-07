@@ -1613,6 +1613,33 @@ fn a_cause_only_the_owner_can_clear_is_critical_and_names_the_login_fix() {
     );
 }
 
+// A full disk heals only when somebody frees it, so the shipped table classes it as a cause only
+// the owner can clear. A table that flipped it to transient would have every slot retry a run
+// that cannot write, and the mx-profile tests alone would not show it to this binary.
+#[test]
+fn an_agent_that_dies_of_a_full_disk_is_a_cause_only_the_owner_can_clear() {
+    let _turn = serial();
+    let fx = Fx::new("enospc");
+    fx.world.set_agent(Box::new(|spec| {
+        if let Sink::AppendFile(log) = &spec.stages.first().stdout {
+            append(log, "error: ENOSPC: no space left on device, write\n");
+        }
+        Ok(PipelineOutcome { exits: vec![ProcExit::Code(1)] })
+    }));
+    fx.world.fix("maintainer finish", reply(1, ""));
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 1);
+    assert!(
+        out.stderr.contains(
+            "the claude backend stopped on something only you can clear (no space left on device"
+        ),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("clears itself"), "{}", out.stderr);
+    assert_eq!(fx.calls_of("notify-send").remove(0).argv[2], "critical");
+}
+
 #[test]
 fn a_failed_agent_and_no_report_give_one_alert_and_one_plain_line_and_exit_1() {
     let _turn = serial();
@@ -4233,6 +4260,40 @@ fn a_min_free_gib_that_is_not_a_whole_number_of_at_least_one_refuses_the_run() {
         );
         assert!(!fx.backend_ran() && fx.calls_of("df").is_empty(), "{bad:?}");
     }
+}
+
+// The floor is multiplied by 1048576 to get KiB. The bash wraps a product that does not fit to a
+// negative number and then lets the run through at one KiB free, so a value above the cap refuses
+// the run with 64 before any arithmetic, in both builds.
+#[test]
+fn a_min_free_gib_above_the_cap_refuses_the_run_with_64() {
+    let _turn = serial();
+    for big in ["9999999999999", "1000000", "99999999999999999999999"] {
+        let fx = Fx::new("disk-big-floor");
+        fx.profile_add(&format!("MIN_FREE_GIB={big}"));
+        let out = fx.run(&["fx", "review"]);
+        assert_eq!(out.rc, 64, "{big:?}");
+        assert!(
+            out.stderr.contains(&format!(
+                "MIN_FREE_GIB='{big}' is above 999999, the largest floor accepted (GiB); set it in profile.env"
+            )),
+            "{big:?}: {}",
+            out.stderr
+        );
+        assert!(!fx.backend_ran() && fx.calls_of("df").is_empty(), "{big:?}");
+    }
+}
+
+#[test]
+fn a_min_free_gib_at_the_cap_is_a_floor_and_stops_a_run_with_one_kib_free() {
+    let _turn = serial();
+    let fx = Fx::new("disk-cap-floor");
+    fx.profile_add("MIN_FREE_GIB=999999");
+    fx.world.queue("df", vec![reply(0, &df_text(1, "/mnt/state"))]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 75);
+    assert!(out.stderr.contains("below MIN_FREE_GIB=999999; no run started"), "{}", out.stderr);
+    assert!(!fx.backend_ran());
 }
 
 #[test]

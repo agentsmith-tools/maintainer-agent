@@ -58,6 +58,10 @@ pub fn is_catchup(late: i64, jitter: (i64, Option<i64>)) -> bool {
     late > jitter.0.saturating_add(jitter.1.unwrap_or(DEFAULT_ACCURACY_SECONDS))
 }
 
+/// Most digits `MIN_FREE_GIB` may have, so 999999 GiB is the largest floor: the bash multiplies
+/// it by 1048576 in shell arithmetic and a longer number can wrap to a negative one.
+pub const MIN_FREE_GIB_DIGITS: usize = 6;
+
 /// KiB in a GiB: `MIN_FREE_GIB * 1048576` is the floor in the unit `df -k` prints.
 pub const KIB_PER_GIB: u128 = 1_048_576;
 

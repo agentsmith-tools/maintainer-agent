@@ -167,6 +167,8 @@ MUTANTS = [
     ("M125", R + "pass/host_limits.rs", "        // The descriptor is the slot: a slot still open would read as a taken descriptor.\n        self.host_slot = None;\n", "", "a slot still open is not released before the next is opened"),
     ("M126", R + "pass/host_limits.rs", "            && self.flock_slot(&[\"-w\", &left.to_string()])", "            && self.flock_slot(&[\"-n\"])", "the queue for the slot does not wait"),
     ("M127", R + "pass/setup.rs", "                self.bash_error(294, &what);\n", "", "the failure file that cannot be opened is not named"),
+    ("M128", "../lib/failure-shapes.json", '"id": "enospc",\n      "class": "needs_human",', '"id": "enospc",\n      "class": "transient",', "a full disk is classed as a cause the next slot retries"),
+    ("M129", R + "pass/host_limits.rs", "        if min_free.len() > limits::MIN_FREE_GIB_DIGITS {", "        if false && min_free.len() > limits::MIN_FREE_GIB_DIGITS {", "a floor above the cap is not refused"),
 ]
 
 
