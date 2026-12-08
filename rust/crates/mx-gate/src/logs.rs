@@ -79,17 +79,19 @@ fn is_runtime_noise(line: &str) -> bool {
 
 /// bash `first_failure_line`: the line of a failed run that goes into the receipt, at most 200
 /// characters. The runtime's own logfmt lines are dropped first. The first line holding
-/// `panicked at`, `assertion`, `FAILED`, `FAIL `, `Error` or `error` wins; with none, the last
-/// non-empty line does.
+/// `panicked at`, `assertion`, `FAILED`, `FAIL `, `Error` or `error` wins, unless it starts with
+/// `PASS ` after spaces; with none, the last non-empty line does.
 #[must_use]
 pub fn first_failure_line(log: &str) -> String {
     let clean: Vec<&str> = log.lines().filter(|line| !is_runtime_noise(line)).collect();
     let hit = clean
         .iter()
         .find(|line| {
-            ["panicked at", "assertion", "FAILED", "FAIL ", "Error", "error"]
-                .iter()
-                .any(|p| line.contains(p))
+            // A passing case is never the failure, even when its name holds a keyword.
+            !line.trim_start_matches(' ').starts_with("PASS ")
+                && ["panicked at", "assertion", "FAILED", "FAIL ", "Error", "error"]
+                    .iter()
+                    .any(|p| line.contains(p))
         })
         .or_else(|| clean.iter().rev().find(|line| !line.is_empty()));
     hit.map_or_else(String::new, |line| line.chars().take(200).collect())
@@ -158,6 +160,16 @@ mod tests {
         let log =
             "running 2 tests\nthread 'x' panicked at src/lib.rs:3:5:\nassertion failed\nafter";
         assert_eq!(first_failure_line(log), "thread 'x' panicked at src/lib.rs:3:5:");
+    }
+
+    #[test]
+    fn a_passing_case_that_mentions_error_is_never_the_observed_failure() {
+        // The shell suite prints hundreds of PASS lines before the one that fails, and a case
+        // name such as "does not quote the error body" holds a failure keyword.
+        let log = "  PASS  the alert does not quote the error body as an account\n  FAIL  the alert quotes the body as an account";
+        assert_eq!(first_failure_line(log), "  FAIL  the alert quotes the body as an account");
+        let only_pass = "  PASS  an error is refused\nlast line";
+        assert_eq!(first_failure_line(only_pass), "last line");
     }
 
     #[test]

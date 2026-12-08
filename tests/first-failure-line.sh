@@ -3,7 +3,8 @@
 # A PASS line that mentions "error" must never be recorded as the observed failure;
 # the FAIL line after it must be.
 set -u
-root="$(cd "$(dirname "$0")/.." && pwd)"
+# The tree under test is MX_TREE when it is set (tests/run-tests.sh sets it), and this checkout otherwise.
+root="${MX_TREE:-$(cd "$(dirname "$0")/.." && pwd)}"
 log="$(mktemp)"
 printf '%s\n' \
     '  PASS  the alert does not quote the error body as an account' \

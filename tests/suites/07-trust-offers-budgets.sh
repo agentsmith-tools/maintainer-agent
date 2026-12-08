@@ -330,7 +330,7 @@ noise="$stub_dir/noise.log"
   printf 'time="2026-09-04T06:43:41-06:00" level=error msg="failed to find plugin bridge"\n'
   printf 'FAIL  story-7.sh header claims story 97\n'
   printf 'some later error\n'; } > "$noise"
-if sc_case 4; then
+if sc_case 5; then
 ffl="$(mgfn first_failure_line "$noise")"
 [ "$ffl" = "FAIL  story-7.sh header claims story 97" ] \
     && ok "the runtime's logfmt is skipped and the test's own line is taken" \
@@ -348,6 +348,14 @@ printf 'time="x" level=warning msg="Error validating CNI config"\n' > "$noise"
   "README.md claims 9,999 Rust tests; the artifact records 1,837." ] \
     && ok "a plain-English failure falls back to the last line printed" \
     || bad "a failure with no Rust keyword left the receipt with no evidence"
+# A passing case is never the observed failure. On 2026-12-07 the receipt for #373 quoted
+# "PASS  the alert does not quote the error body as an account" as the proof that a guard
+# bit, because the shell suite prints hundreds of PASS lines and one of them holds "error".
+# Only this line runs tests/first-failure-line.sh: a script under tests/ runs only when a
+# case names it. The Rust twin has the same case in mx-gate/src/logs.rs.
+MX_TREE="$root" bash "$suite_root/tests/first-failure-line.sh" >/dev/null 2>&1 \
+    && ok "a PASS line that mentions an error is skipped and the FAIL line after it is taken (tests/first-failure-line.sh)" \
+    || bad "the receipt would record a passing case as the observed failure (tests/first-failure-line.sh)"
 grep -q '"\$rt" --log-level=error run' "$mg" \
     && ok "the runtime is told to keep its warnings out of the log" \
     || bad "runtime warnings still land in the log the byte count reads"
