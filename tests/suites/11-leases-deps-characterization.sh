@@ -1638,6 +1638,13 @@ MX_TREE="$root" python3 -B "$suite_root/tests/test_refresh_pr_fetch.py" >/dev/nu
     && ok "refresh() notes a PR head that could not be fetched, and adds no note when it can" \
     || bad "refresh() does not note a stale pN, or notes a fetched head (tests/test_refresh_pr_fetch.py)"
 
+echo "== snapshot() stops when gh cannot list PRs or issues =="
+# Only this line runs tests/test_snapshot_gh_failure.py: a python file under
+# tests/ runs only when a case names it.
+MX_TREE="$root" python3 -B "$suite_root/tests/test_snapshot_gh_failure.py" >/dev/null 2>&1 \
+    && ok "snapshot() raises when a gh listing fails, so start writes no pending file" \
+    || bad "snapshot() accepts a failed gh listing (tests/test_snapshot_gh_failure.py)"
+
 echo "== a truncated last-<task>.json does not stop start; finish promotes atomically =="
 # A python file under tests/ runs only when a case names it, so this line is the
 # only thing that keeps tests/test_baseline_atomic.py in the gate.
