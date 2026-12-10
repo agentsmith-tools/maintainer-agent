@@ -62,7 +62,7 @@ pub use net::{FakeNet, GitObject, Net, NetCall, NetFailure, TagRef};
 pub use paths::{ActionRepo, PlainPath};
 pub use ports::{
     Classifier, ClassifierCall, ClassifierExit, ClassifierRun, FakeClassifier, FakeWholeFile,
-    HelperScript, WholeFile,
+    HelperScript, WholeFile, WholeKind,
 };
 pub use real::{
     GH_TIMEOUT, ProcGh, RealClassifier, RealNet, RealWholeFile, SCRIPT_TIMEOUT, is_ref_name,

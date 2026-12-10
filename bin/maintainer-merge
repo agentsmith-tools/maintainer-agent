@@ -1522,18 +1522,27 @@ $(printf '%s' "$answer" | sed 's/^/    /')"
     # whether or not it changed, honours an encoding cookie on line 1 or 2, and
     # attaches hashes that sit far outside a hunk. So the file at the merge base
     # and at the head go through scripts/verify_pip_files.py, and its list of
-    # moved pins has to be exactly the list the diff gave.
-    local pipfiles declared_files base_ref merge_base workdir pf wf want got
+    # moved pins has to be exactly the list the diff gave. A uv.lock goes through
+    # scripts/verify_uv_lock.py the same way, for the same reason: the diff names a
+    # package once, in a line that is usually not the one that changed.
+    local pipfiles declared_files base_ref merge_base workdir pf wf want got kind pipwf uvwf
     pipfiles="$(python3 -c '
 import json, sys
 for path, kind in json.load(sys.stdin)["files"].items():
-    if kind == "pip-requirements":
-        print(path)
+    if kind in ("pip-requirements", "uv-lock"):
+        print(kind + "\t" + path)
 ' <<<"$verdict")" || die "could not read the pip files out of the classifier verdict"
     declared_files="$(grep -c . <<<"$pipfiles" || true)"
     if [ "$declared_files" != 0 ]; then
-        wf="${MAINTAINER_PIP_FILES_VERIFIER:-${MAINTAINER_SCRIPTS:-$HOME/.local/share/maintainer/scripts}/verify_pip_files.py}"
-        [ -f "$wf" ] || die "no whole-file pip check at $wf; run ./install.sh"
+        # Each checker a changed file needs is there before anything is asked of GitHub.
+        pipwf="${MAINTAINER_PIP_FILES_VERIFIER:-${MAINTAINER_SCRIPTS:-$HOME/.local/share/maintainer/scripts}/verify_pip_files.py}"
+        uvwf="${MAINTAINER_UV_LOCK_VERIFIER:-${MAINTAINER_SCRIPTS:-$HOME/.local/share/maintainer/scripts}/verify_uv_lock.py}"
+        if grep -q '^pip-requirements' <<<"$pipfiles"; then
+            [ -f "$pipwf" ] || die "no whole-file pip check at $pipwf; run ./install.sh"
+        fi
+        if grep -q '^uv-lock' <<<"$pipfiles"; then
+            [ -f "$uvwf" ] || die "no whole-file uv.lock check at $uvwf; run ./install.sh"
+        fi
         base_ref="$(gh pr view "$pr" --repo "$REPO_SLUG" --json baseRefName --jq .baseRefName)" \
             || die "could not read the base branch of #$pr"
         [ -n "$base_ref" ] || die "could not read the base branch of #$pr"
@@ -1541,18 +1550,24 @@ for path, kind in json.load(sys.stdin)["files"].items():
             || die "could not ask GitHub for the merge base of #$pr"
         [[ "$merge_base" =~ ^[0-9a-f]{40}$ ]] || die "GitHub gave no merge base for #$pr: '${merge_base:0:40}'"
         workdir="$(mktemp -d)"
-        while IFS= read -r pf; do
+        while IFS=$'\t' read -r kind pf; do
             [ -n "$pf" ] || continue
+            if [ "$kind" = uv-lock ]; then wf="$uvwf"; else wf="$pipwf"; fi
             [[ "$pf" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "$pf" != *..* ]] \
                 || { rm -rf "$workdir"; die "the requirements path '$pf' is not a plain path, so it is not put in an API URL"; }
             gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO_SLUG/contents/$pf?ref=$merge_base" > "$workdir/base" \
                 || { rm -rf "$workdir"; die "could not read $pf at the merge base ${merge_base:0:8}"; }
             gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO_SLUG/contents/$pf?ref=$real_head" > "$workdir/head" \
                 || { rm -rf "$workdir"; die "could not read $pf at the head ${real_head:0:8}"; }
-            got="$(python3 "$wf" "$workdir/base" "$workdir/head" 2>&1)" \
-                || { rm -rf "$workdir"; die "$pf, read whole the way pip reads it, is not a version bump:
+            got="$(python3 "$wf" "$workdir/base" "$workdir/head" 2>&1)" || {
+                rm -rf "$workdir"
+                [ "$kind" != uv-lock ] || die "$pf, read whole, is not a version bump:
 
-$(printf '%s' "$got" | sed 's/^/    /')"; }
+$(printf '%s' "$got" | sed 's/^/    /')"
+                die "$pf, read whole the way pip reads it, is not a version bump:
+
+$(printf '%s' "$got" | sed 's/^/    /')"
+            }
             want="$(PF="$pf" python3 -c '
 import json, os, sys
 print(json.dumps(sorted((p["name"], p["version"], sorted(p["hashes"]))

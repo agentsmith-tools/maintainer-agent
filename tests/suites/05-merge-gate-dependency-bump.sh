@@ -7,6 +7,7 @@
 # The parts share one shell. These names are set by the driver or by an earlier part;
 # declare only tells the linter they are read here, and assigns and changes nothing.
 declare root
+declare suite_root
 declare stub_dir
 declare vp
 
@@ -802,7 +803,7 @@ dep_gate() {  # $1 = patch file, $2 = the commit GitHub says the tag is, or the 
         MAINTAINER_SCRIPTS="${DEP_SCRIPTS:-$root/scripts}" \
         MAINTAINER_IMAGE_RESOLVER="${DEP_RESOLVER:-$root/scripts/resolve_image_digest.py}" \
         MAINTAINER_PYPI_VERIFIER="${DEP_PYPI:-$root/scripts/verify_pypi_release.py}" \
-        MAINTAINER_PIP_FILES_VERIFIER="$root/scripts/verify_pip_files.py" \
+        MAINTAINER_PIP_FILES_VERIFIER="${DEP_PIP_FILES:-$root/scripts/verify_pip_files.py}" \
         DEP_BASE="${DEP_BASE:-$dp/pip-base.txt}" DEP_HEAD="${DEP_HEAD:-$dp/pip-head.txt}" \
         bash "$root/bin/maintainer-merge" verify-deps 9 cafe1234cafe1234 2>&1
 }
@@ -1068,6 +1069,80 @@ vout="$(dep_case "$dp/lock-anyline.patch")"
 grep -q '"verdict": "refused"' <<<"$vout" && grep -q 'not package metadata' <<<"$vout" \
     && ok "a Cargo.lock line that is not package metadata is refused" \
     || bad "an arbitrary Cargo.lock line passed: $(tr -d '\n' <<<"$vout" | cut -c1-160)"
+
+echo "== a uv.lock bump: the classifier arm, the whole-file check, and verify-deps end to end =="
+# Dependabot's uv ecosystem rewrites uv.lock, and the classifier refused the file as "not dependency
+# metadata", so mojo-dllm#326 waited for a person for days. Only this line runs tests/test_uv_lock.py: a
+# python file under tests/ runs only when a case names it. The count is asserted because a file that
+# selects no test also exits 0.
+uv_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_uv_lock.py" 2>&1)"; uv_rc=$?
+[ "$uv_rc" = 0 ] && grep -q '^Ran 31 tests' <<<"$uv_out" \
+    && ok "a uv.lock bump is read as a diff and as two whole files, and each refusal case refuses (31 cases)" \
+    || bad "the uv.lock arm fails its own cases (rc=$uv_rc, tests/test_uv_lock.py): $(printf '%s' "$uv_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
+uvd="$dp/uv"; rm -rf "$uvd"
+MX_TREE="$root" python3 -B "$suite_root/tests/test_uv_lock.py" --write-fixtures "$uvd" \
+    && ok "the uv.lock fixtures were written for the end-to-end cases" || bad "could not write the uv.lock fixtures"
+# Every package of the bump is asked about on PyPI, and the receipt counts them.
+rm -f "$stub_dir/pypi-argv"
+export DEP_BASE="$uvd/uv-base.lock" DEP_HEAD="$uvd/uv-head.lock"
+dout="$(DEP_PYPI="$(fake_pypi ok)" dep_gate "$uvd/uv.patch" unused)"; drc=$?
+if [ "$drc" = 0 ] && [ -f "$dep_state/receipts/9.json" ] \
+   && grep -q '"pip_verified": 2' "$dep_state/receipts/9.json" \
+   && grep -q 'uv.lock (uv-lock)' "$dep_state/receipts/9.json"; then
+    ok "verify-deps writes a receipt for a uv.lock bump when PyPI publishes every hash, and counts both packages"
+else
+    bad "a clean uv.lock bump earned no receipt (rc=$drc): $(tr -d '\n' <<<"$dout" | cut -c1-200)"
+fi
+pargv="$(cat "$stub_dir/pypi-argv" 2>/dev/null)"
+grep -qx newdep <<<"$pargv" && grep -qx 1.0 <<<"$pargv" \
+    && ok "verify-deps hands PyPI each package of the lock, name, version and hashes" \
+    || bad "the PyPI check did not receive the lock's package: $(tr '\n' ' ' <<<"$pargv")"
+dout="$(DEP_PYPI="$(fake_pypi 'sha256:aaaa is not a file PyPI publishes for filelock 4.3.0')" dep_gate "$uvd/uv.patch" unused)"; drc=$?
+if [ "$drc" != 0 ] && grep -q 'could not confirm filelock==4.3.0' <<<"$dout" && [ ! -f "$dep_state/receipts/9.json" ]; then
+    ok "verify-deps refuses a lock hash PyPI does not publish, and says which package"
+else
+    bad "a uv.lock hash PyPI does not publish earned a receipt (rc=$drc)"
+fi
+# The diff and the head file tell different stories: the head holds a hash the diff never showed.
+export DEP_HEAD="$uvd/uv-head-extra-hash.lock"
+dout="$(DEP_PYPI="$(fake_pypi ok)" dep_gate "$uvd/uv.patch" unused)"; drc=$?
+if [ "$drc" != 0 ] && grep -q 'disagree about uv.lock' <<<"$dout" && [ ! -f "$dep_state/receipts/9.json" ]; then
+    ok "a uv.lock head holding a hash the diff did not show refuses the receipt"
+else
+    bad "the gate receipted a uv.lock bump whose whole file disagrees with the diff (rc=$drc): $(tr -d '\n' <<<"$dout" | cut -c1-160)"
+fi
+# The whole file is refused on its own: a package taken from a git source.
+export DEP_HEAD="$uvd/uv-head-git-source.lock"
+dout="$(DEP_PYPI="$(fake_pypi ok)" dep_gate "$uvd/uv.patch" unused)"; drc=$?
+if [ "$drc" != 0 ] && grep -q 'uv.lock, read whole, is not a version bump' <<<"$dout" \
+   && grep -q 'source' <<<"$dout" && [ ! -f "$dep_state/receipts/9.json" ]; then
+    ok "a uv.lock head with a git source refuses the receipt, naming the whole-file reading"
+else
+    bad "a uv.lock bump with a git source earned a receipt (rc=$drc): $(tr -d '\n' <<<"$dout" | cut -c1-160)"
+fi
+export DEP_HEAD="$uvd/uv-head.lock"
+# No checker installed is a refusal, never a pass.
+dout="$(MAINTAINER_UV_LOCK_VERIFIER="$stub_dir/no-such-verifier.py" DEP_PYPI="$(fake_pypi ok)" dep_gate "$uvd/uv.patch" unused)"; drc=$?
+if [ "$drc" != 0 ] && grep -q 'no whole-file uv.lock check at' <<<"$dout" && [ ! -f "$dep_state/receipts/9.json" ]; then
+    ok "a host with no uv.lock checker refuses the receipt instead of skipping the check"
+else
+    bad "verify-deps passed a uv.lock bump with no whole-file checker (rc=$drc)"
+fi
+# Each checker is needed by the files that use it and by no others: a lock bump runs without the
+# requirements-file checker, and a requirements bump refuses without its own.
+dout="$(DEP_PIP_FILES="$stub_dir/no-such-verifier.py" DEP_PYPI="$(fake_pypi ok)" dep_gate "$uvd/uv.patch" unused)"; drc=$?
+if [ "$drc" = 0 ] && [ -f "$dep_state/receipts/9.json" ]; then
+    ok "a uv.lock bump is checked without the requirements-file checker being installed"
+else
+    bad "a uv.lock bump was refused for want of the requirements-file checker (rc=$drc): $(tr -d '\n' <<<"$dout" | cut -c1-160)"
+fi
+unset DEP_BASE DEP_HEAD
+dout="$(DEP_PIP_FILES="$stub_dir/no-such-verifier.py" DEP_PYPI="$(fake_pypi ok)" dep_gate "$dp/pip.patch" unused)"; drc=$?
+if [ "$drc" != 0 ] && grep -q 'no whole-file pip check at' <<<"$dout" && [ ! -f "$dep_state/receipts/9.json" ]; then
+    ok "a requirements bump with no whole-file checker refuses the receipt instead of skipping the check"
+else
+    bad "verify-deps passed a requirements bump with no whole-file checker (rc=$drc)"
+fi
 
 # The real checker, offline: MAINTAINER_PYPI_URL points it at a file:// tree
 # shaped like https://pypi.org/pypi/<name>/<version>/json.

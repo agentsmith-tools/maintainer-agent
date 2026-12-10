@@ -223,7 +223,8 @@ fn main() -> ExitCode {
             let net =
                 RealNet::new(&proc, scripts.image_resolver.clone(), scripts.pypi_verifier.clone());
             let classifier = RealClassifier::new(&proc, scripts.classifier.clone());
-            let whole = RealWholeFile::new(&proc, scripts.pip_files.clone());
+            let whole =
+                RealWholeFile::new(&proc, scripts.pip_files.clone(), scripts.uv_lock.clone());
             let argv0 = PathBuf::from(std::env::args_os().next().unwrap_or_default());
             let helper = LeaseHelper { proc: &proc, env: &env, beside: helper_beside(&argv0) };
             let now = || stamp_now(&proc, &env);

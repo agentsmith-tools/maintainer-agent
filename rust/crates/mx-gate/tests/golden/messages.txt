@@ -103,6 +103,7 @@ could not confirm \0==\0 against PyPI,\n  so the pin is unverified:\n\n\0
 the classifier declared \0 pip package(s) and\n  \0 were verified. No receipt written: the check did not run.
 could not read the pip files out of the classifier verdict
 no whole-file pip check at \0; run ./install.sh
+no whole-file uv.lock check at \0; run ./install.sh
 could not read the base branch of #\0
 could not read the base branch of #\0
 could not ask GitHub for the merge base of #\0
@@ -110,6 +111,7 @@ GitHub gave no merge base for #\0: '\0'
 the requirements path '\0' is not a plain path, so it is not put in an API URL
 could not read \0 at the merge base \0
 could not read \0 at the head \0
+\0, read whole, is not a version bump:\n\n\0
 \0, read whole the way pip reads it, is not a version bump:\n\n\0
 could not read the pip packages for \0 out of the verdict
 could not read the whole-file answer for \0

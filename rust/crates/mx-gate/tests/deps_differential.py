@@ -7,8 +7,8 @@ Every case builds one scenario (a diff, the answers of a stubbed `gh`, a stubbed
 stubbed `maintainer` lease helper), runs the bash gate and the Rust program on it in turn in the
 same directory, and compares exit code, standard output, standard error, the argument vector of
 every call either program made to a stub, and the receipt (without the timestamp, the user and
-the signature, which the script verifies itself). The classifier and the whole-file pip check are
-the real helper scripts; no stub reaches the network.
+the signature, which the script verifies itself). The classifier and the two whole-file readers (a
+requirements file, a uv.lock) are the real helper scripts; no stub reaches the network.
 
 A case is `same` when everything is equal. A case tagged with a decision id (`P3C-n`) must differ
 in exactly the way that decision says, and that is checked as strictly as equality is. Exit 0
@@ -149,6 +149,7 @@ class Case:
         self.resolver = "present"         # present | missing
         self.verifier = "present"
         self.wholefile = "present"
+        self.uvlock = "present"
         self.registry = {}                # "image tag" -> (rc, out); "name version hashes" -> (rc, out)
         self.env_drop = []
         self.key = "present"
@@ -524,6 +525,7 @@ def generate(seed, count):
         cases.append(case)
     # The decision cases: each differs from the bash on purpose, in the way its decision says.
     cases += decision_cases(len(cases))
+    cases += uv_cases(len(cases))
     return cases
 
 
@@ -564,6 +566,80 @@ def decision_cases(start):
         case.gh.ok(api("repos/actions/checkout/git/ref/tags/v4", TAGS), f"refs/tags/v4\tcommit\t{PIN_NEW}\n")
     add("control-characters-in-an-answer", "P3C-8", lambda c: (hostile_tag(c), c.gh.rows.pop(),
         c.gh.ok(api("repos/actions/checkout/git/ref/tags/v4", TAGS), "\x1b[31mrefs/tags/v4\x1b[0m\tcommit\tx\n")))
+    return out
+
+
+UV_HOST = "https://files.pythonhosted.org/packages/"
+
+
+def uv_hash(*parts):
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()
+
+
+def uv_lock(version, extra_hash=None, git_source=False):
+    """A small uv.lock: anyio at `version`, an sdist and a wheel, and the project that needs it."""
+    files = [("sdist", f"{UV_HOST}aa/bb/anyio-{version}.tar.gz", uv_hash("anyio", version, "sdist")),
+             ("wheel", f"{UV_HOST}cc/dd/anyio-{version}-py3-none-any.whl", uv_hash("anyio", version, "wheel"))]
+    if extra_hash:
+        files.append(("wheel", f"{UV_HOST}ee/ff/anyio-{version}-py3-none-manylinux.whl", extra_hash))
+    entry = lambda url, digest: (f'{{ url = "{url}", hash = "sha256:{digest}", size = 10, '
+                                 f'upload-time = "2026-01-01T00:00:00Z" }}')
+    out = ["version = 1", "revision = 3", 'requires-python = ">=3.12"', "",
+           "[[package]]", 'name = "anyio"', f'version = "{version}"',
+           'source = { git = "https://example.invalid/anyio" }' if git_source
+           else 'source = { registry = "https://pypi.org/simple" }',
+           "sdist = " + entry(files[0][1], files[0][2]), "wheels = ["]
+    out += [f"    {entry(url, digest)}," for _, url, digest in files[1:]]
+    out += ["]", "", "[[package]]", 'name = "proj"', 'version = "0.1.0"', 'source = { virtual = "." }',
+            "dependencies = [", '    { name = "anyio" },', "]", ""]
+    return "\n".join(out)
+
+
+def uv_cases(start):
+    """A uv.lock bump through the real classifier and the real whole-file reader, and each way
+    the whole-file stage refuses or is not asked. Appended after the random cases, so they leave
+    the random stream alone."""
+    out = []
+    old, new = uv_lock("4.1.0"), uv_lock("4.2.0")
+    new_hashes = [uv_hash("anyio", "4.2.0", "sdist"), uv_hash("anyio", "4.2.0", "wheel")]
+
+    def add(name, mode):
+        case = Case(f"{start + len(out):03d}-uv-{name}")
+        case.diff = req_diff("uv.lock", old, new)
+        case.base_head()
+        pip_registry(case, "anyio", "4.2.0", new_hashes, "bad" if mode == "pypi_bad" else "ok")
+        case.gh.ok(view("baseRefName", ".baseRefName"), "main\n")
+        mb = api(f"repos/o/r/compare/main...{case.head}", ".merge_base_commit.sha")
+        base_key = f"{RAW} repos/o/r/contents/uv.lock?ref={MERGE_BASE}"
+        head_key = f"{RAW} repos/o/r/contents/uv.lock?ref={case.head}"
+        served = new
+        if mode == "head_extra_hash":
+            served = uv_lock("4.2.0", extra_hash="9" * 64)
+        elif mode == "head_git_source":
+            served = uv_lock("4.2.0", git_source=True)
+        elif mode == "head_other_version":
+            served = uv_lock("4.3.0")
+        if mode == "mb_fail":
+            case.gh.fail(mb)
+        else:
+            case.gh.ok(mb, MERGE_BASE + "\n")
+            if mode == "base_fail":
+                case.gh.fail(base_key)
+            else:
+                case.gh.ok(base_key, old)
+                if mode == "head_fail":
+                    case.gh.fail(head_key)
+                else:
+                    case.gh.ok(head_key, served)
+        if mode == "checker_missing":
+            case.uvlock = "missing"
+        elif mode == "pip_checker_not_needed":
+            case.wholefile = "missing"
+        out.append(case)
+
+    for mode in ["ok", "pypi_bad", "head_extra_hash", "head_git_source", "head_other_version", "mb_fail",
+                 "base_fail", "head_fail", "checker_missing", "pip_checker_not_needed"]:
+        add(mode.replace("_", "-"), mode)
     return out
 
 
@@ -634,6 +710,7 @@ def prepare(case, root, tree, repo):
     for name in ("resolve_image_digest.py", "verify_pypi_release.py"):
         write(os.path.join(scripts, name), STUB_REGISTRY, 0o755)
     shutil.copy(os.path.join(repo, "scripts", "verify_pip_files.py"), scripts)
+    shutil.copy(os.path.join(repo, "scripts", "verify_uv_lock.py"), scripts)
     if case.classifier == "real":
         shutil.copy(os.path.join(repo, "scripts", "classify_dependency_bump.py"), scripts)
     elif case.classifier == "json":
@@ -647,6 +724,8 @@ def prepare(case, root, tree, repo):
         os.remove(os.path.join(scripts, "verify_pypi_release.py"))
     if case.wholefile == "missing":
         os.remove(os.path.join(scripts, "verify_pip_files.py"))
+    if case.uvlock == "missing":
+        os.remove(os.path.join(scripts, "verify_uv_lock.py"))
     if case.key == "present":
         write(os.path.join(d, "receipt.key"), KEY, 0o600)
     return d

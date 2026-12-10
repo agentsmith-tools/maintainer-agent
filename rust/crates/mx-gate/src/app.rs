@@ -468,7 +468,11 @@ fn run_inner(
             scripts.pypi_verifier.clone(),
         );
         let classifier = crate::deps::RealClassifier::new(&deps_proc, scripts.classifier.clone());
-        let whole = crate::deps::RealWholeFile::new(&deps_proc, scripts.pip_files.clone());
+        let whole = crate::deps::RealWholeFile::new(
+            &deps_proc,
+            scripts.pip_files.clone(),
+            scripts.uv_lock.clone(),
+        );
         let now = || stamps.stamp();
         let wiring = crate::deps::Wiring {
             ports: crate::deps::DepsPorts {

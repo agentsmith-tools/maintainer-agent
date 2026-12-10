@@ -36,10 +36,26 @@ pub trait Classifier {
     fn classify(&self, diff: &str, limit: Duration) -> Result<ClassifierRun, NetFailure>;
 }
 
-/// `scripts/verify_pip_files.py <base> <head>`: reads two whole requirements files the way pip does.
+/// Which whole-file reading a changed file gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WholeKind {
+    /// `scripts/verify_pip_files.py`: a requirements file, read the way pip reads it.
+    Pip,
+    /// `scripts/verify_uv_lock.py`: a uv.lock, read as TOML.
+    UvLock,
+}
+
+/// `scripts/verify_pip_files.py <base> <head>` and `scripts/verify_uv_lock.py <base> <head>`: read two
+/// whole files and list what moved.
 pub trait WholeFile {
-    /// What it printed on success (JSON of the requirements whose version moved), or its output on failure.
-    fn check(&self, path: &PlainPath, base: &[u8], head: &[u8]) -> Result<String, NetFailure>;
+    /// What it printed on success (JSON of the packages whose version moved), or its output on failure.
+    fn check(
+        &self,
+        kind: WholeKind,
+        path: &PlainPath,
+        base: &[u8],
+        head: &[u8],
+    ) -> Result<String, NetFailure>;
 }
 
 /// A helper script `verify-deps` needs on disk.
@@ -49,6 +65,7 @@ pub enum HelperScript {
     ImageResolver,
     PypiVerifier,
     WholeFile,
+    UvLockFile,
 }
 
 impl HelperScript {
@@ -61,6 +78,7 @@ impl HelperScript {
             Self::ImageResolver => DepsRefusal::NoImageResolver { resolver: path },
             Self::PypiVerifier => DepsRefusal::NoPypiVerifier { verifier: path },
             Self::WholeFile => DepsRefusal::NoWholeFileCheck { wf: path },
+            Self::UvLockFile => DepsRefusal::NoUvLockCheck { wf: path },
         }
     }
 }
@@ -109,6 +127,7 @@ impl Classifier for FakeClassifier {
 #[derive(Debug, Default)]
 pub struct FakeWholeFile {
     calls: Recorder<(String, Vec<u8>, Vec<u8>)>,
+    kinds: Recorder<WholeKind>,
     answers: Mutex<Script<Result<String, NetFailure>>>,
 }
 
@@ -129,10 +148,23 @@ impl FakeWholeFile {
     pub fn calls(&self) -> Vec<(String, Vec<u8>, Vec<u8>)> {
         self.calls.entries()
     }
+
+    /// The reading each call asked for, in the order of [`Self::calls`].
+    #[must_use]
+    pub fn kinds(&self) -> Vec<WholeKind> {
+        self.kinds.entries()
+    }
 }
 
 impl WholeFile for FakeWholeFile {
-    fn check(&self, path: &PlainPath, base: &[u8], head: &[u8]) -> Result<String, NetFailure> {
+    fn check(
+        &self,
+        kind: WholeKind,
+        path: &PlainPath,
+        base: &[u8],
+        head: &[u8],
+    ) -> Result<String, NetFailure> {
+        self.kinds.push(kind);
         self.calls.push((path.as_str().into(), base.to_vec(), head.to_vec()));
         self.answers.lock().unwrap_or_else(PoisonError::into_inner).next("WholeFile::check")
     }
@@ -161,6 +193,10 @@ mod tests {
             HelperScript::WholeFile.missing("/s/w.py").to_string(),
             "no whole-file pip check at /s/w.py; run ./install.sh"
         );
+        assert_eq!(
+            HelperScript::UvLockFile.missing("/s/u.py").to_string(),
+            "no whole-file uv.lock check at /s/u.py; run ./install.sh"
+        );
     }
 
     #[test]
@@ -187,11 +223,15 @@ mod tests {
         let whole = FakeWholeFile::new();
         whole.script(Script::always(Ok("{\"changed\": []}".into())));
         let path = PlainPath::parse("requirements.txt").unwrap();
-        assert_eq!(whole.check(&path, b"old", b"new").unwrap(), "{\"changed\": []}");
+        assert_eq!(
+            whole.check(WholeKind::Pip, &path, b"old", b"new").unwrap(),
+            "{\"changed\": []}"
+        );
         assert_eq!(
             whole.calls(),
             vec![("requirements.txt".into(), b"old".to_vec(), b"new".to_vec())]
         );
+        assert_eq!(whole.kinds(), vec![WholeKind::Pip]);
     }
 
     #[test]

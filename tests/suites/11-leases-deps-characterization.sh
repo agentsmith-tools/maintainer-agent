@@ -1012,7 +1012,7 @@ cat > "$stub_dir/depsfx.py" <<'PYEOF'
 
 author, cross, howner, hname, state, merge, mergeable, title, branch: the pr view.
 checks: comma list of name:CONCLUSION (empty = still running) or status:name:STATE.
-msg: group | patch | major | digest | none | malformed. commits: comma list of
+msg: group | patch | major | digest | uv | uvmajor | uvtyped | uvother | uvunder | none | malformed. commits: comma list of
 dep | human:<login> | unsigned | botcommitter | botcommitter-signed | committer:<login>
 (Dependabot's authorship, signed, committed by <login>); the last one
 is the head. rawchecks: a JSON list of rollup entries appended to checks.
@@ -1025,8 +1025,8 @@ from datetime import datetime, timedelta, timezone
 d, pr, *kv = sys.argv[1:]
 o = dict(a.split("=", 1) for a in kv)
 BLOCK = "\n---\nupdated-dependencies:\n{}...\n\nSigned-off-by: dependabot[bot] <support@github.com>"
-def member(name, ver, kind):
-    out = f"- dependency-name: {name}\n  dependency-version: {ver}\n  dependency-type: direct:production\n"
+def member(name, ver, kind, typ="direct:production"):
+    out = f"- dependency-name: {name}\n  dependency-version: {ver}\n  dependency-type: {typ}\n"
     return out + (f"  update-type: version-update:semver-{kind}\n" if kind else "")
 MSGS = {
     "group": ("Bumps the cargo-minor-patch group with 3 updates in the / directory.\n\n"
@@ -1044,6 +1044,12 @@ MSGS = {
               + BLOCK.format(member("serde", "2.0.0", "major"))),
     "digest": "Bumps library/debian from `7c7b2c9` to `7ff6ba3`.\n"
               + BLOCK.format(member("library/debian", "bookworm-slim", "")),
+    # uv.lock bumps: an indirect dependency carries no update-type, and its old version is not in the message.
+    "uv": "Bumps filelock from 4.2.4 to 4.3.0.\n" + BLOCK.format(member("filelock", "4.3.0", "", "indirect")),
+    "uvmajor": "Bumps filelock from 4.2.4 to 5.0.0.\n" + BLOCK.format(member("filelock", "5.0.0", "", "indirect")),
+    "uvtyped": "Bumps filelock from 4.2.4 to 4.3.0.\n" + BLOCK.format(member("filelock", "4.3.0", "minor", "indirect")),
+    "uvother": "Bumps filelock from 4.2.4 to 9.9.9.\n" + BLOCK.format(member("filelock", "9.9.9", "", "indirect")),
+    "uvunder": "Bumps typing_extensions from 4.0.0 to 4.1.0.\n" + BLOCK.format(member("typing_extensions", "4.1.0", "", "indirect")),
     "none": "Bumps tauri from 2.12.4 to 2.12.5.\n\nSigned-off-by: dependabot[bot] <support@github.com>",
     "malformed": "Bumps tauri.\n" + BLOCK.format(member("tauri", "2.12.5", "patch") + "garbage line\n"),
 }
@@ -1261,6 +1267,42 @@ out="$(deps_run -- 689)"
 check "a base image that changes tag with no update-type goes to a person" "$(next_of "$out" 689)" "human"
 grep -q 'library/debian carries no update-type' <<<"$out" && ok "naming the member it could not classify" \
     || bad "the retag was not explained: $out"
+# A uv.lock bump. Dependabot writes no update-type for an indirect dependency and leaves the old version out
+# of the message, so the class comes from the two versions the classifier read off the lockfile diff
+# (mojo-dllm#326 sat with a person for days on "its semver class is unknown").
+uvf="$dp/uv11"; rm -rf "$uvf"
+MX_TREE="$root" python3 -B "$suite_root/tests/test_uv_lock.py" --write-fixtures "$uvf" || bad "could not write the uv.lock fixtures"
+uv_args=("title=build(deps): bump filelock from 4.2.4 to 4.3.0" branch=dependabot/uv/filelock-4.3.0)
+dreset; DPR_DIFF="$uvf/uv.patch" dpr 696 msg=uv "${uv_args[@]}"
+out="$(deps_run -- 696)"
+check "a lock-only uv bump with no update-type is ready to verify, its class read from the lock" "$(next_of "$out" 696)" "verify"
+grep -qx '  lock: filelock 4.2.4 -> 4.3.0 (minor)' <<<"$out" && grep -qx '  lock adds: newdep 1.0' <<<"$out" \
+    && ok "and it prints the version that moved, with its class, and the package the lock brought" \
+    || bad "the lock lines are missing: $out"
+check "DEPS_AUTOMERGE=patch does not take that minor" "$(next_of "$(deps_run MAINTAINER_DEPS_AUTOMERGE=patch -- 696)" 696)" "human"
+grep -qx '    why: filelock is semver-minor and DEPS_AUTOMERGE=patch' <<<"$(deps_run MAINTAINER_DEPS_AUTOMERGE=patch -- 696)" \
+    && ok "naming the class it computed" || bad "the lock's class is not named in the reason"
+dreset; DPR_DIFF="$uvf/uv-major.patch" dpr 696 msg=uvmajor "${uv_args[@]}"
+out="$(deps_run -- 696)"
+check "a lock bump that is semver-major goes to a person" "$(next_of "$out" 696)" "human"
+grep -qx '    why: filelock is semver-major' <<<"$out" && ok "as a major" || bad "the major lock bump is not named as one: $out"
+dreset; DPR_DIFF="$uvf/uv.patch" dpr 696 msg=uvtyped "${uv_args[@]}"
+check "a lock bump whose commit gives the update-type uses it" "$(next_of "$(deps_run -- 696)" 696)" "verify"
+dreset; DPR_DIFF="$uvf/uv-two.patch" dpr 696 msg=uv "${uv_args[@]}"
+out="$(deps_run -- 696)"
+check "a lock that moves a package the commit does not name goes to a person" "$(next_of "$out" 696)" "human"
+grep -qx '    why: the lock moves anyio 4.1.0 -> 4.2.0, which the commit message does not name' <<<"$out" \
+    && ok "naming it" || bad "the unnamed move is not explained: $out"
+dreset; DPR_DIFF="$uvf/uv.patch" dpr 696 msg=uvother "${uv_args[@]}"
+out="$(deps_run -- 696)"
+check "a member whose version is not the one the lock moved to has no class" "$(next_of "$out" 696)" "human"
+grep -q 'filelock carries no update-type' <<<"$out" && ok "and it says so" || bad "the mismatched member is not explained: $out"
+dreset; DPR_DIFF="$uvf/uv-under.patch" dpr 696 msg=uvunder "title=build(deps): bump typing_extensions from 4.0.0 to 4.1.0" branch=dependabot/uv/typing_extensions-4.1.0
+check "a member named with an underscore matches the lock's normalised name" "$(next_of "$(deps_run -- 696)" 696)" "verify"
+cat "$uvf/uv.patch" "$dp/docker.patch" > "$dp/uv-and-docker.patch"
+dreset; DPR_DIFF="$dp/uv-and-docker.patch" dpr 696 msg=uv "${uv_args[@]}"
+check "a lock bump beside another file does not borrow the lock's class" "$(next_of "$(deps_run -- 696)" 696)" "human"
+
 # Only a diff that is nothing but digest moves: a lockfile beside it, or a
 # Dockerfile change that adds no image at all, is not that shape.
 cat "$dp/docker.patch" "$dp/lock.patch" > "$dp/docker-and-lock.patch"

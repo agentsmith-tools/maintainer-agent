@@ -59,6 +59,7 @@ fn scripts() -> ScriptPaths {
         image_resolver: "/s/resolve.py".into(),
         pypi_verifier: "/s/pypi.py".into(),
         pip_files: "/s/pipfiles.py".into(),
+        uv_lock: "/s/uvlock.py".into(),
     }
 }
 
@@ -78,7 +79,9 @@ impl Rig {
     fn new(verdict: &str) -> Self {
         let log = EffectLog::new();
         let fs = FakeFs::new(&log);
-        for path in ["/s/classify.py", "/s/resolve.py", "/s/pypi.py", "/s/pipfiles.py"] {
+        for path in
+            ["/s/classify.py", "/s/resolve.py", "/s/pypi.py", "/s/pipfiles.py", "/s/uvlock.py"]
+        {
             fs.put(path, "# script\n", 1);
         }
         let gh = FakeGh::new();
@@ -952,6 +955,128 @@ fn the_whole_file_only_has_to_match_the_packages_the_diff_found_in_that_file() {
     assert_eq!(rig.whole.calls().len(), 2);
 }
 
+// ----- a uv.lock read whole -----
+
+fn uv_package(name: &str, version: &str, hashes: &[&str]) -> Value {
+    package("uv.lock", name, version, hashes)
+}
+
+fn uv_rig() -> Rig {
+    let rig = Rig::new(&bump(
+        &json!({"uv.lock": "uv-lock"}),
+        &[],
+        &[],
+        &[uv_package("PyYAML", "6.0.3", &[HASH_A, HASH_B])],
+    ));
+    rig.net.script_pypi_release(Script::always(Ok("2 of 2 files".into())));
+    script_whole_file_path(&rig, &changed(&[HASH_B, HASH_A]));
+    rig
+}
+
+#[test]
+fn a_uv_lock_is_read_whole_as_a_uv_lock_and_must_tell_the_same_story_as_the_diff() {
+    let rig = uv_rig();
+    let verified = rig.run().unwrap();
+    assert_eq!(rig.whole.kinds(), [WholeKind::UvLock]);
+    assert_eq!(rig.whole.calls(), vec![("uv.lock".into(), b"base".to_vec(), b"head".to_vec())]);
+    assert_eq!(verified.facts().pip_verified, 1);
+    assert!(rig.said().ends_with(
+        "  pip file: uv.lock read whole at cccccccc and 01234567 (same bump as the diff)\n"
+    ));
+}
+
+#[test]
+fn a_missing_uv_lock_check_refuses_before_the_base_branch_is_read() {
+    let mut rig = Rig::new(&bump(
+        &json!({"uv.lock": "uv-lock"}),
+        &[],
+        &[],
+        &[uv_package("PyYAML", "6.0.3", &[HASH_A])],
+    ));
+    rig.net.script_pypi_release(Script::always(Ok("1 of 1".into())));
+    rig.config.scripts.uv_lock = "/s/no-uvlock.py".into();
+    let refusal = rig.refusal();
+    assert_eq!(refusal, DepsRefusal::NoUvLockCheck { wf: "/s/no-uvlock.py".into() });
+    assert_eq!(
+        refusal.to_string(),
+        "no whole-file uv.lock check at /s/no-uvlock.py; run ./install.sh"
+    );
+}
+
+#[test]
+fn each_whole_file_checker_is_needed_only_by_the_files_that_use_it() {
+    // A requirements bump runs without the uv checker, and a uv.lock bump without the pip one.
+    let mut pip = whole_rig();
+    pip.config.scripts.uv_lock = "/s/no-uvlock.py".into();
+    assert!(pip.run().is_ok());
+    let mut uv = uv_rig();
+    uv.config.scripts.pip_files = "/s/no-wholefile.py".into();
+    assert!(uv.run().is_ok());
+}
+
+#[test]
+fn a_bump_of_both_kinds_needs_both_checkers_and_asks_for_the_pip_one_first() {
+    let both = || {
+        let rig = Rig::new(&bump(
+            &json!({"requirements.txt": "pip-requirements", "uv.lock": "uv-lock"}),
+            &[],
+            &[],
+            &[
+                package("requirements.txt", "PyYAML", "6.0.3", &[HASH_A, HASH_B]),
+                uv_package("anyio", "4.2.0", &[HASH_A]),
+            ],
+        ));
+        rig.net.script_pypi_release(Script::always(Ok("ok".into())));
+        rig.gh.script_base_ref(Script::always(Ok("main".into())));
+        rig.net.script_merge_base(Script::always(Ok(MERGE_BASE.into())));
+        rig.net.script_file_at(Script::always(Ok(b"x".to_vec())));
+        rig.whole.script(Script::sequence([
+            Ok(json!({"changed": changed(&[HASH_A, HASH_B])}).to_string()),
+            Ok(json!({"changed": [{"name": "anyio", "version": "4.2.0", "hashes": [HASH_A]}]})
+                .to_string()),
+        ]));
+        rig
+    };
+    let rig = both();
+    assert_eq!(rig.run().unwrap().facts().pip_verified, 2);
+    assert_eq!(rig.whole.kinds(), [WholeKind::Pip, WholeKind::UvLock]);
+    let mut neither = both();
+    neither.config.scripts.pip_files = "/s/no-pip.py".into();
+    neither.config.scripts.uv_lock = "/s/no-uv.py".into();
+    assert_eq!(neither.refusal(), DepsRefusal::NoWholeFileCheck { wf: "/s/no-pip.py".into() });
+    let mut only_uv = both();
+    only_uv.config.scripts.uv_lock = "/s/no-uv.py".into();
+    assert_eq!(only_uv.refusal(), DepsRefusal::NoUvLockCheck { wf: "/s/no-uv.py".into() });
+}
+
+#[test]
+fn a_uv_lock_that_is_not_a_version_bump_quotes_the_checkers_words() {
+    let rig = uv_rig();
+    rig.whole.script(Script::always(Err(fail("verify_uv_lock: a source changed\nand more"))));
+    let refusal = rig.refusal();
+    assert_eq!(
+        refusal,
+        DepsRefusal::UvNotAVersionBump {
+            pf: "uv.lock".into(),
+            got: "verify_uv_lock: a source changed\nand more".into()
+        }
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "uv.lock, read whole, is not a version bump:\n\n    verify_uv_lock: a source changed\n    and more"
+    );
+}
+
+#[test]
+fn a_uv_lock_and_its_diff_that_disagree_refuse_like_a_requirements_file() {
+    let rig = uv_rig();
+    rig.whole.script(Script::always(Ok(json!({"changed": []}).to_string())));
+    let DepsRefusal::DiffAndFileDisagree { pf, got_300, .. } = rig.refusal() else {
+        panic!("expected a disagreement");
+    };
+    assert_eq!((pf.as_str(), got_300.as_str()), ("uv.lock", "[]"));
+}
+
 // ----- what a bump with nothing to ask earns, the receipt facts, the lease -----
 
 #[test]
@@ -1096,10 +1221,15 @@ fn script_paths_follow_the_bash_defaults_and_overrides() {
         defaults.pip_files,
         PathBuf::from("/home/u/.local/share/maintainer/scripts/verify_pip_files.py")
     );
+    assert_eq!(
+        defaults.uv_lock,
+        PathBuf::from("/home/u/.local/share/maintainer/scripts/verify_uv_lock.py")
+    );
     let moved = ScriptPaths::from_env(env(&[
         ("MAINTAINER_SCRIPTS", "/opt/s"),
         ("MAINTAINER_IMAGE_RESOLVER", "/x/resolve.py"),
         ("MAINTAINER_PYPI_VERIFIER", ""),
+        ("MAINTAINER_UV_LOCK_VERIFIER", "/x/uv.py"),
     ]));
     assert_eq!(moved.classifier, PathBuf::from("/opt/s/classify_dependency_bump.py"));
     assert_eq!(moved.image_resolver, PathBuf::from("/x/resolve.py"));
@@ -1109,6 +1239,9 @@ fn script_paths_follow_the_bash_defaults_and_overrides() {
         "an empty override is unset"
     );
     assert_eq!(moved.pip_files, PathBuf::from("/opt/s/verify_pip_files.py"));
+    assert_eq!(moved.uv_lock, PathBuf::from("/x/uv.py"));
+    let beside = ScriptPaths::from_env(env(&[("MAINTAINER_SCRIPTS", "/opt/s")]));
+    assert_eq!(beside.uv_lock, PathBuf::from("/opt/s/verify_uv_lock.py"));
 }
 
 #[test]

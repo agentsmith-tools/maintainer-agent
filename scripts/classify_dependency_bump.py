@@ -158,8 +158,40 @@ def pip_version_key(version):
     return tuple(int(p) for p in parts) if all(p.isdigit() for p in parts) else None
 
 
+# uv.lock, as uv writes it and Dependabot's uv ecosystem rewrites it. The grammar
+# is the whole allowlist for a changed line, removed or added: a package's name,
+# version and PyPI source, its dependency edges, and one table per file it
+# publishes, every URL under files.pythonhosted.org and every hash sha256. A
+# source other than the PyPI index, a URL anywhere else and a key this does not
+# list each fail to match, so none of them has a pattern. What a diff cannot say
+# (which package a hash belongs to, whether the whole file still parses the same
+# way) is read from the files themselves by scripts/verify_uv_lock.py.
+UV_NAME = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+UV_VERSION = r"[A-Za-z0-9][A-Za-z0-9.+!_-]*"
+UV_FILE = (r'\{ url = "https://files\.pythonhosted\.org/packages/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*", '
+           r'hash = "sha256:(?P<hash>[0-9a-f]{64})", size = \d+(?:, upload-time = "[0-9TZ:.+-]+")? \}')
+UV_EDGE = (r'\{ name = "' + UV_NAME + r'"(?:, extra = \["[A-Za-z0-9._-]+"(?:, "[A-Za-z0-9._-]+")*\])?'
+           r'(?:, marker = "[^"\\]*")? \},?')
+UV_SHAPES = (
+    re.compile(r"revision = \d+"),
+    re.compile(r"default-groups = \[\]"),
+    re.compile(r"(?:dependencies|wheels|resolution-markers) = \["),
+    re.compile(r"\]"),
+    re.compile(r"\[\[package\]\]"),
+    re.compile(r'source = \{ registry = "https://pypi\.org/simple" \}'),
+    re.compile(UV_EDGE),
+    re.compile(r'"[^"\\]*",?'),
+)
+UV_NAME_LINE = re.compile(r'name = "(?P<name>' + UV_NAME + r')"')
+UV_VERSION_LINE = re.compile(r'version = "(?P<version>' + UV_VERSION + r')"')
+UV_SDIST_LINE = re.compile(r"sdist = " + UV_FILE)
+UV_WHEEL_LINE = re.compile(UV_FILE + r",")
+
+
 def classify_path(path):
     base = os.path.basename(path)
+    if base == "uv.lock":
+        return "uv-lock"
     if base == "Cargo.lock":
         return "cargo-lock"
     if base == "Cargo.toml":
@@ -193,7 +225,16 @@ MBOX_FROM = re.compile(r"^From [0-9a-f]{40} ")
 
 
 def parse(diff):
-    """{path: [(sign, text), ...]} for every changed line, in order.
+    """{path: [(sign, text), ...]} for every changed line, in order."""
+    return parse_hunks(diff)[0]
+
+
+def parse_hunks(diff):
+    """({path: changed lines}, {path: every hunk line, context included}).
+
+    The first is what every arm reads. The second keeps the context lines for the
+    arm that has to know which package a changed line sits under: a diff names a
+    package once, in a line that is usually not the one that changed.
 
     Only inside a hunk, and only from a net diff. This used to read
     `gh pr diff --patch`, one mbox patch per commit, and skip the commit
@@ -209,7 +250,7 @@ def parse(diff):
     file header hid a removed `--index-url` from the pip arm. The diff is split
     on newline alone, because that is what git wrote it with.
     """
-    files, path, old, new, header = {}, None, 0, 0, False
+    files, full, path, old, new, header = {}, {}, None, 0, 0, False
     for line in diff.split("\n"):
         if old > 0 or new > 0:
             if line.startswith("\\"):
@@ -222,6 +263,7 @@ def parse(diff):
                     old -= 1
                 if line[:1] != "-":
                     new -= 1
+                full[path].append((line[:1], line[1:]))
                 if line[:1] != " ":
                     files[path].append((line[:1], line[1:]))
                 continue
@@ -242,6 +284,7 @@ def parse(diff):
             if path is None or sides[0] != "a/" + path:
                 refuse("the diff renames or copies a file, which is not a version bump", path)
             files.setdefault(path, [])
+            full.setdefault(path, [])
             header = True
             continue
         # A header line of the current file. Guarded on a path because a commit
@@ -257,8 +300,9 @@ def parse(diff):
             old = int(match["old"] if match["old"] is not None else 1)
             new = int(match["new"] if match["new"] is not None else 1)
             files[path].append(HUNK_START)
+            full[path].append(HUNK_START)
             header = False
-    return files
+    return files, full
 
 
 def skeleton(text):
@@ -290,13 +334,14 @@ def main():
         diff = sys.stdin.buffer.read().decode("utf-8")
     except UnicodeDecodeError as err:
         refuse(f"the diff is not UTF-8 ({err.reason} at byte {err.start}), so it was not read")
-    files = parse(diff)
+    files, full = parse_hunks(diff)
     if not files:
         # An empty diff and a diff this parser failed to read look the same from
         # here, and one of them must not be called a dependency bump.
         refuse("the diff named no changed file, so nothing was classified")
 
     pins, images, packages, kinds, changed_lines = [], [], [], {}, 0
+    bumps, brought = [], []
     for path, marked in sorted(files.items()):
         kind = classify_path(path)
         if kind is None:
@@ -504,6 +549,58 @@ def main():
                 packages.append({"path": path, "name": name, "version": version,
                                  "hashes": package["hashes"]})
 
+        elif kind == "uv-lock":
+            # Every changed line is in the grammar, and every added hash belongs to
+            # the package whose `name` and `version` lines precede it on the new side
+            # of the same hunk. A hash with no package above it in its hunk changed
+            # under a package the diff does not show, so nothing could say which
+            # release it belongs to.
+            was, now, hashes_of = {}, {}, {}
+            seen = {" ": None, "-": None, "+": None}  # the package a line of each side is under
+            side = {"old": None, "new": None}
+            for sign, text in full[path]:
+                if (sign, text) == HUNK_START:
+                    side["old"] = side["new"] = None
+                    continue
+                body = text.strip()
+                # A blank line is the separator between packages, so an empty body is a line
+                # of the grammar. It never starts a package, so it attributes nothing.
+                if body and sign != " " and not any(shape.fullmatch(body) for shape in UV_SHAPES) \
+                        and not (UV_NAME_LINE.fullmatch(body) or UV_VERSION_LINE.fullmatch(body)
+                                 or UV_SDIST_LINE.fullmatch(body) or UV_WHEEL_LINE.fullmatch(body)):
+                    refuse("a uv.lock line is outside what a version bump rewrites: a name, a "
+                           "version, the PyPI index as source, a dependency edge, or a file "
+                           "under files.pythonhosted.org with a sha256", path, body[:200])
+                for key, on in (("old", sign != "+"), ("new", sign != "-")):
+                    if not on:
+                        continue
+                    if body == "[[package]]":
+                        side[key] = None
+                    named = UV_NAME_LINE.fullmatch(body)
+                    if named:
+                        side[key] = {"name": named["name"], "version": None}
+                    versioned = UV_VERSION_LINE.fullmatch(body)
+                    if versioned and side[key] is not None:
+                        side[key]["version"] = versioned["version"]
+                        if sign != " ":
+                            (was if key == "old" else now)[side[key]["name"]] = versioned["version"]
+                if sign == "+":
+                    file_line = UV_SDIST_LINE.fullmatch(body) or UV_WHEEL_LINE.fullmatch(body)
+                    if file_line:
+                        owner = side["new"]
+                        if owner is None or owner["version"] is None:
+                            refuse("an added hash has no package above it in its hunk, so the "
+                                   "release it belongs to is not shown", path, body[:200])
+                        hashes_of.setdefault((owner["name"], owner["version"]), []).append(
+                            file_line["hash"])
+            for (name, version), digests in sorted(hashes_of.items()):
+                packages.append({"path": path, "name": name, "version": version, "hashes": digests})
+            for name, version in sorted(now.items()):
+                if name in was and was[name] != version:
+                    bumps.append({"path": path, "name": name, "old": was[name], "new": version})
+                elif name not in was:
+                    brought.append({"path": path, "name": name, "version": version})
+
         elif kind == "workflow":
             for sign, text in lines:
                 match = PIN.match(text)
@@ -548,6 +645,11 @@ def main():
         # And these against PyPI: a hash that is not one of the files the
         # release publishes pins bytes the version number does not name.
         "pip": packages,
+        # A uv.lock version that moved, with the one it replaced, and a package it
+        # brought. `maintainer deps` reads the semver class from the first, which
+        # Dependabot leaves out of the commit message for an indirect dependency.
+        "bumps": bumps,
+        "added": brought,
     }, sys.stdout, indent=2)
     print()
 

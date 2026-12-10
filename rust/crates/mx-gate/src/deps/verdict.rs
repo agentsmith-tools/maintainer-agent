@@ -1,5 +1,6 @@
 //! The classifier's answer, as types.
 
+use crate::deps::WholeKind;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -49,6 +50,33 @@ pub struct PipPackage {
     pub hashes: Vec<String>,
 }
 
+/// A uv.lock version that moved, as `maintainer deps` reads its semver class. `verify-deps` reads
+/// the whole file instead, so this keeps the shape and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UvMove {
+    #[allow(dead_code, reason = "shape only; the routing in bin/maintainer reads it")]
+    path: String,
+    #[allow(dead_code, reason = "shape only; the routing in bin/maintainer reads it")]
+    name: String,
+    #[allow(dead_code, reason = "shape only; the routing in bin/maintainer reads it")]
+    old: String,
+    #[allow(dead_code, reason = "shape only; the routing in bin/maintainer reads it")]
+    new: String,
+}
+
+/// A package a uv.lock bump brought: the same shape, for the same reason.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UvAdded {
+    #[allow(dead_code, reason = "shape only; the routing in bin/maintainer reads it")]
+    path: String,
+    #[allow(dead_code, reason = "shape only; the routing in bin/maintainer reads it")]
+    name: String,
+    #[allow(dead_code, reason = "shape only; the routing in bin/maintainer reads it")]
+    version: String,
+}
+
 /// A diff that is nothing but a dependency bump. Everything it lists still has to
 /// be checked against its registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,14 +101,17 @@ impl Bump {
             .join(", ")
     }
 
-    /// The changed requirements files, which `verify-deps` reads whole at the
-    /// merge base and at the head.
+    /// Every changed file `verify-deps` reads whole, with the reading it gets: a requirements
+    /// file the way pip reads it, a uv.lock as TOML. In the classifier's order.
     #[must_use]
-    pub fn pip_files(&self) -> Vec<&str> {
+    pub fn whole_files(&self) -> Vec<(WholeKind, &str)> {
         self.files
             .iter()
-            .filter(|(_, kind)| kind == "pip-requirements")
-            .map(|(path, _)| path.as_str())
+            .filter_map(|(path, kind)| match kind.as_str() {
+                "pip-requirements" => Some((WholeKind::Pip, path.as_str())),
+                "uv-lock" => Some((WholeKind::UvLock, path.as_str())),
+                _ => None,
+            })
             .collect()
     }
 }
@@ -123,6 +154,12 @@ struct RawBump {
     pins: Vec<Pin>,
     images: Vec<Image>,
     pip: Vec<PipPackage>,
+    #[serde(default)]
+    #[allow(dead_code, reason = "shape only; `maintainer deps` reads it")]
+    bumps: Vec<UvMove>,
+    #[serde(default)]
+    #[allow(dead_code, reason = "shape only; `maintainer deps` reads it")]
+    added: Vec<UvAdded>,
 }
 
 #[derive(Deserialize)]
@@ -255,6 +292,66 @@ mod tests {
   "pip": []
 }"#;
 
+    // A uv.lock diff of two moved packages and one that came along, captured on 2026-12-10.
+    const UV: &str = r#"{
+  "verdict": "dependency-bump",
+  "files": {
+    "uv.lock": "uv-lock"
+  },
+  "changed_lines": 33,
+  "pins": [],
+  "images": [],
+  "pip": [
+    {
+      "path": "uv.lock",
+      "name": "anyio",
+      "version": "4.2.0",
+      "hashes": [
+        "49239031d2d058c649f39a6bd9f2ef44584245664dbd91410140c3cd10d7ada8",
+        "93e26efec4e4e6b35cd96dd20f5700b329ca38251e538a81fa2c884c5a7be759"
+      ]
+    },
+    {
+      "path": "uv.lock",
+      "name": "filelock",
+      "version": "4.3.0",
+      "hashes": [
+        "695b30ef8be5d70127283221ec24b14970b4f9d63eecfb878c78d6cff7a5e724",
+        "08ac49351f6635da2ad1ee0b1b82c5a0c014c020d851ace9cba0b98468c89ae8"
+      ]
+    },
+    {
+      "path": "uv.lock",
+      "name": "newdep",
+      "version": "1.0",
+      "hashes": [
+        "5f457bc668847dabe2e83272bb121179c4385527686a7abdbdd9d7ed983a2fad"
+      ]
+    }
+  ],
+  "bumps": [
+    {
+      "path": "uv.lock",
+      "name": "anyio",
+      "old": "4.1.0",
+      "new": "4.2.0"
+    },
+    {
+      "path": "uv.lock",
+      "name": "filelock",
+      "old": "4.2.4",
+      "new": "4.3.0"
+    }
+  ],
+  "added": [
+    {
+      "path": "uv.lock",
+      "name": "newdep",
+      "version": "1.0"
+    }
+  ]
+}"#;
+
     const REFUSED: &str = r#"{
   "verdict": "refused",
   "reason": "src/lib.rs is not dependency metadata, so this is not a pure bump",
@@ -347,10 +444,39 @@ mod tests {
     }
 
     #[test]
-    fn the_pip_files_are_the_ones_of_kind_pip_requirements() {
-        let text = r#"{"verdict":"dependency-bump","files":{"Cargo.lock":"cargo-lock","requirements.txt":"pip-requirements","docs/req.txt":"pip-requirements"},"changed_lines":1,"pins":[],"images":[],"pip":[]}"#;
-        assert_eq!(bump(text).pip_files(), ["requirements.txt", "docs/req.txt"]);
-        assert!(bump(CARGO).pip_files().is_empty());
+    fn the_whole_files_are_the_requirements_files_and_the_uv_locks_each_with_its_reading() {
+        let text = r#"{"verdict":"dependency-bump","files":{"Cargo.lock":"cargo-lock","requirements.txt":"pip-requirements","uv.lock":"uv-lock","docs/req.txt":"pip-requirements"},"changed_lines":1,"pins":[],"images":[],"pip":[]}"#;
+        assert_eq!(
+            bump(text).whole_files(),
+            [
+                (WholeKind::Pip, "requirements.txt"),
+                (WholeKind::UvLock, "uv.lock"),
+                (WholeKind::Pip, "docs/req.txt")
+            ]
+        );
+        assert!(bump(CARGO).whole_files().is_empty());
+    }
+
+    #[test]
+    fn a_uv_lock_bump_parses_with_the_moves_and_the_packages_it_brought() {
+        let b = bump(UV);
+        assert_eq!(b.files, [("uv.lock".to_string(), "uv-lock".to_string())]);
+        assert_eq!(b.whole_files(), [(WholeKind::UvLock, "uv.lock")]);
+        let names: Vec<&str> = b.pip.iter().map(|package| package.name.as_str()).collect();
+        assert_eq!(names, ["anyio", "filelock", "newdep"]);
+        assert!(b.pip.iter().all(|package| package.path == "uv.lock"));
+    }
+
+    #[test]
+    fn the_moves_of_a_uv_lock_keep_the_shape_the_classifier_prints() {
+        let broken = UV.replace("\"old\"", "\"was\"");
+        assert!(matches!(Verdict::parse(&broken), Err(VerdictError::Shape { .. })));
+        let extra = UV.replace(
+            "\"version\": \"1.0\"\n    }\n  ]\n}",
+            "\"version\": \"1.0\",\n      \"extra\": 1\n    }\n  ]\n}",
+        );
+        assert_ne!(extra, UV, "the edit must have applied");
+        assert!(matches!(Verdict::parse(&extra), Err(VerdictError::Shape { .. })));
     }
 
     #[test]

@@ -173,6 +173,9 @@ pub enum DepsRefusal {
     /// bash line 662: `no whole-file pip check at $wf; run ./install.sh`
     #[error("no whole-file pip check at {wf}; run ./install.sh")]
     NoWholeFileCheck { wf: String },
+    /// bash: `no whole-file uv.lock check at $uvwf; run ./install.sh`
+    #[error("no whole-file uv.lock check at {wf}; run ./install.sh")]
+    NoUvLockCheck { wf: String },
     /// bash lines 664, 665: `could not read the base branch of #$pr`
     #[error("could not read the base branch of #{pr}")]
     BaseBranchUnreadable { pr: PrNumber },
@@ -188,6 +191,9 @@ pub enum DepsRefusal {
     /// bash line 679: `$pf, read whole the way pip reads it, is not a version bump:`
     #[error("{pf}, read whole the way pip reads it, is not a version bump:\n\n{}", indent4(got))]
     NotAVersionBump { pf: String, got: String },
+    /// bash: `$pf, read whole, is not a version bump:` (a uv.lock, which pip does not read)
+    #[error("{pf}, read whole, is not a version bump:\n\n{}", indent4(got))]
+    UvNotAVersionBump { pf: String, got: String },
     /// bash line 686: `could not read the pip packages for $pf out of the verdict`
     #[error("could not read the pip packages for {pf} out of the verdict")]
     PipForFileUnreadable { pf: String },
@@ -239,11 +245,13 @@ impl DepsRefusal {
             | Self::PypiUnconfirmed { .. }
             | Self::PipFilesUnreadable
             | Self::NoWholeFileCheck { .. }
+            | Self::NoUvLockCheck { .. }
             | Self::BaseBranchUnreadable { .. }
             | Self::MergeBaseUnaskable { .. }
             | Self::FileAtMergeBaseUnreadable { .. }
             | Self::FileAtHeadUnreadable { .. }
             | Self::NotAVersionBump { .. }
+            | Self::UvNotAVersionBump { .. }
             | Self::PipForFileUnreadable { .. }
             | Self::WholeFileAnswerUnreadable { .. }
             | Self::DiffAndFileDisagree { .. }
@@ -306,6 +314,8 @@ pub(crate) fn samples() -> Vec<(DepsRefusal, String)> {
             (DepsRefusal::NotAPlainPath { path: "../x".to_string() }, "the requirements path '../x' is not a plain path, so it is not put in an API URL".to_string()),
             (DepsRefusal::ActionNotOwnerRepo { action: "checkout".to_string() }, "the action 'checkout' is not owner/repo[/dir] with plain segments, so it is not put in an API URL".to_string()),
             (DepsRefusal::NoMergeBase { pr: PrNumber::parse("7").unwrap(), got: "x".to_string() }, "GitHub gave no merge base for #7: 'x'".to_string()),
+            (DepsRefusal::NoUvLockCheck { wf: "⟦wf⟧".to_string() }, "no whole-file uv.lock check at ⟦wf⟧; run ./install.sh".to_string()),
+            (DepsRefusal::UvNotAVersionBump { pf: "⟦pf⟧".to_string(), got: "⟦got⟧".to_string() }, "⟦pf⟧, read whole, is not a version bump:\n\n    ⟦got⟧".to_string()),
     ]
 }
 
@@ -323,6 +333,8 @@ mod tests {
             DepsRefusal::NotAPlainPath { .. } => 42,
             DepsRefusal::ActionNotOwnerRepo { .. } => 43,
             DepsRefusal::NoMergeBase { .. } => 44,
+            DepsRefusal::NoUvLockCheck { .. } => 45,
+            DepsRefusal::UvNotAVersionBump { .. } => 46,
             DepsRefusal::NoClassifier { .. } => 0,
             DepsRefusal::HeadUnreadable { .. } => 1,
             DepsRefusal::HeadMoved { .. } => 2,
@@ -368,7 +380,7 @@ mod tests {
     #[test]
     fn every_variant_has_exactly_one_sample() {
         let table = samples();
-        assert_eq!(table.len(), 45, "one row per variant");
+        assert_eq!(table.len(), 47, "one row per variant");
         for (at, (value, _)) in table.iter().enumerate() {
             assert_eq!(rank(value), at, "row {at} is out of order: {value:?}");
         }

@@ -3237,6 +3237,30 @@ REBASE_ASK = "@dependabot rebase"
 DEPS_LEVELS = {"none": (), "patch": ("patch",), "minor": ("patch", "minor")}
 _SEMVER = re.compile(r"^version-update:semver-(major|minor|patch)$")
 _DEPS_KEY = re.compile(r"^(-| ) ([a-z][a-z-]*): ?(.*)$")
+
+
+def _pep503(name: str) -> str:
+    """A package name the way PyPI compares it: lower case, runs of `-_.` as one `-`."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _lock_class(old: str, new: str):
+    """major, minor or patch for a plain dotted release moving up, or None.
+
+    Dependabot writes no update-type for an indirect dependency, and the old
+    version is not in its commit message, so the class comes from the two
+    versions the classifier read off the lockfile diff. A version it cannot order
+    (a pre-release, an epoch, a local part) has no class, and no class goes to a
+    person.
+    """
+    def key(v):
+        parts = v.split(".")
+        return tuple(int(x) for x in parts) if all(x.isdigit() for x in parts) else None
+    a, b = key(old), key(new)
+    if a is None or b is None or b <= a:
+        return None
+    a, b = (a + (0, 0, 0))[:3], (b + (0, 0, 0))[:3]
+    return "major" if a[0] != b[0] else "minor" if a[1] != b[1] else "patch"
 _DEPS_FIELDS = ("number,title,state,author,headRefOid,headRefName,isCrossRepository,"
                 "headRepository,headRepositoryOwner,mergeStateStatus,mergeable,statusCheckRollup")
 
@@ -3510,22 +3534,41 @@ def _deps_route(info: dict, level: str, me: str) -> tuple[str, list[str]]:
     digest_only = (verdict.get("verdict") == "dependency-bump" and bool(files) and bool(images)
                    and all(k == "dockerfile" for k in files.values())
                    and all(i.get("same_tag") is True for i in images))
+    # A uv.lock bump: the classifier read each version that moved, and the one it
+    # replaced, off the diff. A lock-only pull request has its semver class there
+    # when the commit gives none, and every version the lock moved has to be one
+    # the commit names, so a package nobody announced is not waved through.
+    lock_only = (verdict.get("verdict") == "dependency-bump" and bool(files)
+                 and all(k == "uv-lock" for k in files.values()))
+    moves = (verdict.get("bumps") or []) if lock_only else []
     if members is None:
         reasons.append(problem + ", so no member has a semver class")
     for m in members or []:
         name = safe_for_prompt(m.get("dependency-name", "?"), 60)
         cls = _SEMVER.match(m.get("update-type", ""))
-        if cls and cls.group(1) == "major":
+        kind = cls.group(1) if cls else None
+        if kind is None and moves:
+            move = next((b for b in moves if _pep503(b.get("name", "")) == _pep503(m.get("dependency-name", ""))
+                         and b.get("new") == m.get("dependency-version")), None)
+            kind = _lock_class(move["old"], move["new"]) if move else None
+        if kind == "major":
             reasons.append(f"{name} is semver-major")
-        elif not cls and digest_only and DEPS_LEVELS[level]:
+        elif not kind and digest_only and DEPS_LEVELS[level]:
             continue
-        elif not cls and digest_only:
+        elif not kind and digest_only:
             reasons.append(f"{name} is a digest-only bump and DEPS_AUTOMERGE={level}")
-        elif not cls:
+        elif not kind:
             reasons.append(f"{name} carries no update-type and the diff is not a digest-only bump of "
                            f"the same image and tag, so its semver class is unknown")
-        elif cls.group(1) not in DEPS_LEVELS[level]:
-            reasons.append(f"{name} is semver-{cls.group(1)} and DEPS_AUTOMERGE={level}")
+        elif kind not in DEPS_LEVELS[level]:
+            reasons.append(f"{name} is semver-{kind} and DEPS_AUTOMERGE={level}")
+    if members is not None and lock_only:
+        named = {(_pep503(m.get("dependency-name", "")), m.get("dependency-version")) for m in members}
+        for b in moves:
+            if (_pep503(b.get("name", "")), b.get("new")) not in named:
+                reasons.append(f"the lock moves {safe_for_prompt(b.get('name', '?'), 60)} "
+                               f"{safe_for_prompt(b.get('old', '?'), 40)} -> {safe_for_prompt(b.get('new', '?'), 40)}, "
+                               f"which the commit message does not name")
     if reasons:
         return "human", reasons
     return "verify", []
@@ -3593,6 +3636,12 @@ def _deps_block(pr: str, level: str, me: str) -> list[str]:
                    f"in {len(v.get('files') or {})} file(s)")
     else:
         out.append("  classifier: refused: " + safe_for_prompt(v.get("reason", "?"), 120))
+    for b in v.get("bumps") or []:
+        out.append(f"  lock: {safe_for_prompt(b.get('name', '?'), 60)} {safe_for_prompt(b.get('old', '?'), 40)} -> "
+                   f"{safe_for_prompt(b.get('new', '?'), 40)} "
+                   f"({_lock_class(b.get('old', ''), b.get('new', '')) or 'no semver class'})")
+    for a in v.get("added") or []:
+        out.append(f"  lock adds: {safe_for_prompt(a.get('name', '?'), 60)} {safe_for_prompt(a.get('version', '?'), 40)}")
     out.append(f"  ci: {ci['pass']} pass, {ci['skipped']} skipped, {len(ci['failing'])} failing, "
                f"{len(ci['pending'])} pending" + (f" (failing: {', '.join(ci['failing'])})" if ci["failing"] else ""))
     out.append(f"  merge state: {meta.get('mergeStateStatus') or '?'}, mergeable {meta.get('mergeable') or '?'}")

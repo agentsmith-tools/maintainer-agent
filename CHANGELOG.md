@@ -10,6 +10,28 @@ middle digit.
 
 ## [Unreleased]
 
+### Added
+
+- **A Dependabot pull request that changes `uv.lock` goes through the same gate as the other bumps.**
+  `maintainer deps` sent every one to a person: the classifier knew no `uv.lock`, and Dependabot's uv updater
+  gives an indirect dependency no `update-type`, so the member had no semver class. The classifier now reads a
+  `uv.lock` diff line by line against an allowlist (a version, a registry source, a file's url and its sha256) and
+  lists each version that moved, the version it replaced and each package the bump brought. The new
+  `scripts/verify_uv_lock.py` parses the lock at the merge base and at the head as TOML and accepts a version
+  moving up with the hashes of that release, a registry package some other package needs, dropped packages and
+  files, rewritten dependency edges and markers, and `revision` going up. It refuses a source other than the
+  PyPI index, a url outside `files.pythonhosted.org/packages/`, a hash that is not sha256, and a hash added to a
+  package that keeps its version. `maintainer-merge verify-deps` asks PyPI about every package of the lock and
+  refuses unless the whole-file reading and the diff name the same packages and hashes, as it does for a
+  requirements file; a host without the script refuses instead of skipping the check. The Rust twin of
+  `maintainer-merge` does the same and has two new refusals, with their messages in the golden file.
+  `maintainer deps` takes the semver class of a lock-only pull request from the old and new versions when the
+  commit gives none, sends semver-major, a version it cannot order and a lock move the commit does not name to a
+  person, and prints the `lock:` and `lock adds:` lines. `MAINTAINER_UV_LOCK_VERIFIER` names the script.
+  On the lock pair of mojo-dllm #326, which `deps` sent to a person (filelock 4.2.4 to 4.3.0, bringing
+  max-shmem-libs 26.6.0), the reader returns those two packages and no others. Covered by 31 unit cases, a block
+  in test suites 05 and 11, eight Rust flow cases, ten differential scenarios and a mutation run of the guards.
+
 ### Fixed
 
 - **A power cut no longer wedges a checkout: `refresh` drops a `pN` branch whose commit is gone and hardens git's writes.**
@@ -27,6 +49,7 @@ middle digit.
   `tests/test_refresh_broken_refs.py` has eight cases, and each guard in `heal_broken_refs` was mutation-proved.
 
 ## [0.14.0] - 2026-12-07
+
 
 ### Security
 

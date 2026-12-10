@@ -100,6 +100,7 @@ Every name below is read by the code. A test fails when the code reads a
 | `MAINTAINER_PYPI_VERIFIER` | the script `verify-deps` asks whether every pinned pip hash is a file the release publishes. Default: `scripts/verify_pypi_release.py` |
 | `MAINTAINER_PYPI_URL` | the JSON API that script asks. Default: `https://pypi.org/pypi`. The test suite points it at a `file://` tree |
 | `MAINTAINER_PIP_FILES_VERIFIER` | the script `verify-deps` reads a requirements file with, whole, at the merge base and the head. Default: `scripts/verify_pip_files.py` |
+| `MAINTAINER_UV_LOCK_VERIFIER` | the script `verify-deps` reads a `uv.lock` with, whole, at the merge base and the head. A bump that changes a `uv.lock` refuses when it is missing. Default: `scripts/verify_uv_lock.py` |
 | `MAINTAINER_CLASSIFY_TIMEOUT` | seconds `verify-deps` gives the dependency classifier before refusing. Default: `CLASSIFY_TIMEOUT` in `lib/defaults.env` |
 | `MAINTAINER_FAILURE_SHAPES` | path of the failure-classification table. Default: `lib/failure-shapes.json` |
 | `MAINTAINER_SETTINGS` | the permission file the backend uses (the claude settings or the opencode config), replacing the profile's own. `run.sh` sets it itself to swap in the rehearsal wall |

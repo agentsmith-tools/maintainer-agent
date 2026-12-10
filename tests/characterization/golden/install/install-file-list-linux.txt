@@ -48,4 +48,5 @@
 -rwx ./.local/share/maintainer/scripts/transcript.py
 -rwx ./.local/share/maintainer/scripts/verify_pip_files.py
 -rwx ./.local/share/maintainer/scripts/verify_pypi_release.py
+-rwx ./.local/share/maintainer/scripts/verify_uv_lock.py
 -rwx ./.local/share/maintainer/scripts/wall_probe.py

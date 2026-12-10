@@ -10,7 +10,7 @@
 use crate::deps::pydump::{Triple, dumps_sorted};
 use crate::deps::{
     ActionRepo, Bump, Checked, Classifier, ClassifierExit, DepsRefusal, HelperScript, Net,
-    PlainPath, Verdict, WholeFile,
+    PlainPath, Verdict, WholeFile, WholeKind,
 };
 use crate::{
     Action, CommitId, GateDecision, GhFailure, GhPort, HeadArg, Helper, LeaseFree, PrNumber,
@@ -48,7 +48,7 @@ impl<T: GhPort + ?Sized> DepsGh for T {
     }
 }
 
-/// Where the four helper scripts are. Each is `python3 <path>` for the adapters and a
+/// Where the five helper scripts are. Each is `python3 <path>` for the adapters and a
 /// `[ -f ]` question for the flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptPaths {
@@ -56,11 +56,12 @@ pub struct ScriptPaths {
     pub image_resolver: PathBuf,
     pub pypi_verifier: PathBuf,
     pub pip_files: PathBuf,
+    pub uv_lock: PathBuf,
 }
 
 impl ScriptPaths {
     /// The bash defaults: `${MAINTAINER_SCRIPTS:-$HOME/.local/share/maintainer/scripts}` and the
-    /// three `MAINTAINER_*` overrides. An empty variable counts as unset, as `${v:-x}` does.
+    /// four `MAINTAINER_*` overrides. An empty variable counts as unset, as `${v:-x}` does.
     pub fn from_env(var: impl Fn(&str) -> Option<String>) -> Self {
         let set = |name: &str| var(name).filter(|value| !value.is_empty());
         let dir = set("MAINTAINER_SCRIPTS").map_or_else(
@@ -76,6 +77,7 @@ impl ScriptPaths {
             image_resolver: pick("MAINTAINER_IMAGE_RESOLVER", "resolve_image_digest.py"),
             pypi_verifier: pick("MAINTAINER_PYPI_VERIFIER", "verify_pypi_release.py"),
             pip_files: pick("MAINTAINER_PIP_FILES_VERIFIER", "verify_pip_files.py"),
+            uv_lock: pick("MAINTAINER_UV_LOCK_VERIFIER", "verify_uv_lock.py"),
         }
     }
 }
@@ -638,7 +640,8 @@ fn whole_file_triples(answer: &str) -> Option<Vec<Triple>> {
         .collect()
 }
 
-/// Every requirements file read whole, the way pip reads it, and compared with the diff's reading.
+/// Every requirements file read whole, the way pip reads it, and every uv.lock read whole as TOML,
+/// each compared with the diff's reading.
 fn check_pip_files(
     config: &DepsConfig,
     ports: &DepsPorts<'_>,
@@ -646,11 +649,17 @@ fn check_pip_files(
     head: &CommitId,
     bump: &Bump,
 ) -> Result<(), DepsRefusal> {
-    let files = bump.pip_files();
+    let files = bump.whole_files();
     if files.is_empty() {
         return Ok(());
     }
-    missing(ports.fs, HelperScript::WholeFile, &config.scripts.pip_files)?;
+    // Each checker a changed file needs is there before anything is asked of GitHub.
+    if files.iter().any(|(kind, _)| *kind == WholeKind::Pip) {
+        missing(ports.fs, HelperScript::WholeFile, &config.scripts.pip_files)?;
+    }
+    if files.iter().any(|(kind, _)| *kind == WholeKind::UvLock) {
+        missing(ports.fs, HelperScript::UvLockFile, &config.scripts.uv_lock)?;
+    }
     let base_ref = match ports.gh.base_ref(pr) {
         Ok(raw) if !captured(&raw).is_empty() => captured(&raw).to_string(),
         _ => return Err(DepsRefusal::BaseBranchUnreadable { pr: pr.clone() }),
@@ -662,7 +671,7 @@ fn check_pip_files(
     let merge_base = CommitId::parse_full(captured(&merge_base)).map_err(|_| {
         DepsRefusal::NoMergeBase { pr: pr.clone(), got: slice(captured(&merge_base), 0, 40) }
     })?;
-    for file in files {
+    for (kind, file) in files {
         let path = PlainPath::parse(file)?;
         let at_base = ports.net.file_at(&config.repo_slug, &path, &merge_base).map_err(|_| {
             DepsRefusal::FileAtMergeBaseUnreadable {
@@ -676,12 +685,14 @@ fn check_pip_files(
                 real_head_8: head.short().to_string(),
             }
         })?;
-        let answer = ports.whole_file.check(&path, &at_base, &at_head).map_err(|failure| {
-            DepsRefusal::NotAVersionBump {
-                pf: file.to_string(),
-                got: captured(&failure.output).to_string(),
-            }
-        })?;
+        let answer =
+            ports.whole_file.check(kind, &path, &at_base, &at_head).map_err(|failure| {
+                let (pf, got) = (file.to_string(), captured(&failure.output).to_string());
+                match kind {
+                    WholeKind::Pip => DepsRefusal::NotAVersionBump { pf, got },
+                    WholeKind::UvLock => DepsRefusal::UvNotAVersionBump { pf, got },
+                }
+            })?;
         let want: Vec<Triple> = bump
             .pip
             .iter()

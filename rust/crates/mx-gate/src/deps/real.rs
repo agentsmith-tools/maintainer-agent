@@ -10,7 +10,7 @@
 
 use crate::deps::{
     ActionRepo, Classifier, ClassifierExit, ClassifierRun, DepsGh, GitObject, Net, NetFailure,
-    PlainPath, TagRef, WholeFile,
+    PlainPath, TagRef, WholeFile, WholeKind,
 };
 use crate::{CommitId, GhFailure, PrNumber};
 use mx_ports::{Proc, ProcError, ProcExit, ProcOutput, ProcSpec};
@@ -355,23 +355,30 @@ impl Drop for Scratch {
     }
 }
 
-/// [`WholeFile`] through `python3 verify_pip_files.py <base> <head>` on two files in a private
-/// scratch directory.
+/// [`WholeFile`] through `python3 <script> <base> <head>` on two files in a private scratch
+/// directory: `verify_pip_files.py` for a requirements file, `verify_uv_lock.py` for a uv.lock.
 pub struct RealWholeFile<'a> {
     proc: &'a dyn Proc,
-    script: PathBuf,
+    pip_script: PathBuf,
+    uv_script: PathBuf,
 }
 
 impl<'a> RealWholeFile<'a> {
-    /// An adapter that runs `python3 <script>`.
+    /// An adapter that runs `python3 <script>`, the pip one or the uv one by the file's kind.
     #[must_use]
-    pub fn new(proc: &'a dyn Proc, script: PathBuf) -> Self {
-        Self { proc, script }
+    pub fn new(proc: &'a dyn Proc, pip_script: PathBuf, uv_script: PathBuf) -> Self {
+        Self { proc, pip_script, uv_script }
     }
 }
 
 impl WholeFile for RealWholeFile<'_> {
-    fn check(&self, _path: &PlainPath, base: &[u8], head: &[u8]) -> Result<String, NetFailure> {
+    fn check(
+        &self,
+        kind: WholeKind,
+        _path: &PlainPath,
+        base: &[u8],
+        head: &[u8],
+    ) -> Result<String, NetFailure> {
         let scratch = Scratch::new()
             .map_err(|error| refused(format!("cannot create a scratch directory: {error}")))?;
         let write = |name: &str, bytes: &[u8]| -> Result<PathBuf, NetFailure> {
@@ -380,7 +387,12 @@ impl WholeFile for RealWholeFile<'_> {
                 .map_err(|error| refused(format!("cannot write {name}: {error}")))
         };
         let (base, head) = (write("base", base)?, write("head", head)?);
-        let script = self.script.display().to_string();
+        let script = match kind {
+            WholeKind::Pip => &self.pip_script,
+            WholeKind::UvLock => &self.uv_script,
+        }
+        .display()
+        .to_string();
         let spec = ProcSpec::command(
             "python3",
             [script.as_str(), &base.display().to_string(), &head.display().to_string()],
@@ -868,10 +880,19 @@ mod tests {
     #[test]
     fn the_real_whole_file_helper_reads_two_files_and_lists_the_pin_that_moved() {
         let proc = real_proc();
-        let whole = RealWholeFile::new(&proc, repo_script("verify_pip_files.py"));
+        let whole = RealWholeFile::new(
+            &proc,
+            repo_script("verify_pip_files.py"),
+            repo_script("verify_uv_lock.py"),
+        );
         let path = PlainPath::parse("requirements.txt").unwrap();
         let answer = whole
-            .check(&path, &pins("6.0.2", &"a".repeat(64)), &pins("6.0.3", &"b".repeat(64)))
+            .check(
+                WholeKind::Pip,
+                &path,
+                &pins("6.0.2", &"a".repeat(64)),
+                &pins("6.0.3", &"b".repeat(64)),
+            )
             .unwrap();
         let value: serde_json::Value = serde_json::from_str(&answer).unwrap();
         assert_eq!(value["changed"][0]["name"], "PyYAML");
@@ -881,12 +902,61 @@ mod tests {
     #[test]
     fn the_real_whole_file_helper_refuses_a_file_that_is_not_a_version_bump() {
         let proc = real_proc();
-        let whole = RealWholeFile::new(&proc, repo_script("verify_pip_files.py"));
+        let whole = RealWholeFile::new(
+            &proc,
+            repo_script("verify_pip_files.py"),
+            repo_script("verify_uv_lock.py"),
+        );
         let path = PlainPath::parse("requirements.txt").unwrap();
         let failure = whole
-            .check(&path, &pins("6.0.2", &"a".repeat(64)), b"evil==1 \\\n    --hash=sha256:00\n")
+            .check(
+                WholeKind::Pip,
+                &path,
+                &pins("6.0.2", &"a".repeat(64)),
+                b"evil==1 \\\n    --hash=sha256:00\n",
+            )
             .unwrap_err();
         assert!(failure.output.starts_with("verify_pip_files:"), "{}", failure.output);
+    }
+
+    fn uv_lock(version: &str, source: &str, hash: &str) -> Vec<u8> {
+        let url = format!("https://files.pythonhosted.org/packages/aa/bb/anyio-{version}.tar.gz");
+        format!(
+            "version = 1\nrevision = 3\nrequires-python = \">=3.12\"\n\n[[package]]\nname = \"anyio\"\nversion = \"{version}\"\nsource = {source}\nsdist = {{ url = \"{url}\", hash = \"sha256:{hash}\", size = 10, upload-time = \"2026-01-01T00:00:00Z\" }}\n"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn the_real_whole_file_helper_reads_a_uv_lock_with_the_uv_script() {
+        let proc = real_proc();
+        let whole = RealWholeFile::new(
+            &proc,
+            repo_script("verify_pip_files.py"),
+            repo_script("verify_uv_lock.py"),
+        );
+        let path = PlainPath::parse("uv.lock").unwrap();
+        let registry = "{ registry = \"https://pypi.org/simple\" }";
+        let answer = whole
+            .check(
+                WholeKind::UvLock,
+                &path,
+                &uv_lock("4.1.0", registry, &"a".repeat(64)),
+                &uv_lock("4.2.0", registry, &"b".repeat(64)),
+            )
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(value["changed"][0]["name"], "anyio");
+        assert_eq!(value["changed"][0]["version"], "4.2.0");
+        let failure = whole
+            .check(
+                WholeKind::UvLock,
+                &path,
+                &uv_lock("4.1.0", registry, &"a".repeat(64)),
+                &uv_lock("4.2.0", "{ git = \"https://example.invalid/anyio\" }", &"b".repeat(64)),
+            )
+            .unwrap_err();
+        assert!(failure.output.starts_with("verify_uv_lock:"), "{}", failure.output);
     }
 
     const CARGO_DIFF: &str = "diff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -1,3 +1,3 @@\n [[package]]\n name = \"serde\"\n-version = \"1.0.1\"\n+version = \"1.0.2\"\n";
