@@ -10,6 +10,22 @@ middle digit.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A power cut no longer wedges a checkout: `refresh` drops a `pN` branch whose commit is gone and hardens git's writes.**
+  On 2026-12-05 the laptop lost power at 21:41:27, 24 seconds after three review runs started. From the next
+  morning every refresh of the mojo-dllm checkout stopped on `fatal: bad object refs/heads/p325`, and five runs
+  failed with an alert until someone repaired the checkout by hand. git's default is
+  `core.fsync=committed,-loose-object`. A fetch of fewer than 100 objects (`fetch.unpackLimit`), which is what a pull
+  request head is, writes loose objects that are not flushed, while the ref that names them is, so a ref can outlive
+  its commit and `git fetch` stops on it because it offers every local branch to the remote.
+  `refresh` now drops each `pN` whose commit is missing (`heal_broken_refs`, noted in the start output; the fetch
+  writes it again while the pull request is open) and sets `core.fsync=all` in the checkout when the owner has not
+  chosen a value, which also covers the agent's own fetches. `main`, other branches and `refs/remotes` are never
+  dropped: git's fetch downloads a lost remote-tracking commit by itself (measured in the test), and a lost `main`
+  needs a person. A check that cannot run raises, so a broken checkout never reads as a healthy one.
+  `tests/test_refresh_broken_refs.py` has eight cases, and each guard in `heal_broken_refs` was mutation-proved.
+
 ## [0.14.0] - 2026-12-07
 
 ### Security

@@ -349,6 +349,49 @@ def gh_list(*args: str):
     return rows
 
 
+# The local branches the refresh writes itself: refs/pull/N/head fetched into pN.
+_PR_BRANCH = re.compile(r"refs/heads/p[0-9]+")
+
+
+def heal_broken_refs() -> list[str]:
+    """Drop each local pN branch whose commit is not in the repository; return the names dropped.
+
+    git's default is core.fsync=committed,-loose-object. A fetch of fewer than 100 objects (a
+    pull request head, the usual case) writes loose objects that are not flushed, and the ref
+    that names them is. After a power cut the ref can outlive its commit, and from then on every
+    `git fetch` stops on `fatal: bad object refs/heads/pN` because it offers every local branch
+    to the remote. On 2026-12-06 that failed five runs of one checkout, and a person dropped the
+    ref by hand.
+
+    Only pN is dropped. The refresh fetches it again when the pull request is still open, so
+    nothing is lost, and no person works on it. main, any other branch and refs/remotes are not
+    touched: git's own fetch downloads a lost remote-tracking commit, and a lost main needs a
+    person. A check that cannot run raises, so a broken checkout is never read as a healthy one.
+    """
+    listing = run("git", "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
+    by_sha: dict[str, list[str]] = {}
+    for line in listing.splitlines():
+        sha, _, name = line.partition(" ")
+        if _PR_BRANCH.fullmatch(name):
+            by_sha.setdefault(sha, []).append(name)
+    if not by_sha:
+        return []
+    probe = _spawn(("git", "cat-file", "--batch-check"), cwd=REPO, input="\n".join(by_sha) + "\n")
+    answers = probe.stdout.splitlines()
+    if probe.returncode != 0 or len(answers) != len(by_sha):
+        raise SystemExit(
+            f"maintainer: could not check whether the pN branches still have their commits "
+            f"(git cat-file exit {probe.returncode}, {len(answers)} answers for {len(by_sha)} "
+            f"commits).\n{probe.stderr.strip()}")
+    dropped: list[str] = []
+    for sha, answer in zip(by_sha, answers):
+        if answer.split()[-1] == "missing":
+            for name in by_sha[sha]:
+                run("git", "update-ref", "-d", "--no-deref", name)
+                dropped.append(name)
+    return dropped
+
+
 def refresh() -> tuple[str, str, list[str], list[str]]:
     """Fast-forward main and fetch every open PR head. Returns (before, after, commits, notes)."""
     notes: list[str] = []
@@ -358,6 +401,14 @@ def refresh() -> tuple[str, str, list[str], list[str]]:
             "maintainer: the working tree has uncommitted changes, so the refresh "
             "stopped rather than touching them.\n\n" + dirty +
             "\n\nCommit, stash or clean these by hand, then re-run.")
+
+    # Every git command in this checkout, the agent's own fetches included, writes loose objects
+    # to the disk before it moves a ref. A value the owner already chose is kept.
+    if not run("git", "config", "--get", "core.fsync", check=False):
+        run("git", "config", "core.fsync", "all")
+    for name in heal_broken_refs():
+        notes.append(f"dropped {name}: its commit is not in the repository (an unclean shutdown "
+                     f"can lose recent loose objects), so the fetch below writes it again")
 
     before = run("git", "rev-parse", "HEAD")
     run("git", "fetch", "origin", "--prune", "--tags", "--quiet")

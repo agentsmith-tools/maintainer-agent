@@ -1638,6 +1638,14 @@ MX_TREE="$root" python3 -B "$suite_root/tests/test_refresh_pr_fetch.py" >/dev/nu
     && ok "refresh() notes a PR head that could not be fetched, and adds no note when it can" \
     || bad "refresh() does not note a stale pN, or notes a fetched head (tests/test_refresh_pr_fetch.py)"
 
+echo "== refresh() heals a pN branch whose commit a power cut took =="
+# Only this line runs tests/test_refresh_broken_refs.py: a python file under tests/ runs only
+# when a case names it. The count is asserted because a file that selects no test also exits 0.
+heal_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_refresh_broken_refs.py" 2>&1)"; heal_rc=$?
+[ "$heal_rc" = 0 ] && grep -q '^Ran 8 tests' <<<"$heal_out" \
+    && ok "refresh() drops a pN branch whose commit is gone, keeps every other ref, and sets core.fsync=all (8 cases)" \
+    || bad "refresh() does not heal a lost pN commit (rc=$heal_rc, tests/test_refresh_broken_refs.py): $(printf '%s' "$heal_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
+
 echo "== snapshot() stops when gh cannot list PRs or issues =="
 # Only this line runs tests/test_snapshot_gh_failure.py: a python file under
 # tests/ runs only when a case names it.
