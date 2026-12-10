@@ -42,6 +42,21 @@ if [ -f "$_sh" ]; then
         || ok "the shell suite image is not a -slim variant that drops git"
 fi
 
+# The magent shell suite runs run.sh inside its container, and run.sh refuses to start below
+# MIN_FREE_GIB free on /tmp. The container's /tmp is the suite_tmpfs size, so it must be larger
+# than the floor or every run.sh case fails the disk floor (issue #393: 38 of 40 failures).
+_mg="$root/profiles/magent/verify.d/shell.sh"
+_mgprof="$root/profiles/magent/profile.env"
+if [ -f "$_mg" ] && [ -f "$_mgprof" ]; then
+    _tm="$(sed -n 's/^suite_tmpfs() *{ *printf *.\([0-9]*\)g.*/\1/p' "$_mg")"
+    _floor="$(sed -n 's/^MIN_FREE_GIB=\([0-9]*\).*/\1/p' "$_mgprof")"
+    if [ -n "$_tm" ] && [ -n "$_floor" ] && [ "$_tm" -gt "$_floor" ]; then
+        ok "the magent shell suite's tmpfs (${_tm}g) is above MIN_FREE_GIB=$_floor"
+    else
+        bad "the magent shell suite's tmpfs is '${_tm:-unset}' GiB, not above MIN_FREE_GIB=${_floor:-unset}, so the disk floor refuses run.sh inside the container"
+    fi
+fi
+
 # The specific one that cost the two runs.
 if [ -f "$_sh" ]; then
     _needs="$(sed -n 's/^suite_needs() *{ *printf *.\([^\x27"]*\).*/\1/p' "$_sh")"
