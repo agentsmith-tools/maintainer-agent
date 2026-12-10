@@ -416,13 +416,15 @@ overdue_stamp_report() {  # $1 = the report
 #
 # The per-profile lock holds tasks of one profile apart and lets profiles run model sessions and
 # podman verifies side by side. Their memory adds up, and an out-of-memory kill lands in
-# `killed-silently`, a failure that needs a person. The figures behind the three values are in
+# `killed-silently`, a failure that needs a person. The figures behind the four values are in
 # the profile.env files.
 #
-# Three limits, all declared in profile.env with the reason beside the number:
+# Four limits, all declared in profile.env with the reason beside the number:
 #   HOST_MAX_RUNS           how many runs of ALL profiles may work at once
-#   MIN_FREE_GIB            the free space a run needs on the state directory, the podman
-#                           storage and TMPDIR before it starts
+#   MIN_FREE_GIB            the free space a run needs on the state directory and the podman
+#                           storage before it starts
+#   MIN_FREE_TMP_GIB        the free space a run needs on TMPDIR, which holds scratch and not
+#                           images, and can be a RAM tmpfs that a person's sessions share
 #   CATCHUP_SPREAD_SECONDS  how far a timer that fired late (after a resume) spreads its start
 # A value that is not a number refuses the run. There is no silent fallback: a limit that is
 # quietly off is the failure this exists to end.
@@ -432,6 +434,9 @@ host_limits_check() {
     case "$MIN_FREE_GIB" in ''|*[!0-9]*|0|0[0-9]*)
         alert "MIN_FREE_GIB='$MIN_FREE_GIB' is not a whole number of at least 1; set it in profile.env"; exit 1 ;; esac
     [ "${#MIN_FREE_GIB}" -le 6 ] || { alert "MIN_FREE_GIB='$MIN_FREE_GIB' is above 999999, the largest floor accepted (GiB); set it in profile.env"; exit 64; }
+    case "$MIN_FREE_TMP_GIB" in ''|*[!0-9]*|0|0[0-9]*)
+        alert "MIN_FREE_TMP_GIB='$MIN_FREE_TMP_GIB' is not a whole number of at least 1; set it in profile.env"; exit 1 ;; esac
+    [ "${#MIN_FREE_TMP_GIB}" -le 6 ] || { alert "MIN_FREE_TMP_GIB='$MIN_FREE_TMP_GIB' is above 999999, the largest floor accepted (GiB); set it in profile.env"; exit 64; }
     case "$CATCHUP_SPREAD_SECONDS" in ''|*[!0-9]*)
         alert "CATCHUP_SPREAD_SECONDS='$CATCHUP_SPREAD_SECONDS' is not a whole number of seconds; set it in profile.env"; exit 1 ;; esac
 }
@@ -512,11 +517,21 @@ podman_storage_dir() {
     printf '%s' "${root:-${XDG_DATA_HOME:-$HOME/.local/share}/containers/storage}"
 }
 
-# $1 = what the path is, $2 = the path. df is asked about the nearest directory that exists, since
-# a storage nobody has used yet has no mount of its own to ask about. A df that fails, or whose
-# answer is not a number, refuses the run: a guard that cannot ask must not pass.
+# The four largest entries one level under $1, as `<size> GiB <path>` joined by commas, the
+# directory itself left out and equal sizes in name order. Printed to the log by a refusal so the
+# next one says what filled the mount. du is given 10 seconds and every error is dropped: a
+# diagnosis that cannot be made adds nothing and never changes the refusal.
+disk_hogs() {
+    timeout 10 du -xk --max-depth=1 -- "$1" 2>/dev/null | LC_ALL=C sort -t $'\t' -k1,1nr -k2,2 \
+        | awk -F '\t' -v dir="$1" '$2 != dir && n < 4 { printf "%s%.1f GiB %s", (n++ ? ", " : ""), $1 / 1048576, $2 } END { if (n) printf "\n" }'
+}
+
+# $1 = what the path is, $2 = the path, $3 = the floor in GiB, $4 = the name of the setting that
+# holds it. df is asked about the nearest directory that exists, since a storage nobody has used
+# yet has no mount of its own to ask about. A df that fails, or whose answer is not a number,
+# refuses the run: a guard that cannot ask must not pass.
 disk_floor_one() {
-    local role="$1" path="$2" probe row avail mount
+    local role="$1" path="$2" floor="$3" setting="$4" probe row avail mount hogs
     probe="$path"
     while [ ! -e "$probe" ] && [ "$probe" != / ] && [ "$probe" != . ]; do probe="$(dirname "$probe")"; done
     if ! row="$(df -Pk -- "$probe" 2>/dev/null)"; then
@@ -528,17 +543,21 @@ disk_floor_one() {
     case "$avail" in ''|*[!0-9]*)
         alert "disk floor: cannot read the free space of $path ($role): df printed nothing usable; refusing to run"
         exit 1 ;; esac
-    [ "$avail" -ge $(( MIN_FREE_GIB * 1048576 )) ] && return 0
+    [ "$avail" -ge $(( floor * 1048576 )) ] && return 0
+    hogs="$(disk_hogs "$probe")"
+    [ -n "$hogs" ] && printf 'largest under %s: %s\n' "$probe" "$hogs" >>"$log"
     # A full disk heals only when somebody frees it, but the refusal costs a run nothing and the
     # next slot looks again, so it is the transient kind with the mount named.
-    alert_transient "disk floor: only $(awk -v k="$avail" 'BEGIN { printf "%.1f", k / 1048576 }') GiB free on $mount ($role $path), below MIN_FREE_GIB=$MIN_FREE_GIB; no run started"
+    alert_transient "disk floor: only $(awk -v k="$avail" 'BEGIN { printf "%.1f", k / 1048576 }') GiB free on $mount ($role $path), below $setting=$floor; no run started"
     exit 75
 }
 
 disk_floor() {
-    disk_floor_one "the state directory" "$STATE_DIR"
-    if command -v podman >/dev/null 2>&1; then disk_floor_one "the podman storage" "$(podman_storage_dir)"; fi
-    disk_floor_one "the temporary directory" "${TMPDIR:-/tmp}"
+    disk_floor_one "the state directory" "$STATE_DIR" "$MIN_FREE_GIB" MIN_FREE_GIB
+    if command -v podman >/dev/null 2>&1; then
+        disk_floor_one "the podman storage" "$(podman_storage_dir)" "$MIN_FREE_GIB" MIN_FREE_GIB
+    fi
+    disk_floor_one "the temporary directory" "${TMPDIR:-/tmp}" "$MIN_FREE_TMP_GIB" MIN_FREE_TMP_GIB
 }
 
 # Rehearsal: the agent does the whole run and reaches nobody.

@@ -420,13 +420,92 @@ cz_case "disk floor: the podman storage below the floor stops the run" case_disk
 
 case_disk_tmp_low() {
     rz_disk_setup
-    rz_df "$RZ_TMP" $((1 * GIB)) /tmp
+    rz_df "$RZ_TMP" $((GIB / 2)) /tmp
     rz_run fx review
     cz_expect_rc 75
-    cz_expect_stderr_has "disk floor: only 1.0 GiB free on /tmp (the temporary directory $RZ_TMP), below MIN_FREE_GIB=10; no run started"
+    cz_expect_stderr_has "disk floor: only 0.5 GiB free on /tmp (the temporary directory $RZ_TMP), below MIN_FREE_TMP_GIB=1; no run started"
+    rz_expect_backend_never_started
+    rz_expect_failed_recorded "disk floor: only 0.5 GiB free on /tmp"
+}
+cz_case "disk floor: TMPDIR below its own floor stops the run and names MIN_FREE_TMP_GIB" case_disk_tmp_low
+
+# 2026-12-08 21:13 and 21:20: two review runs were refused with 4.3 and 4.4 GiB free on /tmp, a
+# 16 GB RAM tmpfs, because TMPDIR was held to the 10 GiB that the state directory and the podman
+# storage need. A run keeps scratch there, not images and cargo targets.
+case_disk_tmp_between_the_floors() {
+    rz_disk_setup
+    rz_df "$RZ_TMP" $((43 * GIB / 10)) /tmp
+    rz_run fx review
+    cz_expect_rc 0
+    rz_expect_backend_started
+}
+cz_case "disk floor: 4.3 GiB free on TMPDIR, above its floor and below MIN_FREE_GIB, lets the run start" case_disk_tmp_between_the_floors
+
+case_disk_tmp_boundary() {
+    rz_disk_setup
+    rz_df "$RZ_TMP" "$AVAIL" /tmp
+    rz_run fx review
+    if [ "$WANT" = stop ]; then
+        cz_expect_rc 75
+        cz_expect_stderr_has "disk floor: only 1.0 GiB free on /tmp"
+        rz_expect_backend_never_started
+    else
+        [ -e "$CZ_CASE/backend-started" ] || cz_note_fail "the run was stopped with exactly the temporary floor free"
+    fi
+}
+AVAIL=$((GIB - 1)); WANT=stop; cz_case "disk floor: one KiB below MIN_FREE_TMP_GIB on TMPDIR stops the run" case_disk_tmp_boundary
+AVAIL=$GIB;         WANT=go;   cz_case "disk floor: exactly MIN_FREE_TMP_GIB on TMPDIR lets the run start" case_disk_tmp_boundary
+
+case_disk_tmp_floor_from_profile() {
+    rz_disk_setup
+    rz_profile_add "MIN_FREE_TMP_GIB=40"
+    rz_df "$RZ_TMP" $((30 * GIB)) /tmp
+    rz_run fx review
+    cz_expect_rc 75
+    cz_expect_stderr_has "disk floor: only 30.0 GiB free on /tmp (the temporary directory $RZ_TMP), below MIN_FREE_TMP_GIB=40; no run started"
     rz_expect_backend_never_started
 }
-cz_case "disk floor: TMPDIR below the floor stops the run" case_disk_tmp_low
+cz_case "disk floor: TMPDIR's floor is the profile's MIN_FREE_TMP_GIB" case_disk_tmp_floor_from_profile
+
+case_disk_state_keeps_its_own_floor() {
+    rz_disk_setup
+    rz_profile_add "MIN_FREE_TMP_GIB=1"
+    rz_df "$RZ_STATE" $((3 * GIB)) /mnt/state
+    rz_run fx review
+    cz_expect_rc 75
+    cz_expect_stderr_has "(the state directory $RZ_STATE), below MIN_FREE_GIB=10; no run started"
+}
+cz_case "disk floor: a small MIN_FREE_TMP_GIB does not lower the floor of the state directory" case_disk_state_keeps_its_own_floor
+
+# What a refused run leaves in the log, so the next refusal says what filled the mount.
+# du is asked once, for the mount that is short, and answers KiB per entry one level down.
+case_disk_names_what_fills_the_mount() {
+    rz_disk_setup
+    rz_df "$RZ_TMP" $((GIB / 2)) /tmp
+    rz_du "$RZ_TMP" <<EOF
+13631488	$RZ_TMP
+4194304	$RZ_TMP/ev-large
+3145728	$RZ_TMP/claude-1000
+3145728	$RZ_TMP/aaa-tie
+2097152	$RZ_TMP/fourth
+1024	$RZ_TMP/small
+EOF
+    rz_run fx review
+    cz_expect_rc 75
+    rz_log_has "largest under $RZ_TMP: 4.0 GiB $RZ_TMP/ev-large, 3.0 GiB $RZ_TMP/aaa-tie, 3.0 GiB $RZ_TMP/claude-1000, 2.0 GiB $RZ_TMP/fourth"
+    cz_check "du calls" "$(cat "$CZ_CASE/du.calls")" "-xk --max-depth=1 -- $RZ_TMP"
+}
+cz_case "disk floor: a refusal logs the four largest entries of the mount, the directory itself left out, ties by name" case_disk_names_what_fills_the_mount
+
+case_disk_names_nothing_when_du_says_nothing() {
+    rz_disk_setup
+    rz_df "$RZ_TMP" $((GIB / 2)) /tmp
+    rz_run fx review
+    cz_expect_rc 75
+    rz_log_lacks "largest under"
+    cz_expect_stderr_has "below MIN_FREE_TMP_GIB=1; no run started"
+}
+cz_case "disk floor: a du that prints nothing adds no line and does not change the refusal" case_disk_names_nothing_when_du_says_nothing
 
 AVAIL=0
 case_disk_boundary() {
@@ -517,6 +596,29 @@ case_disk_floor_too_big() {
 }
 BIG=9999999999999; cz_case "disk floor: MIN_FREE_GIB=$BIG, which overflows the KiB product, refuses with 64 and not as a pass" case_disk_floor_too_big
 BIG=1000000;       cz_case "disk floor: MIN_FREE_GIB=$BIG, one above the cap, refuses with 64" case_disk_floor_too_big
+
+case_disk_bad_tmp_floor() {
+    rz_disk_setup
+    rz_profile_add "MIN_FREE_TMP_GIB=$BAD"
+    rz_run fx review
+    cz_expect_rc 1
+    cz_expect_stderr_has "MIN_FREE_TMP_GIB='$BAD' is not a whole number of at least 1"
+    rz_expect_backend_never_started
+}
+for BAD in x 0 -5 1.5 ''; do
+    cz_case "disk floor: MIN_FREE_TMP_GIB='$BAD' refuses the run" case_disk_bad_tmp_floor
+done
+
+case_disk_tmp_floor_too_big() {
+    rz_disk_setup
+    rz_backend_trap
+    rz_profile_add "MIN_FREE_TMP_GIB=$BIG"
+    rz_run fx review
+    cz_expect_rc 64
+    cz_expect_stderr_has "MIN_FREE_TMP_GIB='$BIG' is above 999999, the largest floor accepted (GiB)"
+    rz_expect_backend_never_started
+}
+BIG=1000000; cz_case "disk floor: MIN_FREE_TMP_GIB=$BIG, one above the cap, refuses with 64" case_disk_tmp_floor_too_big
 
 case_disk_floor_at_cap() {
     rz_disk_setup

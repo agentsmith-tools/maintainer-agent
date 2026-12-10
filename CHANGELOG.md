@@ -48,6 +48,20 @@ middle digit.
   needs a person. A check that cannot run raises, so a broken checkout never reads as a healthy one.
   `tests/test_refresh_broken_refs.py` has eight cases, and each guard in `heal_broken_refs` was mutation-proved.
 
+- **A run no longer skips itself because a person's sessions filled `/tmp`: `TMPDIR` has its own floor, and a refusal logs what fills the mount.**
+  On 2026-12-08 the sysknife review (21:13) and the mojo-dllm review (21:20) stopped with `disk floor: only 4.3 GiB
+  free on /tmp` and `4.4 GiB`, below `MIN_FREE_GIB=10`. That number comes from the state directory and the podman
+  storage (an image of 2.24 GB, cargo targets, trees), which sit on a 916 GB disk. `/tmp` here is a RAM tmpfs of
+  15.2 GiB that interactive sessions share, and a run keeps scratch in it: every model session since the last boot
+  holds 196 KiB there, and the largest tree a run extracts is 62 197 760 bytes. `MIN_FREE_TMP_GIB` (default 1, in
+  each profile with the figures) is the floor of `TMPDIR` alone, validated like `MIN_FREE_GIB` (a whole number of
+  at least 1, at most 999999 with exit 64), and the refusal now names the setting that stopped the run. A refused
+  run also writes `largest under <mount path>: 4.0 GiB <path>, ...` to its log, the four largest entries one level
+  down from `du`, so the next refusal says what filled the mount. Bash and the Rust twin changed together; the
+  characterization, lifecycle and differential suites carry the cases, and `T01` to `T13` in
+  `rust/crates/mx-run/tests/mutants.py` mutation-prove each guard.
+
+
 ## [0.14.0] - 2026-12-07
 
 

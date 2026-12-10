@@ -91,6 +91,7 @@ case "$name" in
                 last="${args[$((${#args[@]} - 1))]}"
                 if [ -e "$d/ans/flock-$last.rc" ] || [ -e "$d/ans/flock-$last.1.rc" ]; then key="flock-$last"; fi ;;
     df)         key=df ;;
+    du)         key=du ;;
     systemctl)  key="sc-${2:-}" ;;
     loginctl)   key="loginctl-${1:-}" ;;
     notify-send) key=notify ;;
@@ -195,7 +196,7 @@ class Sandbox:
         (d / "stub").write_text(STUB)
         os.chmod(d / "stub", 0o755)
         for name in ("gh", "claude", "codex", "opencode", "cursor-agent", "notify-send", "loginctl", "sleep",
-                     "date", "flock", "df"):
+                     "date", "flock", "df", "du"):
             (d / "bin" / name).symlink_to("../stub")
         (d / "home" / ".local" / "bin" / "maintainer").symlink_to("../../../stub")
         (d / "tools").mkdir()
@@ -224,6 +225,7 @@ class Sandbox:
         # What the real tools would print, so a scenario that does not care gets a
         # run that works from the first call to the last.
         self.ans("df", DF_AMPLE, 0)
+        self.ans("du", "", 0)
         self.ans("sc-show-environment", "", 1)
         self.ans("gh-auth-switch", "", 0)
         self.ans("gh-api-user", "fxacct", 0)
@@ -953,6 +955,7 @@ def named_scenarios():
     for label, bad in (("zero", "0"), ("word", "x"), ("fraction", "1.5"), ("negative", "-1"), ("leading-zero", "01"), ("empty", "")):
         add("limit-host-max-runs-%s" % label, lambda sb, b=bad: sb.profile_add("HOST_MAX_RUNS=%s" % b))
         add("limit-min-free-gib-%s" % label, lambda sb, b=bad: sb.profile_add("MIN_FREE_GIB=%s" % b))
+        add("limit-min-free-tmp-gib-%s" % label, lambda sb, b=bad: sb.profile_add("MIN_FREE_TMP_GIB=%s" % b))
     for label, bad in (("word", "x"), ("negative", "-1"), ("fraction", "1.5"), ("empty", "")):
         add("limit-catchup-spread-%s" % label, lambda sb, b=bad: sb.profile_add("CATCHUP_SPREAD_SECONDS=%s" % b))
     add("limit-checked-after-backend", lambda sb: (sb.profile_add("HOST_MAX_RUNS=x"), sb.env.update({"MAINTAINER_BACKEND": "nosuch"})))
@@ -965,11 +968,42 @@ def named_scenarios():
     add("disk-ample-podman", lambda sb: (sb.podman(), (sb.dir / "home" / ".local" / "share" / "containers" / "storage").mkdir(parents=True)))
     add("disk-podman-storage-never-used", lambda sb: sb.podman())
     add("disk-state-low", lambda sb: sb.ans("df.1", df_text(3 * GIB, "/mnt/state")))
-    add("disk-tmp-low", lambda sb: (sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(1 * GIB, "/tmp"))))
+    add("disk-tmp-low", lambda sb: (sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(GIB // 2, "/tmp"))))
     add("disk-podman-low", lambda sb: (sb.podman(), (sb.dir / "home" / ".local" / "share" / "containers" / "storage").mkdir(parents=True),
                                        sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(2 * GIB, "/mnt/containers"))))
     add("disk-tmp-low-with-podman", lambda sb: (sb.podman(), sb.ans("df.1", DF_AMPLE), sb.ans("df.2", DF_AMPLE),
-                                                sb.ans("df.3", df_text(1 * GIB, "/tmp"))))
+                                                sb.ans("df.3", df_text(GIB // 2, "/tmp"))))
+    # TMPDIR has a floor of its own (MIN_FREE_TMP_GIB), and a refusal logs what fills the mount.
+    DU_TMP = "13631488\t@TMP@\n4194304\t@TMP@/ev-large\n3145728\t@TMP@/claude-1000\n3145728\t@TMP@/aaa-tie\n2097152\t@TMP@/fourth\n1024\t@TMP@/small"
+
+    def tmp_low(du=None, du_rc=0, df_kib=GIB // 2):
+        def build(sb):
+            sb.ans("df.1", DF_AMPLE)
+            sb.ans("df.2", df_text(df_kib, "/tmp"))
+            if du is not None:
+                sb.ans("du", du.replace("@TMP@", str(sb.dir / "tmp")), du_rc)
+        return build
+
+    add("disk-tmp-between-the-floors", lambda sb: (sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(43 * GIB // 10, "/tmp"))))
+    add("disk-tmp-one-kib-below", tmp_low(df_kib=GIB - 1))
+    add("disk-tmp-exactly-the-floor", lambda sb: (sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(GIB, "/tmp"))))
+    add("disk-tmp-floor-from-profile", lambda sb: (sb.profile_add("MIN_FREE_TMP_GIB=40"), sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(30 * GIB, "/tmp"))))
+    add("disk-tmp-floor-from-environment", lambda sb: (sb.env.update({"MAINTAINER_MIN_FREE_TMP_GIB": "50"}), sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(30 * GIB, "/tmp"))))
+    add("disk-state-floor-unmoved-by-tmp-floor", lambda sb: (sb.profile_add("MIN_FREE_TMP_GIB=1"), sb.ans("df.1", df_text(3 * GIB, "/mnt/state"))))
+    add("limit-min-free-tmp-gib-one-above-cap", lambda sb: sb.profile_add("MIN_FREE_TMP_GIB=1000000"))
+    add("limit-min-free-tmp-gib-huge", lambda sb: sb.profile_add("MIN_FREE_TMP_GIB=9999999999999"))
+    add("limit-min-free-tmp-gib-at-cap", lambda sb: (sb.profile_add("MIN_FREE_TMP_GIB=999999"), sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(1, "/tmp"))))
+    add("disk-hogs-four-largest", tmp_low(DU_TMP))
+    add("disk-hogs-du-exits-1", tmp_low(DU_TMP, du_rc=1))
+    add("disk-hogs-du-silent", tmp_low(""))
+    add("disk-hogs-du-fails-silent", tmp_low("", du_rc=124))
+    add("disk-hogs-directory-only", tmp_low("13631488\t@TMP@"))
+    add("disk-hogs-fewer-than-four", tmp_low("100\t@TMP@\n2097152\t@TMP@/one\n1048576\t@TMP@/two"))
+    add("disk-hogs-rounding", tmp_low("9\t@TMP@\n52429\t@TMP@/above\n52428\t@TMP@/below\n262144\t@TMP@/tie-down\n786432\t@TMP@/tie-up"))
+    add("disk-hogs-blanks-in-a-name", tmp_low("9\t@TMP@\n2097152\t@TMP@/two words"))
+    add("disk-hogs-order-by-name-on-ties", tmp_low("9\t@TMP@\n5\t@TMP@/b\n5\t@TMP@/a\n5\t@TMP@/c\n5\t@TMP@/B\n5\t@TMP@/aa"))
+    add("disk-hogs-for-the-state-directory", lambda sb: (sb.ans("df.1", df_text(3 * GIB, "/mnt/state")), sb.ans("du", "9\t@S@\n1048576\t@S@/ctargets".replace("@S@", str(sb.state)), 0)))
+
     add("disk-one-kib-below", lambda sb: sb.ans("df.1", df_text(10 * GIB - 1, "/mnt/state")))
     add("disk-exactly-the-floor", lambda sb: sb.ans("df.1", df_text(10 * GIB, "/mnt/state")))
     add("disk-zero-free", lambda sb: sb.ans("df.1", df_text(0, "/")))
@@ -1027,7 +1061,7 @@ def named_scenarios():
     # the floor: past it the bash makes a temporary file under the missing directory and fails
     # there, which no step of #361 decides.
     add("disk-tmpdir-never-made", lambda sb: (sb.env.update({"TMPDIR": str(sb.dir / "tmp" / "not" / "made")}),
-                                              sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(1 * GIB, "/mnt/tmp"))))
+                                              sb.ans("df.1", DF_AMPLE), sb.ans("df.2", df_text(GIB // 2, "/mnt/tmp"))))
     add("disk-before-identity", lambda sb: (sb.ans("df.1", df_text(1 * GIB, "/mnt/state")), sb.ans("gh-api-user", "someone-else", 0)))
     add("disk-preview-asks-nothing", lambda sb: sb.ans("df", "", 1), args=("--show-prompt", "fx", "review"))
 

@@ -173,7 +173,7 @@ impl Pass<'_, '_> {
     }
 
     /// `printf ... >>"$second" 2>/dev/null`: whether the line was written. A file that cannot be
-    /// opened is named by the shell (line 294 of `run.sh`) before `2>/dev/null` takes effect, so
+    /// opened is named by the shell (line 298 of `run.sh`) before `2>/dev/null` takes effect, so
     /// the reason is printed; a write that fails after the open is silent, as it is there.
     fn write_second_failure(&mut self, second: &Path, line: &str) -> bool {
         use std::io::Write;
@@ -181,7 +181,7 @@ impl Pass<'_, '_> {
             Ok(mut file) => file.write_all(line.as_bytes()).is_ok(),
             Err(error) => {
                 let what = format!("{}: {}", second.display(), crate::lock::os_text(&error));
-                self.bash_error(294, &what);
+                self.bash_error(298, &what);
                 false
             }
         }
@@ -487,7 +487,7 @@ impl Pass<'_, '_> {
         // tools it may call then do: `maintainer-repo prune` pushes branch
         // deletions from inside a script, which no deny rule can see.
         self.export("MAINTAINER_POST", &post);
-        let name = self.required("BACKEND", 560)?;
+        let name = self.required("BACKEND", 579)?;
         self.backend_name.clone_from(&name);
         // Decision D18: the bash joins BACKEND into a path and sources it, so a
         // name with a slash or a dot-dot reaches any file. A backend here is one of
@@ -497,7 +497,7 @@ impl Pass<'_, '_> {
         let Some(backend) = found else {
             if !refused_name {
                 let dir = self.tree.backend_dir.display().to_string();
-                self.bash_error(560, &format!("{dir}/{name}.sh: No such file or directory"));
+                self.bash_error(579, &format!("{dir}/{name}.sh: No such file or directory"));
             }
             self.alert(&format!("no backend '{name}'"));
             return Err(Stop(64));

@@ -23,16 +23,17 @@
 )]
 use super::*;
 
-/// The three limits as numbers, after the checks of `host_limits_check`.
+/// The four limits as numbers, after the checks of `host_limits_check`.
 #[derive(Debug, Clone, Copy)]
 struct HostLimits {
     max_runs: u64,
     min_free_gib: u64,
+    min_free_tmp_gib: u64,
     spread: u64,
 }
 
 impl Pass<'_, '_> {
-    /// `host_limits_check`: the three limits are numbers, or the run refuses with exit 1
+    /// `host_limits_check`: the four limits are numbers, or the run refuses with exit 1
     /// before anything is locked.
     pub(super) fn host_limits_check(&mut self) -> Flow {
         self.limits().map(drop)
@@ -63,6 +64,19 @@ impl Pass<'_, '_> {
             ));
             return Err(Stop(64));
         }
+        let min_free_tmp = text(self, "MIN_FREE_TMP_GIB");
+        let Some(min_free_tmp_n) = limits::positive(&min_free_tmp) else {
+            self.alert(&format!(
+                "MIN_FREE_TMP_GIB='{min_free_tmp}' is not a whole number of at least 1; set it in profile.env"
+            ));
+            return Err(Stop(1));
+        };
+        if min_free_tmp.len() > limits::MIN_FREE_GIB_DIGITS {
+            self.alert(&format!(
+                "MIN_FREE_TMP_GIB='{min_free_tmp}' is above 999999, the largest floor accepted (GiB); set it in profile.env"
+            ));
+            return Err(Stop(64));
+        }
         let spread = text(self, "CATCHUP_SPREAD_SECONDS");
         let Some(spread_n) = limits::digits(&spread) else {
             self.alert(&format!(
@@ -70,7 +84,12 @@ impl Pass<'_, '_> {
             ));
             return Err(Stop(1));
         };
-        Ok(HostLimits { max_runs: max_runs_n, min_free_gib: min_free_n, spread: spread_n })
+        Ok(HostLimits {
+            max_runs: max_runs_n,
+            min_free_gib: min_free_n,
+            min_free_tmp_gib: min_free_tmp_n,
+            spread: spread_n,
+        })
     }
 
     /// A timer that fires after a resume fires at the moment the laptop wakes, whatever time it
@@ -230,10 +249,43 @@ impl Pass<'_, '_> {
         })
     }
 
+    /// `disk_hogs`: the four largest entries one level under `dir` as `<size> GiB <path>` joined
+    /// by commas, the directory itself left out and equal sizes in name order, or `None` when
+    /// `du` said nothing. `du` gets 10 seconds and its exit code is not read: it exits 1 when one
+    /// subdirectory is unreadable and has still printed the rest.
+    fn disk_hogs(&mut self, dir: &Path) -> Option<String> {
+        let shown = dir.to_string_lossy().into_owned();
+        let done =
+            self.exec.capture(&["timeout", "10", "du", "-xk", "--max-depth=1", "--", &shown], &[]);
+        let text = done.stdout_text();
+        let mut rows: Vec<(u64, &str)> = text
+            .lines()
+            .map(|line| {
+                let (size, path) = line.split_once('\t').unwrap_or((line, ""));
+                (limits::digits(size).unwrap_or(0), path)
+            })
+            .filter(|(_, path)| *path != shown)
+            .collect();
+        rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.as_bytes().cmp(b.1.as_bytes())));
+        let top: Vec<String> = rows
+            .iter()
+            .take(4)
+            .map(|(kib, path)| format!("{} GiB {path}", limits::gib_text(*kib)))
+            .collect();
+        (!top.is_empty()).then(|| top.join(", "))
+    }
+
     /// `disk_floor_one`: `df` is asked about the nearest directory that exists, since a storage
     /// nobody has used yet has no mount of its own to ask about. A `df` that fails, or whose
-    /// answer is not a number, refuses the run: a guard that cannot ask must not pass.
-    fn disk_floor_one(&mut self, role: &str, path: &Path, min_free_gib: u64) -> Flow {
+    /// answer is not a number, refuses the run: a guard that cannot ask must not pass. `setting`
+    /// is the name of the profile setting that holds `min_free_gib`.
+    fn disk_floor_one(
+        &mut self,
+        role: &str,
+        path: &Path,
+        min_free_gib: u64,
+        setting: &str,
+    ) -> Flow {
         let probe = limits::nearest_existing(path, &|candidate| candidate.exists());
         let done = self.exec.capture(&["df", "-Pk", "--", &probe.to_string_lossy()], &[]);
         if !done.ok() {
@@ -254,11 +306,14 @@ impl Pass<'_, '_> {
         if limits::meets_floor(avail, min_free_gib) {
             return Ok(());
         }
+        if let Some(hogs) = self.disk_hogs(&probe) {
+            self.append_log(&format!("largest under {}: {hogs}\n", probe.display()));
+        }
         // A full disk heals only when somebody frees it, but the refusal costs a run nothing and
         // the next slot looks again, so it is the transient kind with the mount named.
-        let min_text = self.var("MIN_FREE_GIB").unwrap_or_default().to_string();
+        let floor_text = self.var(setting).unwrap_or_default().to_string();
         self.alert_transient(&format!(
-            "disk floor: only {} GiB free on {} ({role} {}), below MIN_FREE_GIB={min_text}; no run started",
+            "disk floor: only {} GiB free on {} ({role} {}), below {setting}={floor_text}; no run started",
             limits::gib_text(avail),
             row.mount,
             path.display()
@@ -266,17 +321,27 @@ impl Pass<'_, '_> {
         Err(Stop(75))
     }
 
-    /// The state directory, the podman storage when podman is installed, and the temporary
-    /// directory each need `MIN_FREE_GIB` free before a run starts.
+    /// The state directory and the podman storage when podman is installed each need
+    /// `MIN_FREE_GIB` free before a run starts, and the temporary directory `MIN_FREE_TMP_GIB`.
     pub(super) fn disk_floor(&mut self) -> Flow {
-        let min_free_gib = self.limits()?.min_free_gib;
+        let limits = self.limits()?;
         let state = self.state_dir.clone();
-        self.disk_floor_one("the state directory", &state, min_free_gib)?;
+        self.disk_floor_one("the state directory", &state, limits.min_free_gib, "MIN_FREE_GIB")?;
         if self.host().on_path("podman") {
             let storage = self.podman_storage_dir();
-            self.disk_floor_one("the podman storage", &storage, min_free_gib)?;
+            self.disk_floor_one(
+                "the podman storage",
+                &storage,
+                limits.min_free_gib,
+                "MIN_FREE_GIB",
+            )?;
         }
         let tmp = PathBuf::from(self.shell_value("TMPDIR").unwrap_or_else(|| "/tmp".to_string()));
-        self.disk_floor_one("the temporary directory", &tmp, min_free_gib)
+        self.disk_floor_one(
+            "the temporary directory",
+            &tmp,
+            limits.min_free_tmp_gib,
+            "MIN_FREE_TMP_GIB",
+        )
     }
 }

@@ -106,6 +106,8 @@ fn key_of(argv: &[String]) -> String {
         "maintainer" | "date" | "id" | "loginctl" => format!("{tool} {}", word(1)),
         // `flock -w 3600 9` is the profile lock and `flock -n 8` the host slot, by the descriptor.
         "flock" => format!("flock {}", argv.last().cloned().unwrap_or_default()),
+        // The diagnosis of a refused disk floor: `timeout 10 du -xk --max-depth=1 -- <dir>`.
+        "timeout" if word(2) == "du" => "du".to_string(),
         // The spend guard is `python3 <script> check ...` or `python3 <script> suspect ...`.
         "python3" => format!("python3 {}", word(2)),
         // `systemctl --user show-environment`, the delay and accuracy the cadence gate and the
@@ -180,6 +182,8 @@ impl World {
         self.fix("date -Is", reply(0, &format!("{ISO}\n")));
         // A free disk of 94 GiB for every mount `df` is asked about.
         self.fix("df", reply(0, &df_text(99_000_000, "/fx")));
+        // A directory `du` has nothing to say about, as a `du` killed by its timeout.
+        self.fix("du", reply(0, ""));
         for key in [
             "flock 9",
             "flock 8",
@@ -1935,7 +1939,7 @@ fn a_second_failure_file_that_cannot_be_written_is_named_in_the_last_line() {
     // The shell names the file it could not open, with the reason, before `2>/dev/null` takes
     // effect; its own line follows.
     let tail = format!(
-        "{}: line 294: {}: Is a directory\nrun.sh: could not even record the failure marker, and could not write it to {} either\n",
+        "{}: line 298: {}: Is a directory\nrun.sh: could not even record the failure marker, and could not write it to {} either\n",
         fx.tree.join("lib/run.sh").display(),
         second.display(),
         second.display()
@@ -4104,18 +4108,166 @@ fn the_podman_storage_and_the_temporary_directory_below_the_floor_stop_the_run()
     );
     assert!(!fx.backend_ran());
     let fx = Fx::new("disk-tmp-low");
-    fx.world.queue("df", vec![low(50, "/"), low(50, "/"), low(1, "/tmp")]);
+    fx.world.queue("df", vec![low(50, "/"), low(50, "/"), reply(0, &df_text(GIB_KIB / 2, "/tmp"))]);
     let out = fx.run(&["fx", "review"]);
     assert_eq!(out.rc, 75);
     assert!(
         out.stderr.contains(&format!(
-            "disk floor: only 1.0 GiB free on /tmp (the temporary directory {}), below MIN_FREE_GIB=10; no run started",
+            "disk floor: only 0.5 GiB free on /tmp (the temporary directory {}), below MIN_FREE_TMP_GIB=1; no run started",
             fx.root.join("tmp").display()
         )),
         "{}",
         out.stderr
     );
     assert!(!fx.backend_ran());
+}
+
+// 2026-12-08 21:13 and 21:20: two review runs were refused with 4.3 and 4.4 GiB free on /tmp, a
+// 16 GB RAM tmpfs, because TMPDIR was held to the 10 GiB that the state directory and the podman
+// storage need. A run keeps scratch there, not images and cargo targets.
+#[test]
+fn four_point_three_gib_on_the_temporary_directory_is_above_its_floor_and_below_min_free_gib() {
+    let _turn = serial();
+    let fx = Fx::new("disk-tmp-between");
+    fx.world.queue(
+        "df",
+        vec![low(50, "/"), low(50, "/"), reply(0, &df_text(43 * GIB_KIB / 10, "/tmp"))],
+    );
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 0, "{}", out.stderr);
+    assert!(fx.backend_ran());
+}
+
+#[test]
+fn one_kib_below_the_temporary_floor_stops_the_run_and_exactly_the_floor_lets_it_start() {
+    let _turn = serial();
+    let fx = Fx::new("disk-tmp-below");
+    fx.world.queue("df", vec![low(50, "/"), low(50, "/"), reply(0, &df_text(GIB_KIB - 1, "/tmp"))]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 75);
+    assert!(out.stderr.contains("disk floor: only 1.0 GiB free on /tmp"), "{}", out.stderr);
+    assert!(!fx.backend_ran());
+    let fx = Fx::new("disk-tmp-exact");
+    fx.world.queue("df", vec![low(50, "/"), low(50, "/"), reply(0, &df_text(GIB_KIB, "/tmp"))]);
+    assert_eq!(fx.run(&["fx", "review"]).rc, 0);
+    assert!(fx.backend_ran());
+}
+
+#[test]
+fn the_temporary_floor_is_the_profiles_min_free_tmp_gib_and_the_state_floor_stays_its_own() {
+    let _turn = serial();
+    let fx = Fx::new("disk-tmp-profile-floor");
+    fx.profile_add("MIN_FREE_TMP_GIB=40");
+    fx.world.queue("df", vec![low(50, "/"), low(50, "/"), low(30, "/tmp")]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 75);
+    assert!(
+        out.stderr.contains(&format!(
+            "disk floor: only 30.0 GiB free on /tmp (the temporary directory {}), below MIN_FREE_TMP_GIB=40; no run started",
+            fx.root.join("tmp").display()
+        )),
+        "{}",
+        out.stderr
+    );
+    let fx = Fx::new("disk-state-own-floor");
+    fx.profile_add("MIN_FREE_TMP_GIB=1");
+    fx.world.queue("df", vec![low(3, "/mnt/state")]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 75);
+    assert!(out.stderr.contains("below MIN_FREE_GIB=10; no run started"), "{}", out.stderr);
+}
+
+#[test]
+fn a_min_free_tmp_gib_that_is_not_a_whole_number_of_at_least_one_refuses_the_run() {
+    let _turn = serial();
+    for bad in ["x", "0", "-5", "1.5", "010", ""] {
+        let fx = Fx::new("disk-bad-tmp-floor");
+        fx.profile_add(&format!("MIN_FREE_TMP_GIB={bad}"));
+        let out = fx.run(&["fx", "review"]);
+        assert_eq!(out.rc, 1, "{bad:?}");
+        assert!(
+            out.stderr.contains(&format!(
+                "MIN_FREE_TMP_GIB='{bad}' is not a whole number of at least 1; set it in profile.env"
+            )),
+            "{bad:?}: {}",
+            out.stderr
+        );
+        assert!(!fx.backend_ran() && fx.calls_of("df").is_empty(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_min_free_tmp_gib_above_the_cap_refuses_the_run_with_64() {
+    let _turn = serial();
+    for big in ["9999999999999", "1000000"] {
+        let fx = Fx::new("disk-big-tmp-floor");
+        fx.profile_add(&format!("MIN_FREE_TMP_GIB={big}"));
+        let out = fx.run(&["fx", "review"]);
+        assert_eq!(out.rc, 64, "{big:?}");
+        assert!(
+            out.stderr.contains(&format!(
+                "MIN_FREE_TMP_GIB='{big}' is above 999999, the largest floor accepted (GiB); set it in profile.env"
+            )),
+            "{big:?}: {}",
+            out.stderr
+        );
+        assert!(!fx.backend_ran() && fx.calls_of("df").is_empty(), "{big:?}");
+    }
+}
+
+fn the_refused_runs_log(fx: &Fx) -> String {
+    std::fs::read_to_string(fx.logs().join(format!("{STAMP}-review.log"))).unwrap()
+}
+
+#[test]
+fn a_refusal_logs_the_four_largest_entries_of_the_mount_the_directory_itself_left_out() {
+    let _turn = serial();
+    let fx = Fx::new("disk-hogs");
+    let tmp = fx.root.join("tmp").display().to_string();
+    fx.world.queue("df", vec![low(50, "/"), low(50, "/"), reply(0, &df_text(GIB_KIB / 2, "/tmp"))]);
+    fx.world.fix(
+        "du",
+        reply(
+            0,
+            &format!(
+                "13631488\t{tmp}\n4194304\t{tmp}/ev-large\n3145728\t{tmp}/claude-1000\n3145728\t{tmp}/aaa-tie\n2097152\t{tmp}/fourth\n1024\t{tmp}/small\n"
+            ),
+        ),
+    );
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 75);
+    assert!(
+        the_refused_runs_log(&fx).contains(&format!(
+            "largest under {tmp}: 4.0 GiB {tmp}/ev-large, 3.0 GiB {tmp}/aaa-tie, 3.0 GiB {tmp}/claude-1000, 2.0 GiB {tmp}/fourth\n"
+        )),
+        "{}",
+        the_refused_runs_log(&fx)
+    );
+    let calls = fx.calls_of("du");
+    assert_eq!(calls.len(), 1, "du is asked once, for the mount that is short");
+    assert_eq!(calls[0].argv, ["timeout", "10", "du", "-xk", "--max-depth=1", "--", tmp.as_str()]);
+    assert!(out.stderr.contains("below MIN_FREE_TMP_GIB=1; no run started"), "{}", out.stderr);
+}
+
+#[test]
+fn a_du_that_exits_1_on_an_unreadable_subdirectory_is_still_read_and_one_that_says_nothing_adds_no_line()
+ {
+    let _turn = serial();
+    let fx = Fx::new("disk-hogs-rc1");
+    let tmp = fx.root.join("tmp").display().to_string();
+    fx.world.queue("df", vec![low(50, "/"), low(50, "/"), reply(0, &df_text(GIB_KIB / 2, "/tmp"))]);
+    fx.world.fix("du", reply(1, &format!("2097152\t{tmp}\n2097152\t{tmp}/readable\n")));
+    assert_eq!(fx.run(&["fx", "review"]).rc, 75);
+    assert!(
+        the_refused_runs_log(&fx)
+            .contains(&format!("largest under {tmp}: 2.0 GiB {tmp}/readable\n"))
+    );
+    let fx = Fx::new("disk-hogs-silent");
+    fx.world.queue("df", vec![low(50, "/"), low(50, "/"), reply(0, &df_text(GIB_KIB / 2, "/tmp"))]);
+    let out = fx.run(&["fx", "review"]);
+    assert_eq!(out.rc, 75);
+    assert!(!the_refused_runs_log(&fx).contains("largest under"));
+    assert!(out.stderr.contains("below MIN_FREE_TMP_GIB=1; no run started"), "{}", out.stderr);
 }
 
 #[test]

@@ -219,6 +219,16 @@ fi
 printf 'Filesystem     1024-blocks      Used Available Capacity Mounted on\n'
 printf '/dev/fixture     976762584 452474584 524288000      47%% /\n'
 STUB
+    # du: answers `du -xk --max-depth=1 -- PATH`. A case writes du/<PATH with every / turned into _>
+    # holding what a real du prints (KiB, a tab, the path, the directory itself first); a path no
+    # case planned prints nothing, as a du that was killed does. Every call is logged to du.calls.
+    cat > "$RZ_STUBS/du" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${CZ_CASE_DIR:?}/du.calls"
+f="$CZ_CASE_DIR/du/$(printf '%s' "${!#}" | tr / _)"
+[ -e "$f" ] && cat "$f"
+exit 0
+STUB
     # systemctl: a host with no user session unless the case plans one (magent#335). The overdue
     # check and the cadence gate ask `systemctl --user` for the timers; without a session they
     # skip, which is what every case that does not care about timers needs. A case that does
@@ -235,7 +245,7 @@ echo "Failed to connect to bus: No medium found" >&2
 exit 1
 STUB
     local s
-    for s in gh maintainer backend notify-send loginctl sleep date flock df systemctl; do
+    for s in gh maintainer backend notify-send loginctl sleep date flock df du systemctl; do
         bash -n "$RZ_STUBS/$s" || { echo "run characterization: stub $s does not parse" >&2; exit 2; }
         chmod +x "$RZ_STUBS/$s"
     done
@@ -280,8 +290,8 @@ rz_setup() {
     printf '%s\n' "$RZ_EPOCH" > "$CZ_CASE/now"
     : > "$CZ_CASE/gh/envlog"
     local s
-    for s in gh notify-send loginctl sleep date flock df systemctl; do cp "$RZ_STUBS/$s" "$CZ_CASE/bin/$s"; done
-    mkdir -p "$CZ_CASE/sc" "$CZ_CASE/df"; : > "$CZ_CASE/systemctl.calls"
+    for s in gh notify-send loginctl sleep date flock df du systemctl; do cp "$RZ_STUBS/$s" "$CZ_CASE/bin/$s"; done
+    mkdir -p "$CZ_CASE/sc" "$CZ_CASE/df" "$CZ_CASE/du"; : > "$CZ_CASE/systemctl.calls"
     for s in claude codex opencode cursor-agent; do cp "$RZ_STUBS/backend" "$CZ_CASE/bin/$s"; done
     cp "$RZ_STUBS/maintainer" "$RZ_HOME/.local/bin/maintainer"
     rz_profile_write
@@ -355,6 +365,8 @@ PROFILE
     printf '{"permissions": {"deny": []}}\n' > "$RZ_PROFILE_DIR/settings.json"
     printf '{"model": "x"}\n' > "$RZ_PROFILE_DIR/opencode.json"
 }
+# rz_du PATH: what `du -xk --max-depth=1 -- PATH` prints, from stdin.
+rz_du() { mkdir -p "$CZ_CASE/du"; cat > "$CZ_CASE/du/$(printf '%s' "$1" | tr / _)"; }
 rz_profile_add() { printf '%s\n' "$1" >> "$RZ_PROFILE_DIR/profile.env"; }  # later lines win
 rz_wall() {  # renders the rehearsal walls for every backend
     printf '{"permissions": {"deny": ["gh issue create"]}}\n' > "$RZ_PROFILE_DIR/settings-rehearsal.json"

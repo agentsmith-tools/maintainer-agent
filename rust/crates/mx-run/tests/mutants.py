@@ -136,7 +136,7 @@ MUTANTS = [
     ("M94", R + "limits.rs", "pub const DEFAULT_ACCURACY_SECONDS: i64 = 60;", "pub const DEFAULT_ACCURACY_SECONDS: i64 = 0;", "an unreadable accuracy counts as 0 for the catch-up, not systemd's 60 s"),
     ("M95", R + "limits.rs", "    late > jitter.0.saturating_add(jitter.1.unwrap_or(DEFAULT_ACCURACY_SECONDS))", "    late >= jitter.0.saturating_add(jitter.1.unwrap_or(DEFAULT_ACCURACY_SECONDS))", "a start exactly on the jitter is a catch-up"),
     ("M96", R + "pass/host_limits.rs", "            if self.flock_slot(&[\"-n\"]) {\n                return Ok(());", "            if self.flock_slot(&[\"-n\"]) {\n                self.host_slot = None;\n                return Ok(());", "the slot is released the moment it is taken"),
-    ("M97", R + "pass/host_limits.rs", "        self.disk_floor_one(\"the state directory\", &state, min_free_gib)?;", "        self.disk_floor_one(\"the state directory\", Path::new(\"/\"), min_free_gib)?;", "the floor of the state directory is read on /"),
+    ("M97", R + "pass/host_limits.rs", "        self.disk_floor_one(\"the state directory\", &state, limits.min_free_gib, \"MIN_FREE_GIB\")?;", "        self.disk_floor_one(\"the state directory\", Path::new(\"/\"), limits.min_free_gib, \"MIN_FREE_GIB\")?;", "the floor of the state directory is read on /"),
     ("M98", R + "pass/host_limits.rs", "self.shell_value(\"TMPDIR\").unwrap_or_else(|| \"/tmp\".to_string())", "\"/tmp\".to_string()", "the floor is read on /tmp whatever TMPDIR says"),
     ("M99", R + "limits.rs", "    u128::from(avail_kib) >= u128::from(min_free_gib) * KIB_PER_GIB", "    u128::from(avail_kib) > u128::from(min_free_gib) * KIB_PER_GIB", "exactly MIN_FREE_GIB free stops the run"),
     ("M100", R + "limits.rs", "pub const KIB_PER_GIB: u128 = 1_048_576;", "pub const KIB_PER_GIB: u128 = 1_000_000;", "a GiB is a million KiB"),
@@ -166,7 +166,7 @@ MUTANTS = [
     ("M124", R + "lock.rs", "pub const SLOT_FD: i32 = 8;", "pub const SLOT_FD: i32 = 7;", "the slot lives on descriptor 7"),
     ("M125", R + "pass/host_limits.rs", "        // The descriptor is the slot: a slot still open would read as a taken descriptor.\n        self.host_slot = None;\n", "", "a slot still open is not released before the next is opened"),
     ("M126", R + "pass/host_limits.rs", "            && self.flock_slot(&[\"-w\", &left.to_string()])", "            && self.flock_slot(&[\"-n\"])", "the queue for the slot does not wait"),
-    ("M127", R + "pass/setup.rs", "                self.bash_error(294, &what);\n", "", "the failure file that cannot be opened is not named"),
+    ("M127", R + "pass/setup.rs", "                self.bash_error(298, &what);\n", "", "the failure file that cannot be opened is not named"),
     ("M128", "../lib/failure-shapes.json", '"id": "enospc",\n      "class": "needs_human",', '"id": "enospc",\n      "class": "transient",', "a full disk is classed as a cause the next slot retries"),
     ("M129", R + "pass/host_limits.rs", "        if min_free.len() > limits::MIN_FREE_GIB_DIGITS {", "        if false && min_free.len() > limits::MIN_FREE_GIB_DIGITS {", "a floor above the cap is not refused"),
     # the spend guard (magent#358)
@@ -191,6 +191,20 @@ MUTANTS = [
     ("B19", R + "pass/spend.rs", "        argv.extend([self.profile.clone(), self.task.clone()]);", "        argv.extend([self.task.clone(), self.profile.clone()]);", "the guard is told the task as the profile"),
     ("B20", R + "pass/spend.rs", '                self.cost_raise(&answer, "");\n', "", "the 80 percent alert is never raised"),
     ("B21", R + "pass/spend.rs", "    if !std::fs::metadata(&guard).is_ok_and(|meta| meta.is_file()) {", "    if false {", "a tree with no guard script starts the run"),
+    # the floor of the temporary directory and the log of what fills a mount (2026-12-08)
+    ("T01", R + "pass/host_limits.rs", '            limits.min_free_tmp_gib,\n            "MIN_FREE_TMP_GIB",', '            limits.min_free_gib,\n            "MIN_FREE_TMP_GIB",', "TMPDIR is held to MIN_FREE_GIB again"),
+    ("T02", R + "pass/host_limits.rs", '"the state directory", &state, limits.min_free_gib, "MIN_FREE_GIB"', '"the state directory", &state, limits.min_free_tmp_gib, "MIN_FREE_GIB"', "the state directory is held to the temporary floor"),
+    ("T03", R + "pass/host_limits.rs", "        let floor_text = self.var(setting).unwrap_or_default().to_string();", '        let floor_text = self.var("MIN_FREE_GIB").unwrap_or_default().to_string();', "a refusal quotes MIN_FREE_GIB whichever floor stopped the run"),
+    ("T04", R + "pass/host_limits.rs", "        if min_free_tmp.len() > limits::MIN_FREE_GIB_DIGITS {", "        if false && min_free_tmp.len() > limits::MIN_FREE_GIB_DIGITS {", "a temporary floor above the cap is not refused"),
+    ("T05", R + "pass/host_limits.rs", "limits::positive(&min_free_tmp)", "limits::digits(&min_free_tmp)", "a temporary floor of 0 or 010 is a number"),
+    ("T06", R + "pass/host_limits.rs", "b.0.cmp(&a.0)", "a.0.cmp(&b.0)", "the smallest entries are named, not the largest"),
+    ("T07", R + "pass/host_limits.rs", "then_with(|| a.1.as_bytes().cmp(b.1.as_bytes()))", "then_with(|| b.1.as_bytes().cmp(a.1.as_bytes()))", "equal sizes come out in reverse name order"),
+    ("T08", R + "pass/host_limits.rs", "            .filter(|(_, path)| *path != shown)\n", "", "the directory itself is named as its own largest entry"),
+    ("T09", R + "pass/host_limits.rs", "            .take(4)", "            .take(5)", "five entries are named"),
+    ("T10", R + "pass/host_limits.rs", "        let text = done.stdout_text();\n", "        if !done.ok() {\n            return None;\n        }\n        let text = done.stdout_text();\n", "a du that exits 1 on one unreadable subdirectory is discarded"),
+    ("T11", R + "pass/host_limits.rs", 'self.exec.capture(&["timeout", "10", "du",', 'self.exec.capture(&["timeout", "99", "du",', "du is given 99 seconds"),
+    ("T12", R + "pass/host_limits.rs", "        if let Some(hogs) = self.disk_hogs(&probe) {", "        if let Some(hogs) = self.disk_hogs(&probe).filter(|_| false) {", "a refusal never says what fills the mount"),
+    ("T13", R + "pass/host_limits.rs", "        (!top.is_empty()).then(|| top.join(\", \"))", "        Some(top.join(\", \"))", "a du that says nothing still writes a line"),
 ]
 
 
