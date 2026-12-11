@@ -10,6 +10,8 @@ middle digit.
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-10
+
 ### Added
 
 - **`maintainer land`: a merge no longer waits for the next model run.** A review run reads the diff, earns the
@@ -2213,7 +2215,8 @@ since 2026-09-02 and this repository since 2026-09-03.
 - `maintainer-repo prune` and `maintainer-merge merge` honour `POST=off`. Both
   write from inside a script, where no deny rule can see them.
 
-[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.14.2...HEAD
+[0.14.2]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.2
 [0.14.1]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.1
 [0.14.0]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.0
 [0.13.0]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.13.0
