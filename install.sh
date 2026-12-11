@@ -78,6 +78,13 @@ if [ "$uninstall" = 1 ]; then
             step run systemctl --user disable --now "$(basename "$t")"
         done
     fi
+    # systemctl enable creates links here. Removing unit files alone leaves
+    # dangling links when there is no user bus to disable them, and a later
+    # install makes those timers active again. Remove only our namespaced links.
+    for l in "$units"/timers.target.wants/maintainer@*.timer; do
+        [ -L "$l" ] || continue
+        step run rm -f "$l"
+    done
     # Removing installed files does not require a live systemd user session.
     # SSH sessions often lack XDG_RUNTIME_DIR, but the units still need to go.
     for u in "$units"/maintainer*.service "$units"/maintainer@*.timer "$units"/podman-userns-warmup.service; do
