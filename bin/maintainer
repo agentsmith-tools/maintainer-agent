@@ -1477,11 +1477,35 @@ def cmd_settle() -> None:
         i["number"]: {_login(a.get("login")) for a in (i.get("assignees") or []) if a.get("login")}
         for i in ledger["issues"]
     }
-    todo = sorted((n, who) for who, rows in ledger["held"].items()
-                  for n, state in rows
-                  if state == "answered" and who not in assignees_of.get(n, set()))
+    # A hold that rests on an open pull request alone is not settled: GitHub
+    # drops an assignee who has neither commented nor is a collaborator, so
+    # trying one only fails and exits 1 until the pull request merges
+    # (sysknife #402). Named, not tried.
+    commenters = ledger["commenters_on"]
+
+    def _collaborator(who: str) -> bool:
+        # 204 is a collaborator; 404, or any failure to ask, is not, so the
+        # holder is named rather than tried.
+        return _spawn(("gh", "api", f"repos/{SLUG}/collaborators/{who}"),
+                      cwd=REPO, check=False).returncode == 0
+
+    todo, waiting = [], []
+    for who, rows in ledger["held"].items():
+        for n, state in rows:
+            if state != "answered" or who in assignees_of.get(n, set()):
+                continue
+            if who in commenters.get(n, set()) or _collaborator(who):
+                todo.append((n, who))
+            else:
+                waiting.append((n, who))
+    todo.sort()
+    for n, who in sorted(waiting):
+        pr = ledger["closed_by"].get(n, (None, None))[0]
+        via = f" through #{pr}" if pr else ""
+        print(f"#{n} held by {who}{via}; GitHub assigns once they comment")
     if not todo:
-        print("nothing to settle: every answered offer is already assigned to its holder.")
+        if not waiting:
+            print("nothing to settle: every answered offer is already assigned to its holder.")
         return
     post = _setting("MAINTAINER_POST", "POST", "off").strip().lower()
     failed = []
@@ -1936,6 +1960,9 @@ def _offer_ledger() -> dict:
     # dropped: a hold that vanishes with no line saying why is indistinguishable
     # from a hold the tool failed to see.
     superseded_on: dict = {}
+    # Who has posted a comment on each issue. Only a commenter is one GitHub
+    # keeps as an assignee, so settle tries nobody else.
+    commenters_on: dict = {}
     # An issue somebody has already opened a pull request against is not free,
     # whatever the thread says. The 2026-09-07 issues run reported #371 printed
     # as free while an open PR closed it: offering that is the sysknife#252
@@ -2010,6 +2037,10 @@ def _offer_ledger() -> dict:
         # comment. Without this a contributor who worked instead of replying
         # reads as an unanswered offer, which is how they end up double-booked.
         taken = closed_by.get(i["number"])
+        # GitHub keeps an assignee who has commented (or is a collaborator), so
+        # settle needs the comment-only set. The pull request below is an
+        # answer, not a comment.
+        commenters_on[i["number"]] = set(posted)
         if taken and taken[1]:
             posted = posted | {taken[1]}
         # A maintainer mention is not the only way to hold an issue, and it was
@@ -2089,6 +2120,7 @@ def _offer_ledger() -> dict:
         "unanswered_on": unanswered_on, "contention_on": contention_on,
         "ambiguous_on": ambiguous_on, "superseded_on": superseded_on,
         "closed_by": closed_by, "prs": _prs, "reserved": reserved,
+        "commenters_on": commenters_on,
     }
 
 
