@@ -144,6 +144,15 @@ def terminated(verb: str) -> str:
     return verb if verb.endswith("*") else verb + "*"
 
 
+# Cursor's form of a wildcard verb: the verb without its trailing `*`, so `gh api -X*`
+# becomes `gh api -X` and `gh api *update-branch*` becomes `gh api *update-branch`.
+METHOD_FLAGS = ("gh api --method", "gh api -X")
+
+
+def cursor_stem(verb: str) -> str:
+    return verb[:-1] if verb.endswith("*") else verb
+
+
 def rule_for(written: str, wildcard: bool) -> str:
     """`Bash(...)` for one spelling: a wildcard rule for a wildcard verb, a `:*` prefix otherwise."""
     return f"Bash({terminated(written)})" if wildcard else f"Bash({written}:*)"
@@ -340,16 +349,23 @@ def main() -> None:
                 # blocks the work rather than the damage. Caught by reading the
                 # rendered file rather than by trusting the generator.
                 "deny": sorted(
-                    {f"Shell({v})" for v in verbs if " " not in v}
-                    | {f"Shell({v}:*)" for v in verbs}
+                    {f"Shell({v})" for v in verbs if " " not in v and not is_wildcard(v)}
+                    | {f"Shell({v}:*)" for v in verbs if not is_wildcard(v)}
+                    # A wildcard verb is written the way the pre-#376 Cursor wall wrote it:
+                    # the verb without its trailing `*`, then `:*`. For a verb whose `*`
+                    # stands for a method flag, the literal methods are written too, as
+                    # that wall had them (`gh api -X DELETE:*` and so on).
+                    | {f"Shell({cursor_stem(v)}:*)" for v in verbs if is_wildcard(v)}
+                    | {f"Shell({cursor_stem(v)} {m}:*)" for v in verbs if is_wildcard(v)
+                       and cursor_stem(v) in METHOD_FLAGS for m in ("DELETE", "PUT")}
                     | {f"Read({c})" for c in spec.get("credential_paths", [])}
                     | {f"Write({c})" for c in spec.get("credential_paths", [])}),
             },
         }
-    # Cursor's matcher has not been measured for a `*` inside a command, so a wildcard
-    # verb is left out of its list rather than written as a rule that may deny nothing.
-    verbs = [v for v in spec.get("spelled_everywhere", []) + spec.get("bare_exact", [])
-             if not is_wildcard(v)]
+    # Cursor's matcher has not been measured for a `*` inside a command. Wildcard verbs stay
+    # in its list rather than being dropped: the wall that shipped before #376 carried them,
+    # and dropping them left Cursor with no `gh api` rule at all (#385).
+    verbs = list(spec.get("spelled_everywhere", [])) + list(spec.get("bare_exact", []))
     (cur / "cli-config.json").write_text(json.dumps(cursor_cfg(verbs), indent=1) + "\n")
     (pdir / "cursor-rehearsal").mkdir(exist_ok=True)
     (pdir / "cursor-rehearsal" / "cli-config.json").write_text(
