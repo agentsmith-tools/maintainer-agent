@@ -941,6 +941,40 @@ out=$(PATH="$stub_dir:$PATH" MAINTAINER_STATE="$std" MAINTAINER_SLUG=o/r MAINTAI
     && ok "an issue already assigned to its holder is not assigned again" \
     || bad "settle re-assigned an issue that already had its holder"
 
+echo "== settle does not try a holder whose only answer is a pull request =="
+# sysknife #402: an open pull request that closes an issue holds it, but GitHub
+# drops an assignee who has never commented on the issue. Settle tried anyway,
+# printed NOT assigned and exited 1 on every run until the pull request merged.
+std4="$stub_dir/settle-pr"; mkdir -p "$std4"; rm -f "$std4"/assigned*
+cat > "$stub_dir/gh" <<GHEOF
+#!/usr/bin/env bash
+case "\$*" in
+  *'pr list'*) echo '[{"number":61,"author":{"login":"kim"},"title":"fix","body":"Closes #60"}]';;
+  *'issue list'*) echo '[{"number":60,"labels":[],"assignees":[]}]';;
+  *'-X POST'*issues/60/assignees*) touch "$std4/assigned60"; echo '{}';;
+  *collaborators/kim*) [ -f "$std4/collab" ];;
+  *issues/60/comments*) echo '[]';;
+esac
+GHEOF
+chmod +x "$stub_dir/gh"
+out=$(PATH="$stub_dir:$PATH" MAINTAINER_STATE="$std4" MAINTAINER_SLUG=o/r MAINTAINER_REPO=/tmp \
+      MAINTAINER_ACCOUNT=owner MAINTAINER_PROFILE=st MAINTAINER_POST=on \
+      python3 "$root/bin/maintainer" settle 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q '#60 held by kim through #61; GitHub assigns once they comment' <<<"$out" \
+    && ok "a hold that rests on a pull request alone is named, and settle exits 0" \
+    || bad "settle on a pull-request-only hold did not exit 0 with the named line (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
+[ ! -f "$std4/assigned60" ] \
+    && ok "settle did not POST an assignment to a holder who has not commented" \
+    || bad "settle POSTed an assignment to kim, who has not commented on #60"
+# A collaborator keeps an assignment without a comment, so settle still tries them.
+touch "$std4/collab"
+PATH="$stub_dir:$PATH" MAINTAINER_STATE="$std4" MAINTAINER_SLUG=o/r MAINTAINER_REPO=/tmp \
+      MAINTAINER_ACCOUNT=owner MAINTAINER_PROFILE=st MAINTAINER_POST=on \
+      python3 "$root/bin/maintainer" settle >/dev/null 2>&1
+[ -f "$std4/assigned60" ] \
+    && ok "settle still tries a collaborator who has not commented" \
+    || bad "settle did not try kim, a collaborator, on a pull-request-only hold"
+
 echo "== stale names holds nobody has touched for N days =="
 # 2026-10-01: three holds were nine or more days old with nothing from their
 # holders (#440 assigned on 09-16, #428 and #433 offered on 09-15), and finding
