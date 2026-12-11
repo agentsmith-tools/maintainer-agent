@@ -65,6 +65,14 @@ impl StateClear {
     pub fn pr(&self) -> &PrNumber {
         &self.pr
     }
+
+    /// BEHIND, accepted: the base branch uses a merge queue, and the queue builds the merge group
+    /// on the tip of the base before anything lands, so a branch that is behind is the normal case
+    /// and not a reason to wait. Only the engine builds one, after it has read the rules of the
+    /// base (bash `cmd_merge`, `BEHIND) queue_detect ...`).
+    pub(crate) fn behind_in_queue(pr: PrNumber) -> Self {
+        Self { pr }
+    }
 }
 
 impl MergeState {

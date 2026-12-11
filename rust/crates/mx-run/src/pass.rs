@@ -436,6 +436,12 @@ impl<'a, 'b> Pass<'a, 'b> {
             self.say_err(&line);
             return Err(Stop(64));
         }
+        // The rest of line 105: `[ "$task" != land ] || [ "$show" = 1 ] || exec "$HELPER" land`.
+        // The `land` task has no model and no prompt: it hands the process to `maintainer land`, which
+        // answers for itself. A preview of it falls through to the model lookup, which refuses.
+        if self.task == "land" && !self.show {
+            return self.exec_land();
+        }
         // Decision F7 (preserved): a task that is not a shell variable name cannot
         // be looked up, so the run ends at the model lookup, as the bash does.
         let model_var = format!("MODEL_{}", self.task);
@@ -455,6 +461,27 @@ impl<'a, 'b> Pass<'a, 'b> {
         let task = self.task.clone();
         self.export("MAINTAINER_TASK", &task);
         Ok(())
+    }
+
+    /// `exec "$HELPER" land`: this process ends with the exit status of `maintainer land`, whose
+    /// two streams go out as it wrote them. A helper that cannot start says what `exec` says.
+    fn exec_land(&mut self) -> Flow {
+        let helper = self.required("HELPER", 105)?;
+        let done = self.exec.capture(&[&helper, "land"], &[]);
+        if !done.started {
+            // What bash's `exec` says: a path names its trouble, a bare name was not on PATH.
+            let what = match (done.rc, helper.contains('/')) {
+                (126, _) => format!("{helper}: Permission denied"),
+                (_, true) => format!("{helper}: No such file or directory"),
+                (_, false) => format!("exec: {helper}: not found"),
+            };
+            self.bash_error(105, &what);
+            return Err(Stop(done.rc));
+        }
+        let (out, err) = (text_of(&done.stdout), text_of(&done.stderr));
+        self.say_out(&out);
+        self.say_err(&err);
+        Err(Stop(done.rc))
     }
 
     // ----- the cadence gate (lines 125 to 155) -----------------------------------

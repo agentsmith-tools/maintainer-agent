@@ -2202,7 +2202,7 @@ fn another_actors_window_still_refuses_a_queued_merge_with_exit_3_and_enqueues_n
     assert_eq!(reads(&w), 0);
 }
 
-// ----- `update` under a merge queue ------------------------------------------------------------
+// ----- a merge queue, `update` and `merge` ----------------------------------------------------
 
 fn queued_behind() -> World {
     let w = behind();
@@ -2211,70 +2211,71 @@ fn queued_behind() -> World {
 }
 
 #[test]
-fn an_update_under_a_queue_exits_3_before_the_window_is_taken_and_puts_nothing() {
+fn an_update_under_a_queue_updates_the_branch_and_never_reads_the_rules() {
     let w = queued_behind();
-    let exit = w.update().unwrap_err();
-    assert_eq!(exit, Exit::from(&UpdateRefusal::MergeQueue { pr: pr("7") }));
-    assert_eq!(exit.code, 3);
+    w.update().unwrap();
     assert_eq!(
-        exit.stderr,
-        "maintainer-merge: will not update #7: this branch uses a merge queue; the pull request is not BEHIND and needs no update\n"
+        w.calls_of("UpdateBranch"),
+        1,
+        "a branch behind a queued base is brought up to date"
     );
-    assert_eq!(w.calls_of("UpdateBranch"), 0);
-    assert_eq!(w.helper.calls(), vec![lease()], "the refusal comes before any window is asked for");
+    assert_eq!(w.calls_of("BranchRules"), 0, "update has nothing to decide about a queue");
+    assert_eq!(w.calls_of("BaseRef"), 0);
 }
 
 #[test]
-fn an_update_under_a_queue_refuses_whatever_the_merge_state_is() {
-    for state in [MergeState::Behind, MergeState::Clean, MergeState::Blocked, MergeState::Dirty] {
+fn an_update_under_a_queue_still_refuses_a_state_that_is_not_behind() {
+    for state in [MergeState::Blocked, MergeState::Dirty, MergeState::Unstable] {
         let w = World::new();
         w.gh.script_update_facts(Script::always(Ok(facts(HEAD, state, "APPROVED"))));
         w.gh.script_branch_rules(Script::always(Ok(types(&["merge_queue"]))));
-        let exit = w.update().unwrap_err();
-        assert_eq!(exit, Exit::from(&UpdateRefusal::MergeQueue { pr: pr("7") }));
-        assert_eq!(w.helper.calls(), vec![lease()]);
+        assert_eq!(
+            w.update().unwrap_err().code,
+            1,
+            "BLOCKED, DIRTY and UNSTABLE are refusals, not a wait"
+        );
+        assert_eq!(w.calls_of("UpdateBranch"), 0);
     }
+    let w = World::new();
+    w.gh.script_update_facts(Script::always(Ok(facts(HEAD, MergeState::Clean, "APPROVED"))));
+    w.gh.script_branch_rules(Script::always(Ok(types(&["merge_queue"]))));
+    w.update().unwrap();
+    assert_eq!(w.calls_of("UpdateBranch"), 0, "nothing to update on a CLEAN branch");
 }
 
 #[test]
-fn a_window_the_actor_already_holds_is_untouched_by_an_update_that_the_queue_refuses() {
-    let w = queued_behind();
-    w.helper.script_window_take(Script::always(Ok(WindowTake::Renewed)));
-    assert_eq!(w.update().unwrap_err().code, 3);
-    assert_eq!(w.helper.calls(), vec![lease()], "nothing was taken and nothing was given back");
-}
-
-#[test]
-fn an_update_whose_rules_cannot_be_read_refuses_by_name_and_touches_nothing() {
-    let w = behind();
-    w.gh.script_branch_rules(Script::always(Err(fail("gh: HTTP 502"))));
-    let exit = w.update().unwrap_err();
+fn a_merge_that_is_behind_under_a_queue_is_enqueued_and_one_that_is_behind_without_it_refuses() {
+    let w = World::new();
+    w.gh.script_merge_state(Script::always(Ok("BEHIND".into())));
+    w.gh.script_branch_rules(Script::always(Ok(types(&["merge_queue"]))));
+    w.gh.script_pr_state(Script::sequence([Ok("MERGED".into())]));
+    w.merge().unwrap();
+    assert_eq!(w.calls_of("Merge {"), 1);
     assert_eq!(
-        exit,
-        Exit::from(&GateDecision::QueueRulesUnreadable {
+        w.calls_of("BranchRules"),
+        2,
+        "once for the state, once for the landing, as in bash"
+    );
+
+    let w = World::new();
+    w.gh.script_merge_state(Script::always(Ok("BEHIND".into())));
+    is(w.merge(), &GateDecision::Behind { pr: pr("7") });
+    assert_eq!(w.calls_of("Merge {"), 0);
+}
+
+#[test]
+fn a_merge_that_is_behind_reads_the_rules_by_name_and_refuses_when_it_cannot() {
+    let w = World::new();
+    w.gh.script_merge_state(Script::always(Ok("BEHIND".into())));
+    w.gh.script_branch_rules(Script::always(Err(fail("gh: HTTP 502"))));
+    is(
+        w.merge(),
+        &GateDecision::QueueRulesUnreadable {
             pr: pr("7"),
             base: "main".into(),
-            action: Action::Update,
+            action: Action::Merge,
             output: "gh: HTTP 502".into(),
-        })
+        },
     );
-    assert_eq!(exit.code, 1);
-    assert_eq!(w.calls_of("UpdateBranch"), 0);
-    assert_eq!(w.helper.calls(), vec![lease()]);
-
-    let w = behind();
-    w.gh.script_base_ref(Script::always(Err(fail("gh: HTTP 502"))));
-    assert_eq!(
-        w.update().unwrap_err(),
-        Exit::from(&GateDecision::QueueBaseUnreadable { pr: pr("7"), action: Action::Update })
-    );
-}
-
-#[test]
-fn an_update_on_a_branch_without_a_queue_is_as_it_was() {
-    let w = behind();
-    w.update().unwrap();
-    assert_eq!(w.calls_of("UpdateBranch"), 1);
-    assert_eq!(w.calls_of("BranchRules"), 1);
-    assert_eq!(w.helper.calls(), vec![lease(), take("update #7")]);
+    assert_eq!(w.calls_of("Merge {"), 0);
 }

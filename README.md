@@ -628,12 +628,13 @@ it is enabled, landing a job on top of whatever a human is doing.
 
 | Task | Cadence | Does |
 |---|---|---|
-| `review` | 6h minimum | reviews every open PR, verifies claims, merges through the gate, prunes merged branches, reports whether a release is owed |
+| `review` | 6h minimum | reviews every open PR, verifies claims, approves what passes the gate's proof, prunes merged branches, reports whether a release is owed |
 | `issues` | 36h minimum | files issues, places them with the person who has demonstrated the skill, prepares TWiR submissions |
 | `ci` | 60h minimum | audits one CI gate in depth |
 | `audit` | 108h minimum | sweeps every open issue for validity, accuracy, placement, labels |
+| `land` | every 20 minutes, no model | `maintainer land`: merges what the gate accepts, then updates one `BEHIND` pull request and approves it again at the new head, but only when the update merged nothing except the base branch into the head this account approved |
 
-Each task is one prompt in `profiles/<name>/prompts/`, paired with a skill named
+Each task but `land` is one prompt in `profiles/<name>/prompts/`, paired with a skill named
 in `profile.env` that the agent loads at runtime. The cadence is the minimum
 above, not the schedule: a timer that fires early gets a skip and says so.
 

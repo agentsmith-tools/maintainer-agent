@@ -482,8 +482,8 @@ esac"
 # mx_merge_gh HEAD: a gh stub that answers every question `maintainer-merge merge` asks so that the
 # merge goes ahead: testuser, the head HEAD, CLEAN, APPROVED, alice's pull request with testuser's
 # approval at HEAD, no closing issue, one passing check, and a base branch whose rules have no merge
-# queue (MX_RULES, MX_RULES_RC and MX_STATES change that). MX_DECISION is reviewDecision and
-# MX_APPROVED_AT the commit testuser's approval is for.
+# queue (MX_RULES, MX_RULES_RC and MX_STATES change that). MX_DECISION is reviewDecision,
+# MX_MERGE_STATE the mergeStateStatus (CLEAN) and MX_APPROVED_AT the commit testuser's approval is for.
 mx_merge_gh() {
     mkdir -p "$MX_WORK/gh-answers"
     printf '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"%s"}\n' "${MX_APPROVED_AT:-$1}" \
@@ -495,7 +495,7 @@ $(mx_queue_arms)
   *'--json author --jq .author.login') echo alice ;;
   *'/reviews --jq .[]') cat \"$MX_WORK/gh-answers/merge-reviews.jsonl\" ;;
   *headRefOid*) echo $1 ;;
-  *mergeStateStatus*) echo CLEAN ;;
+  *mergeStateStatus*) echo ${MX_MERGE_STATE-CLEAN} ;;
   *reviewDecision*) echo ${MX_DECISION-APPROVED} ;;
   *closingIssuesReferences*) ;;
   *'pr checks'*) printf '%s\\n' '[{\"name\":\"ci\",\"bucket\":\"pass\"}]' ;;

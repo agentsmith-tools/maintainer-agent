@@ -51,6 +51,7 @@ same file, so a number is changed in one place.
 | `DOCTOR_LEASE_HOURS` | 12 | hours since a lease was last renewed before `maintainer-doctor` warns that it was forgotten |
 | `OPENCODE_MODEL` | groq/openai/gpt-oss-120b | model the opencode backend uses when the profile names a Claude model |
 | `DEPS_AUTOMERGE` | minor | which green Dependabot bumps `maintainer deps` sends to `verify`: `none`, `patch` (every member semver-patch) or `minor` (patch or minor). A Docker digest bump that keeps its image and tag has no semver class and passes at `patch` and `minor`. A semver-major member always goes to a person |
+| `LAND_INFLIGHT_SECONDS` | 3600 | seconds during which a started check of an approved pull request counts as still running for `maintainer land`, which updates no other pull request meanwhile. A pending check counts whatever its age |
 | `DEPS_UNKNOWN_READS` | 3 | reads `maintainer deps` makes of a merge state GitHub answers `UNKNOWN`, before it reports it |
 | `DEPS_UNKNOWN_WAIT` | 5 | seconds between those reads |
 | `UPDATE_READBACK_READS` | 6 | reads `maintainer-merge update` makes of the pull request after asking GitHub to update the branch, waiting for the head to move and the merge state to leave `BEHIND` and `UNKNOWN`. It reports the update only on a read that shows it |

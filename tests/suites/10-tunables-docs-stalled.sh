@@ -123,7 +123,8 @@ spread_ok 8 1 4104 3600 "$tsec" && spread_ok 14 1 7182 3600 "$tsec" \
 timer_count=0
 for pe in "$root"/profiles/*/profile.env; do
     case "$pe" in */_template/*) continue ;; esac
-    timer_count=$((timer_count + $(grep -c '^ONCALENDAR_' "$pe")))
+    # `land` takes no host slot and no lock, so it does not queue behind the model runs the spread is for.
+    timer_count=$((timer_count + $(grep '^ONCALENDAR_' "$pe" | grep -vc '^ONCALENDAR_land=')))
 done
 spread_checked=0; spread_bad=""
 for pe in "$root"/profiles/*/profile.env; do

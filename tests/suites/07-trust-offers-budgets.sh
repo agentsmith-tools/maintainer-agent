@@ -372,6 +372,7 @@ for pe in "$root"/profiles/*/profile.env; do
     [ -n "$tasks" ] || { bad "$pn declares no TASKS"; continue; }
     missing=""
     for tk in $tasks; do
+        [ "$tk" = land ] && continue    # `maintainer land` runs no model, so it has neither
         grep -q "^THINKING_$tk=" "$pe" || missing="$missing $tk"
         grep -q "^MODEL_$tk=" "$pe" || missing="$missing $tk(model)"
     done

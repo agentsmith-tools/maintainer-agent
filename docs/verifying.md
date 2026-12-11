@@ -302,6 +302,13 @@ stays, and a window this call took goes back; a window held from an earlier `upd
 that fails counts as "not yet" and never as `MERGED`. `gh` has no field that says whether an `OPEN` pull
 request is still in the queue, so one that left the queue shows as `OPEN` until the deadline.
 
-`POST=off` prints that it would enqueue and wait, and waits for nothing. `update` under a queue exits 3
-with "this branch uses a merge queue; the pull request is not BEHIND and needs no update", before it asks
-for the window: a queue builds each group on top of the base branch, so Update branch has nothing to do.
+`POST=off` prints that it would enqueue and wait, and waits for nothing.
+
+A queue does not stop a pull request from being `BEHIND`. On lacs-project/sysknife the base also wants an
+up-to-date branch, so every merge makes the next approved pull request `BEHIND`, and `update` used to refuse
+there with "this branch uses a merge queue; the pull request is not BEHIND" while `merge` refused the same
+pull request as `BEHIND`: nothing could move it (sysknife#914, 2026-12-10). Both now follow the state.
+`update` does not read the rules at all and brings a `BEHIND` branch up to date on any base. `merge` accepts
+`BEHIND` only under a queue, because the queue builds each group on the tip of the base and tests that, so
+the checks of the old tree are not what lands; on a base without a queue `BEHIND` still refuses. It reads the
+rules for that state, and once more for the landing, as it does for every state.

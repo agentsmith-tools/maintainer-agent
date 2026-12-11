@@ -120,6 +120,21 @@ case_ov_own_timer() {
 }
 dr_case "overdue: each task is judged by its own timer, so 50h20m is late for issues and on time for review" case_ov_own_timer
 
+# `land` is a model-free pass every twenty minutes: no last success of it is ever too old, so the
+# doctor does not judge it, does not ask systemd about its timer, and counts the other tasks only.
+case_ov_land_is_not_judged() {
+    two_tasks
+    dr_p TASKS "review issues land"
+    task_last review 50
+    task_last issues 48
+    dr_doctor
+    cz_expect_rc 0
+    dr_has_finding ok "2 $OK_LINE"
+    dr_lacks "land"
+    cz_check "systemd was never asked about the land timer" "$(grep -c 'maintainer@magent-land' "$CZ_CASE/calls/systemctl" || true)" 0
+}
+dr_case "overdue: the land task is not judged, however old its last pass, and its timer is never read" case_ov_land_is_not_judged
+
 # --- the cadence gate in the limit ---------------------------------------------------------------
 
 case_ov_gate_model() {

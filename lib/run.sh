@@ -102,7 +102,7 @@ export MAINTAINER_PROFILE="$profile"
 # once installed. local_root already accounts for the difference.
 [ -d "$local_root/scripts" ] && export MAINTAINER_SCRIPTS="$local_root/scripts"
 
-case " $TASKS " in *" $task "*) ;; *) echo "run.sh: unknown task '$task'" >&2; exit 64 ;; esac
+case " $TASKS " in *" $task "*) ;; *) echo "run.sh: unknown task '$task'" >&2; exit 64 ;; esac; [ "$task" != land ] || [ "$show" = 1 ] || exec "$HELPER" land
 model_var="MODEL_$task"; model="${!model_var:?no model configured for $task}"
 # The helper takes its task list and skill label from the profile rather than
 # from a dict in its own source, so a second repository needs no code change.

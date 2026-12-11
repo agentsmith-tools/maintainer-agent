@@ -915,14 +915,17 @@ wn_expect "no queue: rules without merge_queue merge as they always did" 0 'merg
     && [ ! -e "$wn/d/state-reads" ] && [ ! -e "$wn/d/sleeps" ] && [ ! -e "$wn/state/receipts/8.json" ] \
     && ok "no queue: --delete-branch stays, nothing is read back, nothing is waited for, the receipt is removed" \
     || bad "no queue: the merge changed: $(grep -- 'pr merge' "$wn/d/calls")"
-# 5. update under a queue exits 3 and takes no window.
+# 5. update on a base with a merge queue is an update like any other (sysknife#914: the base wants an
+# up-to-date branch too, so a pull request there is BEHIND and the refusal left it no way forward).
+# It reads no rules, makes its one PUT and keeps the window for the merge that follows.
 wn_queue OPEN
 out="$(wn_qgate me update 7)"; rc=$?
-wn_expect "queue: update exits 3 with the queue message" 3 'will not update #7: this branch uses a merge queue; the pull request is not BEHIND and needs no update' 0 0
-[ ! -e "$wn_win" ] && ok "queue: and the refused update holds no window" || bad "queue: a refused update took the window: $(cat "$wn_win")"
+wn_expect "queue: update puts the branch like on any other base" 0 '#7 updated: new head' 1 0
+[ "$(jget "$wn_win" note)" = 'update #7' ] && ok "queue: and the update keeps its window for the merge" || bad "queue: the update left no window of its own: $(cat "$wn_win" 2>/dev/null)"
+! grep -q 'rules/branches' "$wn/d/calls" && ok "queue: update never read the rules of the base branch" || bad "queue: update read the rules: $(grep 'rules/branches' "$wn/d/calls")"
 wn_queue OPEN; wn_lease run take --window --for 'merge #3' >/dev/null
 out="$(wn_qgate me update 7)"; rc=$?
-wn_expect "queue: the queue refusal is what another actor's window hides: still exit 3 with the queue message" 3 'this branch uses a merge queue' 0 0
+wn_expect "queue: another actor's window still stops the update, as on any other base" 3 'will not update #7: another actor holds the merge window' 0 0
 [ "$(jget "$wn_win" note)" = 'merge #3' ] && ok "queue: and the holder's window is untouched" || bad "queue: the refusal changed the window: $(cat "$wn_win")"
 rm -rf "$wn"
 
@@ -1687,6 +1690,14 @@ heal_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_refresh_broken_re
 [ "$heal_rc" = 0 ] && grep -q '^Ran 8 tests' <<<"$heal_out" \
     && ok "refresh() drops a pN branch whose commit is gone, keeps every other ref, and sets core.fsync=all (8 cases)" \
     || bad "refresh() does not heal a lost pN commit (rc=$heal_rc, tests/test_refresh_broken_refs.py): $(printf '%s' "$heal_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
+
+echo "== maintainer land: merge what the gate accepts, update one BEHIND pull request, carry the approval =="
+# Only this line runs tests/test_land.py: a python file under tests/ runs only when a case names it.
+# The count is asserted because a file that selects no test also exits 0.
+land_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_land.py" 2>&1)"; land_rc=$?
+[ "$land_rc" = 0 ] && grep -q '^Ran 45 tests' <<<"$land_out" \
+    && ok "land merges the first ready pull request, updates one BEHIND one and carries the approval only across a pure merge of the base (45 cases)" \
+    || bad "maintainer land failed its cases (rc=$land_rc, tests/test_land.py): $(printf '%s' "$land_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
 
 echo "== snapshot() stops when gh cannot list PRs or issues =="
 # Only this line runs tests/test_snapshot_gh_failure.py: a python file under

@@ -717,6 +717,49 @@ case_queue_base_slash_is_encoded() {
 }
 cz_case "merge queue: a base branch with a slash is percent-encoded in the rules path" case_queue_base_slash_is_encoded
 
+# A pull request BEHIND its base on a base with a merge queue (lacs-project/sysknife#914). The queue
+# builds each group on top of the base and runs the required checks there, so the gate enqueues it;
+# without a queue the green checks describe another tree and the refusal stands.
+case_queue_behind_is_enqueued() {
+    cz_queue_ready 7
+    cz_gh pr-view.mergeStateStatus BEHIND
+    cz_mm merge 7
+    cz_expect_rc 0
+    cz_expect_stdout \
+        "$APPROVED_7" \
+        "stub gh: pr merge ran" \
+        "  enqueued #7" \
+        "  merged #7" \
+        "  #7 closes no issue, so nothing was closed by this merge." \
+        "    If it resolves one, close it by hand and say which commit did it."
+    cz_expect_stderr_empty
+    cz_expect_gh_line "$(cz_argv pr merge 7 --repo o/r --squash --match-head-commit "$CZ_C0")"
+    cz_expect_gh_count "$RULES_CALL" 2
+}
+cz_case "merge queue: a BEHIND pull request is enqueued, not refused, and the rules are read once for the state and once for the merge" case_queue_behind_is_enqueued
+
+case_queue_behind_rules_unreadable() {
+    cz_queue_ready 7
+    cz_gh pr-view.mergeStateStatus BEHIND
+    cz_gh api-rules "gh: HTTP 502" 1
+    cz_mm merge 7
+    cz_expect_rc 1
+    cz_expect_stderr_first "maintainer-merge: could not read the rules of main, so I cannot tell whether #7 uses a merge queue and will not merge it:"
+    cz_expect_gh_count "pr merge" 0
+}
+cz_case "merge queue: a BEHIND pull request whose rules cannot be read is refused, not assumed to have a queue" case_queue_behind_rules_unreadable
+
+case_queue_behind_checks_still_count() {
+    cz_queue_ready 7
+    cz_gh pr-view.mergeStateStatus BEHIND
+    cz_gh pr-checks '[{"name":"security-audit","bucket":"fail"},{"name":"rust","bucket":"pass"}]'
+    cz_mm merge 7
+    cz_expect_rc 1
+    cz_expect_stderr_first "maintainer-merge: #7 has 1 failing check(s)"
+    cz_expect_gh_count "pr merge" 0
+}
+cz_case "merge queue: a BEHIND pull request with a failing required check is still refused" case_queue_behind_checks_still_count
+
 case_queue_other_rules_only() {
     cz_merge_ready 7
     cz_gh api-rules "$(printf 'deletion\nnon_fast_forward\npull_request\nrequired_status_checks\ncode_scanning')"

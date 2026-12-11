@@ -10,6 +10,43 @@ middle digit.
 
 ## [Unreleased]
 
+### Added
+
+- **`maintainer land`: a merge no longer waits for the next model run.** A review run reads the diff, earns the
+  receipt and approves. What follows is mechanical, and it used to wait hours for the next run: on a base that
+  wants an up-to-date branch every merge makes the other approved pull requests BEHIND, the update restarts their
+  checks and moves their head, and a model then read the same diff and clicked Approve again. The new `land` task
+  of the sysknife, mojo-dllm and magent profiles runs `maintainer land` every twenty minutes without a model. A
+  pass lists the open pull requests, asks `maintainer-merge merge` about each one this account approved at its
+  current head (a `POST=off` rehearsal first) and merges the first one the gate accepts. When none is ready it
+  updates one BEHIND pull request, or one whose required check ended red or cancelled against a tree `main` has
+  since changed. It posts the approval again at the new head only when that head is a merge commit whose first
+  parent is the head this account approved, whose second parent is on the base branch, and whose tree equals the
+  one `git merge-tree --write-tree` makes from those two. A rebase, a conflict resolved by hand or a commit beside
+  the merge leaves the approval to a person, and the pass says so. It updates nothing while another approved pull
+  request waits on checks that started less than `LAND_INFLIGHT_SECONDS` (3600) ago, because the update would make
+  that one BEHIND again. It never updates a Dependabot branch: with `DEPS_AUTOMERGE` set it follows `maintainer
+  deps` (`verify-deps` and an approval, or the one rebase request). Every decision stays the gate's: `land` keeps
+  the receipt, the approval at the exact head, the green board, the merge window, the lease and the refusals.
+  `run.sh` hands the `land` task to `maintainer land` on line 105 and the Rust `run` does the same, the overdue
+  check does not judge it (a laptop asleep through three passes is not a stopped task), and the review prompts now
+  end a run's part at the approval. Because `run.sh` hands the task over before its own identity pin, `land` pins
+  itself: it takes the token of the profile's account into `GH_TOKEN`, refuses when the token resolves to another
+  login (exit 1) and exits 75 when it cannot ask. Covered by 45 unit cases, eleven of them on real git
+  repositories, 25 mutants of the pass and the carry that the cases kill (five more for the pin), three lifecycle cases and eight differential scenarios of the
+  Rust `run` (four more mutants), and one characterization case for the overdue check.
+
+### Fixed
+
+- **An approved pull request on a base with a merge queue and an up-to-date requirement had no way forward.** On
+  sysknife#914 (2026-12-10) `maintainer-merge merge` refused the pull request as BEHIND while `maintainer-merge
+  update` refused it with "this branch uses a merge queue; the pull request is not BEHIND", and its required
+  `security-audit` check was red at the stale head. `update` no longer reads the rules of the base: it brings any
+  BEHIND branch up to date. `merge` accepts BEHIND only when the base has a merge queue, since the queue builds each
+  group on the tip of the base, and it reads the rules for that one state; without a queue BEHIND still refuses.
+  The Rust gate does the same, with four differential scenarios, two mutants (Q11, Q12) and the bash cases that
+  kill three mutants of the two changes.
+
 ## [0.14.1] - 2026-12-10
 
 ### Added

@@ -577,6 +577,10 @@ maintainer_overdue_scan() {
     local dec verdict age limit via f1 f3 f4 f5 f6 f7
     for t in ${TASKS:-}; do
         [ "$t" = "$skip" ] && continue
+        # `land` is a model-free pass every twenty minutes. Its limit would be the span of that gap
+        # plus TimeoutStartSec, and a laptop that slept through three of them is not a task that
+        # stopped. A pass that fails raises the OnFailure alert of its own unit instead.
+        [ "$t" = land ] && continue
         # A task name is a shell identifier wherever MIN_HOURS_<task> is read; one that is not
         # cannot name a variable, so it has no timer of ours either.
         case "$t" in *[!A-Za-z0-9_]*) continue ;; esac

@@ -16,8 +16,8 @@ use crate::{
     Conditions, Confirmed, DenyGlob, DiffFailure, Exit, FilesRead, Fresh, GateDecision, GateGit,
     GhFailure, GhPort, HeadArg, Helper, HoldersFailure, IdentityPort, IssueNumber, Landing,
     LeaseFree, LockError, LockKind, LockPort, MergeState, Merger, OwnRefusal, Posting, Pr,
-    ProductionDiff, Progress, QueueSettings, Readiness, Receipted, Route, Say, UpdateRefusal,
-    WindowOpen, check_files, pull_head, pull_head_and_changed, split_globs,
+    ProductionDiff, Progress, QueueSettings, Readiness, Receipted, Route, Say, StateClear,
+    UpdateRefusal, WindowOpen, check_files, pull_head, pull_head_and_changed, split_globs,
 };
 use mx_core::{Fact, NonEmpty};
 use mx_ports::{Clock, Fs};
@@ -1199,8 +1199,19 @@ impl<'a> Gate<'a> {
         own_receipt_at_head(&route, pr, Action::Merge, &head, &verified_head)?;
         let (claims, closes_nothing) = self.claims(pr)?;
         // On path B, BLOCKED is the missing review the admin bypass stands in for.
-        let state_clear =
-            MergeState::parse(&state).clear_for(&approved).map_err(|d| Exit::from(&d))?;
+        // BEHIND is the one other state that can clear: under a merge queue the queue builds the
+        // merge group on the tip of the base, so a branch behind it is the normal case. The rules
+        // are read here (and once more below, as in bash) only for that state.
+        let state_clear = match MergeState::parse(&state).clear_for(&approved) {
+            Ok(clear) => clear,
+            Err(GateDecision::Behind { pr: behind }) => {
+                if self.landing(pr, Action::Merge)? != Landing::Queue {
+                    return Err(Exit::from(&GateDecision::Behind { pr: behind }));
+                }
+                StateClear::behind_in_queue(behind)
+            }
+            Err(refused) => return Err(Exit::from(&refused)),
+        };
 
         let checks = self.p.gh.checks(pr).unwrap_or_default();
         let board = CheckBoard::from_gh_json(pr, &checks)
@@ -1341,13 +1352,6 @@ impl<'a> Gate<'a> {
         let head = CommitId::parse_full(&facts.head).map_err(|_| {
             refuse(UpdateRefusal::HeadNotFull { pr: pr.clone(), head: facts.head.clone() })
         })?;
-
-        // A merge queue builds every group on top of the base branch, so a pull request there is
-        // never BEHIND and Update branch has nothing to do. It comes before the window is asked
-        // for, so nothing is held after it, and it does not depend on the state read above.
-        if self.landing(pr, Action::Update)? == Landing::Queue {
-            return Err(refuse(UpdateRefusal::MergeQueue { pr: pr.clone() }));
-        }
 
         match &facts.state {
             MergeState::Behind => {}

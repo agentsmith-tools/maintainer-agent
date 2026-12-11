@@ -56,7 +56,7 @@ SYSTEMCTL_LOG="$stub_dir/systemctl-filter.log"; : > "$SYSTEMCTL_LOG"
 PATH="$stub_dir:$PATH" HOME="$timer_home" SYSTEMCTL_LOG="$SYSTEMCTL_LOG" \
     "$timer_src/install.sh" --timers > "$stub_dir/timer-filter.out" 2>&1
 if ! grep -q 'enable --now maintainer@sysknife-' "$SYSTEMCTL_LOG" \
-    && [ "$(grep -c 'enable --now maintainer@magent-' "$SYSTEMCTL_LOG")" = 2 ] \
+    && [ "$(grep -c 'enable --now maintainer@magent-' "$SYSTEMCTL_LOG")" = 3 ] \
     && [ -z "$(find "$timer_home/.config/systemd/user" -name 'maintainer@sysknife-*' 2>/dev/null)" ]; then
     ok "--timers writes and enables timers only for the profiles the checkout holds"
 else

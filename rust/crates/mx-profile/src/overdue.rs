@@ -600,6 +600,10 @@ pub fn scan(
 ) -> Vec<Row> {
     judgeable_tasks(tasks)
         .filter(|task| Some(*task) != skip)
+        // `land` is a model-free pass every twenty minutes. Its limit would be the span of that gap
+        // plus TimeoutStartSec, and a laptop that slept through three of them is not a task that
+        // stopped. A pass that fails raises the OnFailure alert of its own unit instead.
+        .filter(|task| *task != "land")
         .map(|task| {
             let unit = timer_unit(profile, task);
             let min = min_of(task);
@@ -1064,6 +1068,15 @@ mod tests {
             text(&rows[0]),
             "issues: MIN_HOURS_issues='six' is not a whole number of hours, so its cadence gate cannot be modelled and the task was not judged"
         );
+    }
+
+    #[test]
+    fn the_land_task_is_never_judged() {
+        let sys = healthy("");
+        let last = |_: &str| Some(60);
+        let none = |_: &str| None;
+        let rows = scan("review land", &|_| "6".to_string(), "p", None, &disk(&last, &none), &sys);
+        assert_eq!(rows.iter().map(|row| row.task.as_str()).collect::<Vec<_>>(), ["review"]);
     }
 
     #[test]

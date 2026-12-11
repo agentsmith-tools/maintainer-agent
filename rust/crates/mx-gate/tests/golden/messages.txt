@@ -344,7 +344,6 @@ workflow receipt recorded for #\0 at \0 (\0 changed line(s) in \0 workflow file(
 "Differs": "has no counterpart in the other file: only blank lines, comments outside a block scalar and the uses: of a step may change",
 "pr": int(pr), "head": head, "kind": "workflow",
 @@ update_refuse3 "$pr" "
-this branch uses a merge queue; the pull request is not BEHIND and needs no update
 the author must press Update branch; they have not allowed maintainer edits
 the author must press Update branch; GitHub did not let this account push to the head repository:\n\0
 @@ usage-printf

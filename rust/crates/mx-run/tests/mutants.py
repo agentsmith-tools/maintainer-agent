@@ -169,6 +169,10 @@ MUTANTS = [
     ("M127", R + "pass/setup.rs", "                self.bash_error(298, &what);\n", "", "the failure file that cannot be opened is not named"),
     ("M128", "../lib/failure-shapes.json", '"id": "enospc",\n      "class": "needs_human",', '"id": "enospc",\n      "class": "transient",', "a full disk is classed as a cause the next slot retries"),
     ("M129", R + "pass/host_limits.rs", "        if min_free.len() > limits::MIN_FREE_GIB_DIGITS {", "        if false && min_free.len() > limits::MIN_FREE_GIB_DIGITS {", "a floor above the cap is not refused"),
+    ("M130", R + "pass.rs", '        if self.task == "land" && !self.show {\n', '        if self.task == "land" {\n', "a preview of the land task runs it"),
+    ("M131", R + "pass.rs", "        self.say_err(&err);\n        Err(Stop(done.rc))\n", "        self.say_err(&err);\n        Err(Stop(0))\n", "the land task ends with success whatever the helper said"),
+    ("M132", R + "pass.rs", '        let helper = self.required("HELPER", 105)?;\n', '        let helper = self.var("HELPER").unwrap_or_default().to_string();\n', "the land task runs with no helper named"),
+    ("M133", R + "pass.rs", '        let done = self.exec.capture(&[&helper, "land"], &[]);\n', '        let done = self.exec.capture(&[&helper, "status"], &[]);\n', "the land task runs another verb of the helper"),
     # the spend guard (magent#358)
     ("B01", R + "pass/spend.rs", '        (0, "ok") | (3, "stop") => {}', '        (0, "ok") | (3, "stop") | (0, "stop") => {}', "a 0 that says stop is read as a clear"),
     ("B02", R + "pass/spend.rs", "        if message.is_empty() {", "        if false {", "a stop with no sentence stops anyway, with nothing to record"),

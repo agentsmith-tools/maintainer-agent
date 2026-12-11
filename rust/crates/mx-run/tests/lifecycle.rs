@@ -2238,6 +2238,56 @@ fn prose_style_raw_leaves_the_prose_out_and_any_other_value_keeps_it() {
 }
 
 #[test]
+fn the_land_task_hands_the_process_to_the_helper_and_ends_with_its_status() {
+    let _turn = serial();
+    let fx = Fx::new("land");
+    fx.profile_add("TASKS=\"review land\"");
+    // No model is configured for it, and none is needed.
+    fx.world.fix(
+        "maintainer land",
+        Reply { rc: 75, out: "#5: held\n".to_string(), err: "could not list\n".to_string() },
+    );
+    let out = fx.run(&["fx", "land"]);
+    assert_eq!(
+        (out.rc, out.stdout.as_str(), out.stderr.as_str()),
+        (75, "#5: held\n", "could not list\n")
+    );
+    assert_eq!(fx.helper_args("land"), vec![vec!["land".to_string()]]);
+    assert_eq!(
+        fx.keys(),
+        vec!["maintainer land".to_string()],
+        "nothing else ran: no lock, no start, no agent"
+    );
+}
+
+#[test]
+fn a_preview_of_the_land_task_does_not_run_it_and_has_no_model_to_find() {
+    let _turn = serial();
+    let fx = Fx::new("land-preview");
+    fx.profile_add("TASKS=\"review land\"");
+    let out = fx.run(&["--show-prompt", "fx", "land"]);
+    assert_eq!(out.rc, 1);
+    assert!(
+        out.stderr.ends_with(": line 106: !model_var: no model configured for land\n"),
+        "{}",
+        out.stderr
+    );
+    assert!(fx.helper_args("land").is_empty());
+}
+
+#[test]
+fn a_profile_without_a_helper_ends_the_land_task_on_the_unbound_name() {
+    let _turn = serial();
+    let fx = Fx::new("land-unbound");
+    fx.profile_add("TASKS=\"review land\"");
+    fx.profile_add("unset HELPER");
+    let script = fx.tree.join("lib/run.sh").display().to_string();
+    let out = fx.run(&["fx", "land"]);
+    assert_eq!(out.rc, 1);
+    assert_eq!(out.stderr, format!("{script}: line 105: HELPER: unbound variable\n"));
+}
+
+#[test]
 fn a_task_name_that_is_not_a_shell_variable_name_dies_on_the_model_lookup_decision_f7() {
     let _turn = serial();
     let fx = Fx::new("hyphen");

@@ -261,48 +261,49 @@ case_update_window_nothing_to_update() {
 }
 cz_case "update window: a pull request with nothing to update takes no window" case_update_window_nothing_to_update
 
-# --- a merge queue on the base branch (#317) -------------------------------------------------------
+# --- a merge queue on the base branch (#317, #914) ----------------------------------------------
 #
-# A pull request on a branch that uses a merge queue is never BEHIND: the queue builds each group on
-# top of the base, so there is nothing for Update branch to do. `update` says so with exit 3, the
-# code that means "this needs a wait or somebody else, not a retry", and takes no merge window:
-# the refusal comes before the window is asked for, so nothing is held after it.
+# `update` used to refuse on a base with a merge queue ("a queue builds each group on the base, so a
+# pull request there is never BEHIND"). Measured on lacs-project/sysknife#914 (2026-12-10) that was
+# wrong: the base has a merge queue AND requires an up-to-date branch, GitHub reports the pull request
+# BEHIND, and its required `security-audit` was red at the head because main had since fixed the
+# advisory. `merge` refused the pull request as BEHIND and `update` refused it as "not BEHIND", so an
+# approved pull request had no way forward. `update` now ignores the queue and reads no rules.
 
-QUEUE_REFUSAL="maintainer-merge: will not update #7: this branch uses a merge queue; the pull request is not BEHIND and needs no update"
+case_update_queue_behind_updates() {
+    update_ready BEHIND false false contrib
+    cz_gh api-rules "$(printf 'deletion\nmerge_queue')"
+    cz_gh api-put "stub gh: accepted"
+    local new="${CZ_C0:0:39}f"
+    cz_gh_seq pr-view.headRefOid 1 "$(printf '{"headRefOid":"%s","mergeStateStatus":"BEHIND","reviewDecision":"APPROVED","author":{"login":"contrib"},"isCrossRepository":false,"maintainerCanModify":false}' "$CZ_C0")"
+    cz_gh_seq pr-view.headRefOid 2 "$(printf '{"headRefOid":"%s","mergeStateStatus":"BLOCKED","reviewDecision":"APPROVED","author":{"login":"contrib"},"isCrossRepository":false,"maintainerCanModify":false}' "$new")"
+    cz_set MAINTAINER_UPDATE_READBACK_WAIT 0
+    cz_mm update 7
+    cz_expect_rc 0
+    cz_expect_stdout \
+        "$(ready_line)" \
+        "  #7 updated: new head ${new:0:8} (was ${CZ_C0:0:8}), mergeStateStatus BLOCKED" \
+        "  the required checks must re-run on the new head, and \`maintainer-merge merge 7\` refuses until they are green" \
+        "  reviewDecision is still APPROVED after the update" \
+        "  the merge window stays with you; \`maintainer-merge merge\` gives it back, and it expires on its own"
+    cz_expect_stderr_empty
+    cz_expect_gh_count "update-branch" 1
+    cz_expect_gh_count "rules/branches" 0
+    cz_expect_gh_count "baseRefName" 0
+}
+cz_case "update queue: a BEHIND pull request on a base with a merge queue is updated like any other, and no rules are read" case_update_queue_behind_updates
 
 case_update_queue_clean() {
     update_ready CLEAN false false contrib
     cz_gh api-rules "$(printf 'deletion\nmerge_queue')"
     cz_mm update 7
-    cz_expect_rc 3
-    cz_expect_stdout_empty
-    cz_expect_stderr "$QUEUE_REFUSAL"
+    cz_expect_rc 0
+    cz_expect_stdout "  #7 is CLEAN: nothing to update"
+    cz_expect_stderr_empty
     cz_expect_gh_count "update-branch" 0
-    cz_expect_no_file "$CZ_STATE/leases/window.json"
+    cz_expect_gh_count "rules/branches" 0
 }
-cz_case "update queue: a pull request on a branch with a merge queue exits 3 with the queue message, makes no PUT and takes no window" case_update_queue_clean
-
-case_update_queue_behind() {
-    update_ready BEHIND false false contrib
-    cz_gh api-rules "$(printf 'deletion\nmerge_queue')"
-    cz_mm update 7
-    cz_expect_rc 3
-    cz_expect_stdout_empty
-    cz_expect_stderr "$QUEUE_REFUSAL"
-    cz_expect_gh_count "update-branch" 0
-    cz_expect_gh_count "api-reviews" 0
-    cz_expect_no_file "$CZ_STATE/leases/window.json"
-}
-cz_case "update queue: the refusal does not depend on the merge state, and no approval or receipt is read for it" case_update_queue_behind
-
-case_update_queue_asks_the_branch() {
-    update_ready CLEAN false false contrib
-    cz_gh api-rules "$(printf 'deletion\nmerge_queue')"
-    cz_mm update 7
-    cz_expect_gh_line "$(cz_argv pr view 7 --repo o/r --json baseRefName --jq .baseRefName)"
-    cz_expect_gh_line "$(cz_argv api --paginate repos/o/r/rules/branches/main --jq '.[].type')"
-}
-cz_case "update queue: the rules asked for are those of the base branch of the pull request" case_update_queue_asks_the_branch
+cz_case "update queue: a CLEAN pull request on a base with a merge queue is nothing to update" case_update_queue_clean
 
 case_update_queue_window_held_by_other() {
     update_ready BEHIND false false contrib
@@ -310,54 +311,10 @@ case_update_queue_window_held_by_other() {
     cz_window run:other "merge #3"
     cz_mm update 7
     cz_expect_rc 3
-    cz_expect_stderr "$QUEUE_REFUSAL"
+    cz_expect_stderr_first "maintainer-merge: will not update #7: another actor holds the merge window."
+    cz_expect_gh_count "update-branch" 0
     cz_check "the holder's window is untouched" "$(cz_window_field "$CZ_STATE/leases/window.json" holder)" run:other
 }
-cz_case "update queue: the queue refusal comes before the window, so it is what another actor's held window hides" case_update_queue_window_held_by_other
-
-case_update_queue_window_ours() {
-    update_ready CLEAN false false contrib
-    cz_gh api-rules "merge_queue"
-    cz_window interactive "update #3"
-    cz_mm update 7
-    cz_expect_rc 3
-    cz_expect_stderr "$QUEUE_REFUSAL"
-    cz_check "the actor's own window is neither taken again nor given back" "$(cz_window_field "$CZ_STATE/leases/window.json" note)" "update #3"
-    cz_check "and it was not renewed" "$(cz_window_field "$CZ_STATE/leases/window.json" renewed)" 4102444800
-}
-cz_case "update queue: the refusal leaves a window the actor already holds exactly as it was" case_update_queue_window_ours
-
-case_update_queue_post_off() {
-    update_ready CLEAN false false contrib
-    cz_gh api-rules "merge_queue"
-    cz_set MAINTAINER_POST off
-    cz_mm update 7
-    cz_expect_rc 3
-    cz_expect_stderr "$QUEUE_REFUSAL"
-}
-cz_case "update queue: a POST=off rehearsal refuses the same way" case_update_queue_post_off
-
-case_update_queue_rules_unreadable() {
-    update_ready BEHIND false false contrib
-    cz_gh api-rules "gh: HTTP 502" 1
-    cz_mm update 7
-    cz_expect_rc 1
-    cz_expect_stdout_empty
-    cz_expect_stderr_first "maintainer-merge: could not read the rules of main, so I cannot tell whether #7 uses a merge queue and will not update it:"
-    cz_expect_stderr_has "  gh: HTTP 502"
-    cz_expect_gh_count "update-branch" 0
-    cz_expect_no_file "$CZ_STATE/leases/window.json"
-}
-cz_case "update queue: a rules read that fails refuses the update with exit 1 (fail closed) and takes no window" case_update_queue_rules_unreadable
-
-case_update_no_queue_unchanged() {
-    update_ready CLEAN false false contrib
-    cz_gh api-rules "$(printf 'deletion\nnon_fast_forward\nrequired_status_checks')"
-    cz_mm update 7
-    cz_expect_rc 0
-    cz_expect_stdout "  #7 is CLEAN: nothing to update"
-    cz_expect_stderr_empty
-}
-cz_case "update no queue: rules without merge_queue leave an update exactly as before" case_update_no_queue_unchanged
+cz_case "update queue: another actor's window still refuses the update, as it does without a queue" case_update_queue_window_held_by_other
 
 cz_finish

@@ -472,6 +472,23 @@ def named_scenarios():
     add("task-hyphen-preview", lambda sb: sb.profile_add('TASKS="review readonly-review"'),
         args=("--show-prompt", "fx", "readonly-review"))
     add("task-space", args=("fx", "review issues"))
+    # --- the `land` task has no model: line 105 hands the process to `maintainer land` ---------------
+    land_args = ("fx", "land")
+    add("land-runs-the-helper", lambda sb: (sb.profile_add('TASKS="review land"'), sb.ans("h-land", "#5: merged", 0)),
+        args=land_args)
+    add("land-helper-fails", lambda sb: (sb.profile_add('TASKS="review land"'), sb.ans("h-land", "", 75, "could not list\n")),
+        args=land_args)
+    add("land-helper-usage", lambda sb: (sb.profile_add('TASKS="review land"'), sb.ans("h-land", "", 64, "usage\n")),
+        args=land_args)
+    add("land-needs-no-model", lambda sb: (sb.profile_add('TASKS="review land"'), sb.profile_add("unset MODEL_review")),
+        args=land_args)
+    add("land-preview-has-no-prompt", lambda sb: sb.profile_add('TASKS="review land"'),
+        args=("--show-prompt", "fx", "land"))
+    add("land-unlisted", args=land_args)
+    add("land-helper-unbound", lambda sb: (sb.profile_add('TASKS="review land"'), sb.profile_add("unset HELPER")),
+        args=land_args)
+    add("land-helper-missing", lambda sb: (sb.profile_add('TASKS="review land"'), sb.rm("home/.local/bin/maintainer")),
+        args=land_args)
     add("tasks-unbound", lambda sb: sb.profile_add("unset TASKS"))
     add("repo-path-unbound", lambda sb: sb.profile_add("unset REPO_PATH"))
     add("repo-slug-unbound", lambda sb: sb.profile_add("unset REPO_SLUG"))

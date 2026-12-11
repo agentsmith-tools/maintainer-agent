@@ -258,9 +258,9 @@ QUEUE_WAIT=""
 # closed: a base branch or a rule list that could not be read is neither "queue" nor "no queue", and
 # calling it "no queue" would run the `gh pr merge` of a branch that needs one, so it refuses. An
 # empty list from a read that succeeded is a branch with no rules, which means no queue. $2 is what
-# the caller was about to do (merge or update). The branch is percent-encoded into the path, because
+# the caller was about to do. The branch is percent-encoded into the path, because
 # a name such as release/1.0 holds a slash.
-queue_detect() {  # $1 = pr, $2 = merge or update
+queue_detect() {  # $1 = pr, $2 = what the caller was about to do (merge)
     local pr="$1" verb="$2" enc="" rules rc=0
     QUEUE_ON=0
     QUEUE_BASE="$(gh pr view "$pr" --repo "$REPO_SLUG" --json baseRefName --jq .baseRefName)" || QUEUE_BASE=""
@@ -2903,7 +2903,16 @@ cmd_merge() {
     # required check is compared with the head below, just before the merge.
     case "$state" in
         CLEAN|HAS_HOOKS) ;;
-        BEHIND)  die "#$pr is BEHIND its base; its checks describe a different tree. Update the branch and let it re-run. When it is approved and only that is missing: maintainer-merge update $pr" ;;
+        BEHIND)
+            # A merge queue builds each group on top of the base branch and runs the required checks
+            # there, so the tree it merges is not the one these checks saw whether or not the branch is
+            # behind. GitHub still reports BEHIND on a base whose rules also require an up-to-date
+            # branch (measured on lacs-project/sysknife#914, 2026-12-10), and refusing it here left an
+            # approved pull request with no way forward. Asked only now, so every other refusal reads
+            # the rules no earlier than it did.
+            queue_detect "$pr" merge
+            [ "$QUEUE_ON" = 1 ] \
+                || die "#$pr is BEHIND its base; its checks describe a different tree. Update the branch and let it re-run. When it is approved and only that is missing: maintainer-merge update $pr" ;;
         DIRTY)   die "#$pr has conflicts (mergeStateStatus DIRTY)" ;;
         BLOCKED) [ "$ROUTE" = B ] || die "#$pr is BLOCKED: a required review or check is missing" ;;
         *)       die "#$pr mergeStateStatus is '$state'; only CLEAN and HAS_HOOKS may merge" ;;
@@ -3034,7 +3043,6 @@ merge_rehearsal() {  # $1 = pr
 #
 # Every condition below is a refusal that names itself, and a fact it could not
 # read refuses, because a guard that cannot ask has not said yes:
-#   0. the base branch has no merge queue (under one nothing is BEHIND: exit 3)
 #   1. mergeStateStatus is exactly BEHIND (CLEAN is "nothing to update")
 #   2. not Dependabot's: a commit of ours stops Dependabot rebasing its own
 #   3. this account approved THIS head, and the overall decision is APPROVED,
@@ -3112,15 +3120,6 @@ cmd_update() {
     done
     [[ "$head" =~ ^[0-9a-f]{40}$ ]] \
         || die "the head of #$pr read as '$head', which is not a 40-hex commit; refusing to name it to GitHub"
-
-    # 0. A merge queue builds every group on top of the base branch, so a pull request there is
-    #    never BEHIND and Update branch has nothing to do. Exit 3, "this needs a wait or somebody
-    #    else, not a retry", so nobody reads it as a fault. It comes before the window is asked for,
-    #    so nothing is held after it, and it does not depend on the state read above.
-    queue_detect "$pr" update
-    if [ "$QUEUE_ON" = 1 ]; then
-        update_refuse3 "$pr" "this branch uses a merge queue; the pull request is not BEHIND and needs no update"
-    fi
 
     # 1. Exactly BEHIND. CLEAN needs nothing; every other state is not ours to fix.
     case "$state" in

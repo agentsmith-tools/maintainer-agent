@@ -134,6 +134,8 @@ receipt: see "Merging".
   that has an assignee or the `claimed` label.
 - Apply the stop-slop skill to it before you post.
 
+A pull request that carries your approval and a receipt, and that the gate has not refused for a reason only a person can clear, is not awaiting anybody: `land` merges it. List it under `## Approved, landing` with its head, and leave `## Ready to merge, awaiting Vladimir` for the ones a person has to land.
+
 A pull request that is ready and that you left to the maintainer (the gate refused, or a
 reserved path needs him) goes at the top of the run report under
 `## Ready to merge, awaiting Vladimir`, with its head, the state of its checks and what the
@@ -198,26 +200,28 @@ exists which fails when the change is removed.
    A path no suite covers cannot earn a receipt: say so in the report and leave the pull
    request.
 
-2. **Approve.** `gh pr review <pr> --approve --body "Reviewed at <head-sha>."` once the
-   review has no blocking item and the receipt exists at that head.
+2. **Approve.** `gh pr review <pr> --approve --body "Reviewed at <head-sha>."` in this same run,
+   as soon as the review has no blocking item and the receipt exists at that head. Never leave such a pull request at COMMENTED because of a check you promised yourself
+   (a timing comparison, a run on hardware you do not have): run it now, or take it out of the
+   review. An approval is what `land` acts on.
 
-3. **Update the branch, only if it is BEHIND.** The order is
-   verify, approve, update if BEHIND, wait for green, merge. An approved pull request whose
-   only missing step is "Update branch" gets `maintainer-merge update <pr>`. Never
-   `gh pr update-branch` and never the button: the wall denies the verb, and the command
-   checks first that the pull request is `BEHIND` (not conflicted), not Dependabot's,
-   approved by this account at this head, covered by a receipt and not leased by anyone
-   else. It calls the API itself and reads the new head back from GitHub. The update
-   restarts the required checks, so do not merge in the same breath: `merge` refuses until
-   they are green, and the next run merges it. If the update dismissed the approval, say so
-   in the report; post it again only if the three-dot `git diff` of the verified head
-   against the new head shows no production or workflow change. Exit 3 has three causes,
-   and the message names which: "the author must press Update branch" (say so in the
-   report), "another actor holds the merge window" (name the holder and leave the pull
-   request for a later run, because the window frees itself), or
-   "this branch uses a merge queue" (nothing to update: the queue builds each group on the
-   base branch, so say so in the report and leave the pull request). `merge` exits 3 for
-   the window too.
+3. **Update and merge are the `land` task's, not yours.** The order is
+   verify, approve, update if BEHIND, wait for green, merge, and the last three are `land`'s: it
+   runs every twenty minutes without a model. It merges any pull request the gate accepts. When none is ready it updates
+   one BEHIND pull request whose failing or cancelled check an update cures, with
+   `maintainer-merge update <pr>`, and approves again at the new head when the update
+   only merged the base branch in: the new head must be a merge of the head you approved with a
+   commit on the base branch, with exactly the tree git makes of that merge. So your part ends
+   at the approval. Do not wait for green and do not update or merge a pull request unless
+   you have a reason to do it now. If you do, `maintainer-merge update <pr>`, read the
+   three-dot diff of the new head, approve it again, and then `maintainer-merge merge <pr>`
+   once the checks are green. Never `gh pr update-branch` and
+   never the button: the wall denies the verb. Exit 3 from `update` has two causes, and the
+   message names which: "the author must press Update branch" (a fork that has not allowed
+   maintainer edits: say so in the report) or "another actor holds the merge window" (name the
+   holder; the window frees itself). `merge` exits 3 for the window too. When `land` updated a
+   pull request and the new head holds more than a merge of the base branch, it says "approval
+   NOT carried" in its pass; read that diff, then approve or leave it.
 
 4. **Merge**: `maintainer-merge merge <pr>`, once the checks are green. On a base branch
    with a merge queue the command enqueues the pull request and reads it until GitHub says

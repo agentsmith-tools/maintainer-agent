@@ -243,6 +243,12 @@ for wp in _template magent mojo-dllm sysknife; do
     grep -qi 'verify, approve, update if BEHIND, wait for green, merge' "$f" \
         && ok "$wp: the prompt states the order verify, approve, update if BEHIND, wait for green, merge" \
         || bad "$wp: review.md does not state the order of the merge steps"
+    # A profile that runs the `land` task says the last three steps are its, and keeps the approval a run's own.
+    case "$wp" in _template) ;; *)
+        grep -qF 'Update and merge are the `land` task' "$f" && grep -qF 'An approval is what `land` acts on' <(tr '\n' ' ' <"$f" | tr -s ' ') \
+            && ok "$wp: the prompt leaves update and merge to the land task and ends a run's part at the approval" \
+            || bad "$wp: review.md does not hand update and merge to the land task" ;;
+    esac
 done
 
 # `update` and `merge` exit 3 for a held merge window as well as for a fork whose
@@ -254,10 +260,11 @@ for wp in _template magent mojo-dllm sysknife; do
     grep -qF 'another actor holds the merge window' "$f" && grep -qF 'the author must press Update' "$f" \
         && ok "$wp: the prompt gives exit 3 two causes, the author's refusal and a held merge window" \
         || bad "$wp: review.md does not name both causes of exit 3 (the author's refusal and a held merge window)"
-    # A third cause since #317: `update` on a base branch with a merge queue.
+    # `update` refused a base branch with a merge queue until #914 (2026-12-10) and no longer does, so
+    # a prompt that still lists the queue as a cause of exit 3 sends a run to leave a pull request alone.
     grep -qF 'this branch uses a merge queue' "$f" \
-        && ok "$wp: the prompt names the third cause of exit 3, a base branch with a merge queue" \
-        || bad "$wp: review.md does not name the merge queue as a cause of exit 3"
+        && bad "$wp: review.md still names the merge queue as a cause of exit 3, which update no longer gives" \
+        || ok "$wp: the prompt does not name the merge queue as a cause of exit 3 of update"
     # And `enqueued` is not `merged`: a run must not report a merge from the first word.
     grep -qF '`enqueued #N` is not a merge' "$f" \
         && ok "$wp: the prompt says that enqueued is not merged" \
@@ -1503,6 +1510,8 @@ for env in sorted(glob.glob(os.path.join(root, "profiles", "*", "profile.env")))
     for tm in re.finditer(r'^ONCALENDAR_(\w+)="([^"]*)"', text, re.M):
         task, specs = tm.group(1), tm.group(2)
         inst = profile + "-" + task
+        if task == "land":
+            continue    # a model-free pass every twenty minutes: no MIN_HOURS, and a missed one costs nothing
         m = re.search(r"^MIN_HOURS_" + re.escape(task) + r"=(\d+)", text, re.M)
         if not m:
             problems.append(inst + ": profile.env declares no MIN_HOURS_" + task); continue
