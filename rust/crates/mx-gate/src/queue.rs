@@ -88,12 +88,13 @@ impl QueueSettings {
                     QueueSettingError { name, value: text.to_string(), minimum: None }
                 })
             };
+        let poll_text = poll.unwrap_or_default();
         let poll = whole("MERGE_QUEUE_POLL_SECONDS", poll)?;
         let wait_seconds = whole("MERGE_QUEUE_WAIT_SECONDS", wait)?;
         if poll == 0 {
             return Err(QueueSettingError {
                 name: "MERGE_QUEUE_POLL_SECONDS",
-                value: poll.to_string(),
+                value: poll_text.to_string(),
                 minimum: Some(1),
             });
         }
@@ -230,6 +231,15 @@ mod tests {
             Err(QueueSettingError {
                 name: "MERGE_QUEUE_POLL_SECONDS",
                 value: "0".into(),
+                minimum: Some(1),
+            })
+        );
+        // The refused text is kept as written, as the bash gate prints it.
+        assert_eq!(
+            QueueSettings::parse(Some("00"), Some("1500")),
+            Err(QueueSettingError {
+                name: "MERGE_QUEUE_POLL_SECONDS",
+                value: "00".into(),
                 minimum: Some(1),
             })
         );
