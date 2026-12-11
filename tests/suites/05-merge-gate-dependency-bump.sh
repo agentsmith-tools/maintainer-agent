@@ -1076,8 +1076,8 @@ echo "== a uv.lock bump: the classifier arm, the whole-file check, and verify-de
 # python file under tests/ runs only when a case names it. The count is asserted because a file that
 # selects no test also exits 0.
 uv_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_uv_lock.py" 2>&1)"; uv_rc=$?
-[ "$uv_rc" = 0 ] && grep -q '^Ran 31 tests' <<<"$uv_out" \
-    && ok "a uv.lock bump is read as a diff and as two whole files, and each refusal case refuses (31 cases)" \
+[ "$uv_rc" = 0 ] && grep -q '^Ran 32 tests' <<<"$uv_out" \
+    && ok "a uv.lock bump is read as a diff and as two whole files, and each refusal case refuses (32 cases)" \
     || bad "the uv.lock arm fails its own cases (rc=$uv_rc, tests/test_uv_lock.py): $(printf '%s' "$uv_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
 uvd="$dp/uv"; rm -rf "$uvd"
 MX_TREE="$root" python3 -B "$suite_root/tests/test_uv_lock.py" --write-fixtures "$uvd" \
