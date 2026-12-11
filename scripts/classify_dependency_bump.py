@@ -583,7 +583,18 @@ def main():
                     if versioned and side[key] is not None:
                         side[key]["version"] = versioned["version"]
                         if sign != " ":
-                            (was if key == "old" else now)[side[key]["name"]] = versioned["version"]
+                            # `was` and `now` hold one version per name. A resolution fork
+                            # carries two entries of one name, and a second, different
+                            # version would overwrite the first, so only the last move
+                            # would reach the semver check. Refuse that for a person.
+                            table = was if key == "old" else now
+                            held = table.get(side[key]["name"])
+                            if held is not None and held != versioned["version"]:
+                                refuse(f"{side[key]['name']} has two versions on one side of the "
+                                       "lock (a resolution fork), so each move cannot be "
+                                       "checked against the semver policy", path,
+                                       f"{side[key]['name']} {held} and {versioned['version']}")
+                            table[side[key]["name"]] = versioned["version"]
                 if sign == "+":
                     file_line = UV_SDIST_LINE.fullmatch(body) or UV_WHEEL_LINE.fullmatch(body)
                     if file_line:
