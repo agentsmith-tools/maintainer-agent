@@ -852,4 +852,14 @@ case_queue_poll_not_a_number() {
 }
 cz_case "merge queue: a MERGE_QUEUE_POLL_SECONDS that is not a whole number refuses too" case_queue_poll_not_a_number
 
+case_queue_poll_zero() {
+    cz_queue_ready 7
+    cz_set MAINTAINER_MERGE_QUEUE_POLL_SECONDS 0
+    cz_mm merge 7
+    cz_expect_refusal 1 "maintainer-merge: MERGE_QUEUE_POLL_SECONDS must be at least 1, got 0, so I will not enqueue #7"
+    cz_expect_gh_count "pr merge" 0
+    cz_expect_no_file "$CZ_STATE/leases/window.json"
+}
+cz_case "merge queue: a MERGE_QUEUE_POLL_SECONDS of 0 refuses before gh pr merge runs" case_queue_poll_zero
+
 cz_finish

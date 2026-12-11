@@ -10,6 +10,7 @@ could not read the merge window, so I will not \0 #\0:\n  \0
 could not read the base branch of #\0, so I cannot tell whether it uses a merge queue and will not \0 it
 could not read the rules of \0, so I cannot tell whether #\0 uses a merge queue and will not \0 it:\n  \0
 \0 is '\0', not a whole number of seconds, so I will not enqueue #\0
+MERGE_QUEUE_POLL_SECONDS must be at least 1, got \0, so I will not enqueue #\0
 #\0 was enqueued and then closed without being merged. Nothing was merged; the receipt is kept.
 #\0 was enqueued and is not merged: its state reads '\0' after waiting up to \0 seconds.\n  The group may still be running, or the entry left the queue. The receipt is kept; read the pull request before acting on it.
 gh could not confirm an account (gh exited \0); if the token was rejected, run gh auth login -h github.com as \0
