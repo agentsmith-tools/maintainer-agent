@@ -752,6 +752,24 @@ sys.exit(f"blanket denies that would break every run: {bad}" if bad else 0)
 PYEOF
     [ $? = 0 ] && ok "$prof denies verbs, not whole commands" \
         || bad "$prof would block the work rather than the damage"
+    # The gh api write routes the pre-#376 Cursor wall shipped (#385). Without these the
+    # Cursor wall denies no gh api call at all, and the check above does not notice.
+    python3 - "$f" <<'PYEOF'
+import json, sys
+d = json.load(open(sys.argv[1]))["permissions"]["deny"]
+shipped = [
+    "Shell(gh api --method DELETE:*)",
+    "Shell(gh api --method PUT:*)",
+    "Shell(gh api -X DELETE:*)",
+    "Shell(gh api -X PUT:*)",
+    "Shell(gh api *actions/runs/*/approve:*)",
+    "Shell(gh api *update-branch:*)",
+]
+missing = [r for r in shipped if r not in d]
+sys.exit(f"cursor wall lacks gh api rules shipped before #376: {missing}" if missing else 0)
+PYEOF
+    [ $? = 0 ] && ok "$prof's cursor wall keeps the gh api write routes shipped before #376" \
+        || bad "$prof's cursor wall denies no gh api write route, so Cursor can run approve or update-branch"
 done
 if sc_case 1; then
 grep -q 'backend_allowed_tasks' "$root/lib/run.sh" && ok "run.sh enforces the declaration" || bad "run.sh ignores backend task restrictions"
