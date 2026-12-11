@@ -146,6 +146,10 @@ def terminated(verb: str) -> str:
 
 # Cursor's form of a wildcard verb: the verb without its trailing `*`, so `gh api -X*`
 # becomes `gh api -X` and `gh api *update-branch*` becomes `gh api *update-branch`.
+# Only the trailing `*` is stripped. A `*` inside the verb is kept as written, so
+# `gh api -f*=*` becomes `Shell(gh api -f*=:*)`. Cursor's matcher has not been measured for
+# that, and whether it reads the stem as a literal prefix is unknown. Nothing counts `-f*=`,
+# `-F*=`, `-if*=`, `-iF*=`, `--field*=` or `--raw-field*=` as coverage until it is measured.
 METHOD_FLAGS = ("gh api --method", "gh api -X")
 
 
