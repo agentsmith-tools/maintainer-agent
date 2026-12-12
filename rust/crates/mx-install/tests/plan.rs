@@ -2,8 +2,9 @@
 
 use mx_install::args::Opts;
 use mx_install::plan::{
-    Cmd, Decision, InstallFacts, Layout, OnFail, Plan, RollbackFacts, RollbackItem, RustProgram,
-    Step, UninstallFacts, decide_install, decide_rollback, decide_uninstall, kept_line,
+    Cmd, Decision, InstallFacts, Layout, OnFail, Plan, RollbackFacts, RollbackItem,
+    RollbackPathState, RustProgram, Step, UninstallFacts, decide_install, decide_rollback,
+    decide_uninstall, kept_line,
 };
 use mx_install::refusal::Refusal;
 use mx_install::timers::{ExistingTimer, TimerRow, split_instance};
@@ -668,8 +669,8 @@ fn item(installed: &str) -> RollbackItem {
         stamp_hash: "a".repeat(64),
         installed_hash: Some("a".repeat(64)),
         backup_hash: Some("b".repeat(64)),
-        installed_is_link: false,
-        backup_is_link: false,
+        installed_state: RollbackPathState::Present,
+        backup_state: RollbackPathState::Present,
     }
 }
 
@@ -703,10 +704,42 @@ fn a_rollback_with_no_stamp_refuses_with_1() {
 #[test]
 fn a_rollback_whose_saved_original_is_missing_refuses_before_it_moves_anything() {
     let mut f = rfacts();
-    f.stamped.as_mut().unwrap()[1].backup_hash = None;
+    let second = &mut f.stamped.as_mut().unwrap()[1];
+    second.backup_hash = None;
+    second.backup_state = RollbackPathState::Missing;
     let refusal = refusal(decide_rollback(&f));
     assert_eq!(refusal.exit_code(), 1);
     assert!(String::from_utf8(refusal.stderr()).unwrap().contains("run.sh.sh is missing"));
+}
+
+#[test]
+fn a_rollback_refuses_an_existing_installed_program_that_cannot_be_read() {
+    let mut f = rfacts();
+    let first = &mut f.stamped.as_mut().unwrap()[0];
+    first.installed_hash = None;
+    first.installed_state = RollbackPathState::Present;
+    let refusal = refusal(decide_rollback(&f));
+    assert_eq!(refusal.exit_code(), 1);
+    assert!(
+        String::from_utf8(refusal.stderr())
+            .unwrap()
+            .contains("maintainer-doctor exists but cannot be read")
+    );
+}
+
+#[test]
+fn a_rollback_refuses_an_existing_saved_original_that_cannot_be_read() {
+    let mut f = rfacts();
+    let second = &mut f.stamped.as_mut().unwrap()[1];
+    second.backup_hash = None;
+    second.backup_state = RollbackPathState::Present;
+    let refusal = refusal(decide_rollback(&f));
+    assert_eq!(refusal.exit_code(), 1);
+    assert!(
+        String::from_utf8(refusal.stderr())
+            .unwrap()
+            .contains("run.sh.sh exists but cannot be read")
+    );
 }
 
 #[test]
@@ -751,6 +784,7 @@ fn a_rollback_that_failed_part_way_can_run_again_and_skips_what_is_restored() {
     let first = &mut f.stamped.as_mut().unwrap()[0];
     first.installed_hash = Some("c".repeat(64));
     first.backup_hash = None;
+    first.backup_state = RollbackPathState::Missing;
     let lines = texts(&proceed(decide_rollback(&f)));
     assert_eq!(lines.iter().filter(|l| l.starts_with("run mv")).count(), 1);
     assert!(lines.contains(&"say rolled back 1 program(s) to the bash originals".to_string()));
@@ -781,7 +815,7 @@ fn a_rollback_refuses_an_installed_file_that_no_longer_matches_the_stamp() {
 fn a_rollback_refuses_an_installed_file_that_is_a_link_before_it_judges_its_hash() {
     let mut f = rfacts();
     // The link points at a file with the stamped hash, which is what a plain hash check accepts.
-    f.stamped.as_mut().unwrap()[1].installed_is_link = true;
+    f.stamped.as_mut().unwrap()[1].installed_state = RollbackPathState::Symlink;
     let refusal = refusal(decide_rollback(&f));
     assert_eq!(refusal.exit_code(), 1);
     assert_eq!(
@@ -793,7 +827,7 @@ fn a_rollback_refuses_an_installed_file_that_is_a_link_before_it_judges_its_hash
 #[test]
 fn a_rollback_refuses_a_saved_original_that_is_a_link_even_when_it_has_a_hash() {
     let mut f = rfacts();
-    f.stamped.as_mut().unwrap()[0].backup_is_link = true;
+    f.stamped.as_mut().unwrap()[0].backup_state = RollbackPathState::Symlink;
     let refusal = refusal(decide_rollback(&f));
     assert_eq!(
         String::from_utf8(refusal.stderr()).unwrap(),
@@ -806,7 +840,7 @@ fn a_dangling_link_at_a_saved_original_is_a_link_and_not_a_missing_file() {
     let mut f = rfacts();
     let second = &mut f.stamped.as_mut().unwrap()[1];
     second.backup_hash = None;
-    second.backup_is_link = true;
+    second.backup_state = RollbackPathState::Symlink;
     let text = String::from_utf8(refusal(decide_rollback(&f)).stderr()).unwrap();
     assert!(text.contains("run.sh.sh is a symbolic link"), "{text}");
 }
@@ -815,7 +849,7 @@ fn a_dangling_link_at_a_saved_original_is_a_link_and_not_a_missing_file() {
 fn the_first_problem_in_stamp_order_is_the_one_that_is_named() {
     let mut f = rfacts();
     f.stamped.as_mut().unwrap()[0].installed_hash = Some("d".repeat(64));
-    f.stamped.as_mut().unwrap()[1].installed_is_link = true;
+    f.stamped.as_mut().unwrap()[1].installed_state = RollbackPathState::Symlink;
     let text = String::from_utf8(refusal(decide_rollback(&f)).stderr()).unwrap();
     assert!(text.contains("maintainer-doctor no longer matches the stamp"), "{text}");
 }

@@ -585,6 +585,17 @@ pub fn decide_uninstall(f: &UninstallFacts) -> Decision {
     Decision::Proceed(Plan { steps, exit: 0 })
 }
 
+/// The state of a path participating in rollback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RollbackPathState {
+    /// No directory entry exists at this path.
+    Missing,
+    /// The path exists and is not a symbolic link.
+    Present,
+    /// The path is a symbolic link, including a dangling link.
+    Symlink,
+}
+
 /// One program the stamp lists, with what is on disk for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RollbackItem {
@@ -593,10 +604,10 @@ pub struct RollbackItem {
     pub stamp_hash: String,
     pub installed_hash: Option<String>,
     pub backup_hash: Option<String>,
-    /// The installed path is a symbolic link (decision P6A-1).
-    pub installed_is_link: bool,
-    /// The saved original is a symbolic link, dangling or not (decision P6A-1).
-    pub backup_is_link: bool,
+    /// Whether the installed path is missing, present, or a symbolic link.
+    pub installed_state: RollbackPathState,
+    /// Whether the saved original is missing, present, or a symbolic link.
+    pub backup_state: RollbackPathState,
 }
 
 /// What `--rollback` reads.
@@ -606,7 +617,7 @@ pub struct RollbackFacts {
     pub opts: Opts,
     pub flock_on_path: bool,
     pub busy: Vec<OsString>,
-    /// The programs the stamp lists, as `(installed, backup, backup_exists)`.
+    /// The programs the stamp lists, with the on-disk state of both paths.
     pub stamped: Option<Vec<RollbackItem>>,
 }
 
@@ -640,20 +651,30 @@ pub fn decide_rollback(f: &RollbackFacts) -> Decision {
     let mut steps = vec![Step::Say(cat(&[b"rolling back from ", raw(f.layout.share.as_os_str())]))];
     let mut restored = 0;
     for item in stamped {
-        for (path, is_link) in
-            [(&item.installed, item.installed_is_link), (&item.backup, item.backup_is_link)]
+        for (path, state) in
+            [(&item.installed, item.installed_state), (&item.backup, item.backup_state)]
         {
-            if is_link {
+            if state == RollbackPathState::Symlink {
                 return refuse(link_detail(path));
             }
         }
+        // A failed hash is not the same as a missing path. In particular, mode 000 files
+        // still exist: refusing here keeps the stamp and both files available for recovery.
+        for (path, state, hash) in [
+            (&item.installed, item.installed_state, item.installed_hash.as_ref()),
+            (&item.backup, item.backup_state, item.backup_hash.as_ref()),
+        ] {
+            if state == RollbackPathState::Present && hash.is_none() {
+                return refuse(format!("{} exists but cannot be read", path.display()));
+            }
+        }
         if item.installed_hash.as_deref() == Some(item.stamp_hash.as_str()) {
-            if item.backup_hash.is_none() {
+            if item.backup_state == RollbackPathState::Missing {
                 return refuse(format!("{} is missing", item.backup.display()));
             }
             steps.push(run(Cmd::Mv { src: item.backup.clone(), dst: item.installed.clone() }));
             restored += 1;
-        } else if item.backup_hash.is_none() {
+        } else if item.backup_state == RollbackPathState::Missing {
             // Restored already: nothing to do for this program.
         } else if item.backup_hash == item.installed_hash {
             steps.push(run(Cmd::RmF(item.backup.clone())));
