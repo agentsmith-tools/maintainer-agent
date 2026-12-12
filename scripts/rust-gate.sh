@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Rust gate. Four steps, in this order, stopping at the first failure:
+# The Rust gate. Ten steps, in this order, stopping at the first failure:
 #   1. cargo fmt --all --check
 #   2. cargo clippy --workspace --all-targets --locked -- -D warnings
 #   3. cargo test --workspace --locked, and a floor on how many tests ran
@@ -15,6 +15,7 @@
 #      (it leaves with the bash gate)
 #   9. the tests on a copy of the tree without the 20 bash programs the Rust
 #      programs replace: no test may read one of them
+#  10. the real-machine cutover: build, live install, status and rollback, requiring RESULT: PASS
 # Each step prints one `[rust-gate]` line. Exit 0 with `no rust workspace` only
 # when rust/Cargo.toml does not exist: a missing tool or a missing file inside an
 # existing workspace is a failure, never a skip.
@@ -238,3 +239,18 @@ read -r results passed failed ignored <<<"$counts"
 [ "${ignored:-1}" = 0 ] || fail "unanchored ($ignored ignored; an ignored test reads as green)" "$out"
 [ "${passed:-0}" -gt "$MIN_TESTS" ] || fail "unanchored (only ${passed:-0} tests ran; more than $MIN_TESTS must)" "$out"
 say "unanchored: ok ($passed passed, $failed failed, $ignored ignored, in $results test binaries, with 20 bash programs deleted)"
+
+# 10. the real-machine cutover. The workspace has already been built and tested above; use
+# its target directory for the release binaries instead of the temporary unanchored-test copy.
+# The live test must report its explicit PASS marker as well as a non-vacuous check summary.
+cutover_live="$ws/crates/mx-install/tests/cutover-live.sh"
+[ -f "$cutover_live" ] || fail "cutover-live ($cutover_live is missing, so the real cutover was not checked)"
+out="$(env -u MX_TREE CARGO_TARGET_DIR="$ws/target" bash "$cutover_live" 2>&1)"; rc=$?
+[ "$rc" = 0 ] || fail "cutover-live (exited $rc)" "$out"
+summary="$(sed -n 's/^cutover-live: \([0-9][0-9]*\) checks, \([0-9][0-9]*\) failed$/\1 \2/p' <<<"$out")"
+read -r live_checks live_failed <<<"$summary"
+[ "${live_checks:-0}" -gt 10 ] && [ "${live_failed:-1}" = 0 ] \
+    || fail "cutover-live (no valid summary with more than 10 checks and zero failures)" "$out"
+grep -qx 'RESULT: PASS' <<<"$out" \
+    || fail "cutover-live (the explicit RESULT: PASS line is missing)" "$out"
+say "cutover-live: ok ($live_checks checks; real build, live install, status and rollback)"
