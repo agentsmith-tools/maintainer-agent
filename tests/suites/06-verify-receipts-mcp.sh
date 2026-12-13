@@ -344,7 +344,7 @@ error: failed to run custom build command for `glib-sys v0.18.1`
 warning: build failed, waiting for other jobs to finish...
 LOG
 # shellcheck disable=SC1090
-if sc_case 9; then
+if sc_case 11; then
 ( . "$mg" 2>/dev/null; looks_environmental "$envlog" ) \
     && ok "a missing system library reads as the suite environment" \
     || bad "a dependency build failure is reported as the pull request failing its own test"
@@ -374,6 +374,32 @@ printf 'FAIL: docs.yml action is not pinned to a 40-hex SHA\n' > "$envlog"
 ( . "$mg" 2>/dev/null; looks_environmental "$envlog" ) \
     && bad "a real pin failure was excused as an environment problem" \
     || ok "and a real supply-chain failure is still the pull request's"
+# The shell suite prints its own test of the function above as PASS lines that
+# carry the very shapes it looks for ("PASS  and so does: ERROR: required tool is
+# missing: cargo"), so every clean run of the full suite held a match, and any
+# failing case in a magent shell verify was blamed on the container (#392). A
+# passing case is never evidence about the environment, as in first_failure_line.
+cat > "$envlog" <<'LOG'
+  PASS  a missing system library reads as the suite environment
+  PASS  and so does: bash: git: command not found
+  PASS  and so does: /tmp/x.sh: Permission denied
+  PASS  and so does: ERROR: required tool is missing: cargo
+  FAIL  uninstall leaves installed artifacts when systemctl is unavailable
+  2737 passed, 1 failed, 12 skipped (383 source-coupled cases)
+LOG
+# shellcheck disable=SC1090
+( . "$mg" 2>/dev/null; looks_environmental "$envlog" ) \
+    && bad "the suite's own PASS lines about environmental shapes excused a real FAIL (#392)" \
+    || ok "a PASS line that quotes an environmental shape is not evidence about the environment"
+# A FAIL line that really is environmental stays excused, with the PASS lines around it.
+cat > "$envlog" <<'LOG'
+  PASS  and so does: ERROR: required tool is missing: cargo
+  FAIL  release rehearsal: ERROR: required tool is missing: cargo
+LOG
+# shellcheck disable=SC1090
+( . "$mg" 2>/dev/null; looks_environmental "$envlog" >/dev/null ) \
+    && ok "and a FAIL line that is environmental is still read as the environment" \
+    || bad "the PASS filter also dropped a genuinely environmental FAIL line"
 cat > "$envlog" <<'LOG'
 test result: FAILED. 1 passed; 1 failed
 assertion `left == right` failed: GetAptPins: Ubuntu-only description must match

@@ -29,6 +29,25 @@ for _s in "$root"/profiles/*/verify.d/*.sh; do
         && ok "$_p/$_n declares what its image must contain" \
         || bad "$_p/$_n has no suite_needs, so nothing ties the image to what it runs"
 done
+# The magent shell suite copies itself to /tmp and drives run.sh, which refuses to start
+# below MIN_FREE_GIB free on the state directory. A verify container whose /tmp tmpfs is
+# smaller than that floor fails 38 cases and no pull request earns a receipt (#393). The
+# floor is read from lib/defaults.env, the one place that sets it, so raising it fails here.
+_ms="$root/profiles/magent/verify.d/shell.sh"
+_floor="$(sed -n 's/^MIN_FREE_GIB=\([0-9]\+\).*/\1/p' "$root/lib/defaults.env" | tail -1)"
+_tmpfs="$(bash -c '. "$1"; suite_tmpfs' _ "$_ms" 2>/dev/null)"
+_gib=0
+case "$_tmpfs" in
+    *g) _gib="${_tmpfs%g}" ;;
+    *m) _gib=$(( ${_tmpfs%m} / 1024 )) ;;
+esac
+case "$_floor$_gib" in
+    ''|*[!0-9]*) bad "magent shell suite tmpfs '$_tmpfs' or the MIN_FREE_GIB floor '$_floor' could not be read" ;;
+    *)
+        [ "$_gib" -gt "$_floor" ] \
+            && ok "the magent shell suite's /tmp tmpfs (${_gib} GiB) is above the ${_floor} GiB disk floor (#393)" \
+            || bad "the magent shell suite's /tmp tmpfs '${_tmpfs}' is not above the ${_floor} GiB floor run.sh enforces (#393)" ;;
+esac
 # The specific regression. The sysknife shell suite runs tests/release/*.test.sh
 # and .githooks/*, and those drive git.
 _sh="$root/profiles/sysknife/verify.d/shell.sh"

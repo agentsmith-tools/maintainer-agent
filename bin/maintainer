@@ -3234,6 +3234,10 @@ DEPENDABOT_BOT = "dependabot[bot]"         # the login on its commits
 # catches.
 GITHUB_COMMITTER = "web-flow"
 REBASE_ASK = "@dependabot rebase"
+# The second thing Dependabot understands for a branch it will not move: build the pull request
+# again from the base. Safe to ask here because the identity check runs first, so a branch that
+# carries anybody else's commit never reaches it (a recreate overwrites edits).
+RECREATE_ASK = "@dependabot recreate"
 DEPS_LEVELS = {"none": (), "patch": ("patch",), "minor": ("patch", "minor")}
 _SEMVER = re.compile(r"^version-update:semver-(major|minor|patch)$")
 _DEPS_KEY = re.compile(r"^(-| ) ([a-z][a-z-]*): ?(.*)$")
@@ -3470,12 +3474,16 @@ def _deps_stale(meta: dict) -> bool:
     return meta.get("mergeStateStatus") in ("BEHIND", "DIRTY") or meta.get("mergeable") == "CONFLICTING"
 
 
-def _deps_asked(info: dict, me: str):
-    """This account's latest `@dependabot rebase` after the head was committed, or None."""
+def _deps_asked(info: dict, me: str, ask: str = REBASE_ASK):
+    """This account's latest `ask` comment (rebase by default) after the head was committed, or None."""
     asks = [c for c in info["comments"] or []
-            if _login(c.get("user")) == me and (c.get("body") or "").strip() == REBASE_ASK
+            if _login(c.get("user")) == me and (c.get("body") or "").strip() == ask
             and _ts(c.get("created_at")) > info["head_time"]]
     return max(asks, key=lambda c: _ts(c.get("created_at"))) if asks else None
+
+
+def _deps_ask_age_hours(comment: dict) -> float:
+    return (datetime.now(timezone.utc) - _ts(comment.get("created_at"))).total_seconds() / 3600
 
 
 def _deps_route(info: dict, level: str, me: str) -> tuple[str, list[str]]:
@@ -3491,15 +3499,30 @@ def _deps_route(info: dict, level: str, me: str) -> tuple[str, list[str]]:
     meta = info["meta"]
     if _deps_stale(meta):
         asked = _deps_asked(info, me)
+        recreated = _deps_asked(info, me, RECREATE_ASK)
+        patience = _tunable_int("DEPS_REBASE_WAIT_HOURS")
+
+        def replied_after(c):
+            replies = [r for r in info["comments"] or []
+                       if _login(r.get("user")) == _login(DEPENDABOT_BOT)
+                       and _ts(r.get("created_at")) > _ts(c.get("created_at"))]
+            return ["Dependabot replied: " + safe_for_prompt(_last_line(replies[-1].get("body")), 120)] if replies else []
+
+        if recreated:
+            why = [f"a recreate was asked for at {recreated.get('created_at')}, after the head was committed, "
+                   f"and Dependabot has not pushed since"] + replied_after(recreated)
+            if _deps_ask_age_hours(recreated) < patience:
+                return "wait", why
+            return "human", [f"Dependabot ignored a rebase and then a recreate: the recreate is more than {patience}h old "
+                             f"and it has not pushed. Close the pull request so it opens a new one, or read its "
+                             f"job in the Dependabot tab"] + why
         if asked:
             why = [f"a rebase was asked for at {asked.get('created_at')}, after the head was committed, "
-                   f"and Dependabot has not pushed since"]
-            replies = [c for c in info["comments"] or []
-                       if _login(c.get("user")) == _login(DEPENDABOT_BOT)
-                       and _ts(c.get("created_at")) > _ts(asked.get("created_at"))]
-            if replies:
-                why.append("Dependabot replied: " + safe_for_prompt(_last_line(replies[-1].get("body")), 120))
-            return "wait", why
+                   f"and Dependabot has not pushed since"] + replied_after(asked)
+            if _deps_ask_age_hours(asked) < patience:
+                return "wait", why
+            return "recreate", [f"the rebase is more than {patience}h old and Dependabot has not pushed, "
+                                f"so ask once for a recreate"] + why
         return "rebase", [f"{meta.get('mergeStateStatus')} against its base, and no rebase request "
                           f"from {me} since the head was committed"]
     if "UNKNOWN" in (meta.get("mergeStateStatus"), meta.get("mergeable")):
@@ -3653,11 +3676,14 @@ def _deps_block(pr: str, level: str, me: str) -> list[str]:
                    f"maintainer-merge merge {pr}")
     if nxt == "rebase":
         out.append(f"    then: maintainer deps rebase {pr}")
+    if nxt == "recreate":
+        out.append(f"    then: maintainer deps recreate {pr}")
     return out
 
 
-def _deps_rebase(pr: str) -> None:
-    """Ask Dependabot to rebase one of its pull requests, once, and read the ask back.
+def _deps_ask(pr: str, kind: str) -> None:
+    """Ask Dependabot to rebase (or, after a rebase went unanswered, recreate) one of its pull requests,
+    once, and read the ask back.
 
     Never `gh pr update-branch`: a merge commit from anybody else on Dependabot's
     branch is an edit Dependabot will not overwrite, so it stops rebasing that
@@ -3665,10 +3691,11 @@ def _deps_rebase(pr: str) -> None:
     """
     if not pr.isdigit():
         raise _Usage
+    ask = REBASE_ASK if kind == "rebase" else RECREATE_ASK
     me = _owner()
     if not me:
-        raise SystemExit("maintainer deps rebase: the profile names no GitHub account (GH_ACCOUNT), so I\n"
-                         "            cannot tell which rebase requests are mine. Nothing was posted.")
+        raise SystemExit(f"maintainer deps {kind}: the profile names no GitHub account (GH_ACCOUNT), so I\n"
+                         f"            cannot tell which {kind} requests are mine. Nothing was posted.")
     try:
         # A pull request another actor has leased is theirs for now, the rule
         # maintainer-merge keeps through lease_gate. An unreadable lease is not
@@ -3689,42 +3716,53 @@ def _deps_rebase(pr: str) -> None:
             raise _Refused(f"#{pr} is not a verified Dependabot pull request: {ident[1]}")
         if not _deps_stale(meta):
             raise _Refused(f"#{pr} is {meta.get('mergeStateStatus') or '?'} (mergeable "
-                           f"{meta.get('mergeable') or '?'}), not BEHIND or DIRTY, so there is nothing to rebase")
+                           f"{meta.get('mergeable') or '?'}), not BEHIND or DIRTY, so there is nothing to {kind}")
         info["comments"] = _deps_comments(pr)
-        asked = _deps_asked(info, me)
+        asked = _deps_asked(info, me, ask)
         if asked:
             raise _Refused(f"{me} already asked at {asked.get('created_at')}, after the head was committed, "
                            f"and Dependabot has not pushed since. Asking again changes nothing")
+        if kind == "recreate":
+            # A recreate is the second ask. It waits for the first one to have gone unanswered for
+            # the whole patience, so a rebase that is merely slow is never overwritten.
+            patience = _tunable_int("DEPS_REBASE_WAIT_HOURS")
+            first = _deps_asked(info, me, REBASE_ASK)
+            if first is None:
+                raise _Refused(f"{me} has not asked #{pr} for a rebase since its head was committed, so a recreate "
+                               f"is not the next step: run maintainer deps rebase {pr}")
+            if _deps_ask_age_hours(first) < patience:
+                raise _Refused(f"the rebase {me} asked for at {first.get('created_at')} is less than {patience}h old; "
+                               f"Dependabot may still answer it")
     except _Refused as e:
-        raise SystemExit(f"maintainer deps rebase: {e}. Nothing was posted.")
+        raise SystemExit(f"maintainer deps {kind}: {e}. Nothing was posted.")
     except _Unreadable as e:
-        raise SystemExit(f"maintainer deps rebase: could not read #{pr} ({e}), so nothing was posted.")
+        raise SystemExit(f"maintainer deps {kind}: could not read #{pr} ({e}), so nothing was posted.")
     post = _setting("MAINTAINER_POST", "POST", "off").strip().lower()
     if post != "on":
-        print(f"would ask Dependabot to rebase #{pr} (POST={post or 'off'}): {REBASE_ASK!r}")
+        print(f"would ask Dependabot to {kind} #{pr} (POST={post or 'off'}): {ask!r}")
         return
     # -f, never -F: -F reads a value that starts with `@` as a FILE name.
     p = _spawn(("gh", "api", "-X", "POST", f"repos/{SLUG}/issues/{pr}/comments",
-                "-f", f"body={REBASE_ASK}"), cwd=REPO)
+                "-f", f"body={ask}"), cwd=REPO)
     try:
         info["comments"] = _deps_comments(pr)
-        asked = _deps_asked(info, me)
+        asked = _deps_asked(info, me, ask)
     except _Unreadable:
         asked = None
     if asked:
-        print(f"#{pr}: asked Dependabot to rebase ({asked.get('html_url') or 'comment posted'})")
+        print(f"#{pr}: asked Dependabot to {kind} ({asked.get('html_url') or 'comment posted'})")
         return
     raise SystemExit(
-        f"maintainer deps rebase: posted on #{pr} and could not read a rebase request from {me}\n"
+        f"maintainer deps {kind}: posted on #{pr} and could not read a {kind} request from {me}\n"
         f"            back after the head. gh said: {(p.stderr or p.stdout or '').strip()[:200] or 'nothing'}")
 
 
 def cmd_deps(args: list[str]) -> None:
     """What each open Dependabot pull request needs next, or the one write it may need."""
-    if args[:1] == ["rebase"]:
+    if args[:1] in (["rebase"], ["recreate"]):
         if len(args) != 2:
             raise _Usage
-        _deps_rebase(args[1])
+        _deps_ask(args[1], args[0])
         return
     if any(not a.isdigit() for a in args):
         raise _Usage
@@ -4259,12 +4297,12 @@ def _land_deps(rows: list, me: str, post: bool, level: str) -> list[str]:
             continue
         nxt = next((ln.split("next:", 1)[1].strip() for ln in lines if ln.startswith("  next:")), "")
         word = nxt.split()[0] if nxt else ""
-        if word == "rebase":
+        if word in ("rebase", "recreate"):
             if not post:
-                did.append(f"#{pr}: would ask Dependabot to rebase")
+                did.append(f"#{pr}: would ask Dependabot to {word}")
                 continue
-            p = _spawn((sys.argv[0], "deps", "rebase", pr), cwd=REPO)
-            did.append(f"#{pr}: " + (_land_first_line(p.stdout) or _land_first_line(p.stderr) or f"rebase rc={p.returncode}"))
+            p = _spawn((sys.argv[0], "deps", word, pr), cwd=REPO)
+            did.append(f"#{pr}: " + (_land_first_line(p.stdout) or _land_first_line(p.stderr) or f"{word} rc={p.returncode}"))
         elif word == "verify":
             head = str(row["headRefOid"])
             if not post:
@@ -4279,6 +4317,40 @@ def _land_deps(rows: list, me: str, post: bool, level: str) -> list[str]:
             did.append(f"#{pr}: verify-deps receipt at {head[:8]}, " +
                        ("approved" if ap.returncode == 0 else f"approval failed: {_land_first_line(ap.stderr)}"))
     return did
+
+
+def _land_sweep_receipts(rows: list, post: bool) -> list[str]:
+    """Remove the receipt of a pull request GitHub says is MERGED, and say so.
+
+    A receipt describes work waiting for its merge. One that outlives the merge counts as a pull
+    request in flight and makes `maintainer-doctor` warn: sysknife kept four of them (#893, #897,
+    #903, #923), left by merges that happened after the gate had answered (a queue merges later) or
+    outside it (`gh pr merge --admin`). Only MERGED goes: a CLOSED pull request can be reopened, and
+    its receipt is then still the proof for its head. A pull request that is open, or whose state
+    GitHub does not answer, keeps its receipt.
+    """
+    out = []
+    receipts = ROOT / "receipts"
+    if not receipts.is_dir():
+        return out
+    open_numbers = {str(r["number"]) for r in rows}
+    for path in sorted(receipts.glob("*.json")):
+        pr = path.stem
+        if not pr.isdigit() or pr in open_numbers:
+            continue
+        meta = gh_json("pr", "view", pr, "--repo", SLUG, "--json", "state")
+        if not isinstance(meta, dict) or meta.get("state") != "MERGED":
+            continue
+        if not post:
+            out.append(f"#{pr}: would remove its receipt, the pull request is MERGED")
+            continue
+        try:
+            path.unlink()
+        except OSError as e:
+            out.append(f"#{pr}: could not remove its receipt ({e.strerror or e})")
+            continue
+        out.append(f"#{pr}: removed its receipt, the pull request is MERGED")
+    return out
 
 
 def cmd_land(args: list[str]) -> None:
@@ -4322,6 +4394,7 @@ def _land_pass(me: str, post: bool, label: str) -> None:
         return rows
     rows = read()
     log: list[str] = []
+    log += _land_sweep_receipts(rows, post)
     if _deps_level() != "none":
         did = _land_deps(rows, me, post, _deps_level())
         log += did
@@ -4476,8 +4549,8 @@ COMMANDS = {
                  cmd_lease, 2),
     "reviewed": Cmd("reviewed <pr>", "what this account already said at the PR's current head, and its lease",
                     lambda a: cmd_reviewed(a[0]), 1, 1),
-    "deps": Cmd("deps [pr...] | deps rebase <pr>",
-                "what each Dependabot pull request needs next; ask one to rebase",
+    "deps": Cmd("deps [pr...] | deps rebase <pr> | deps recreate <pr>",
+                "what each Dependabot pull request needs next; ask one to rebase, or to recreate after a rebase went unanswered",
                 cmd_deps),
     "land": Cmd("land [--dry-run]", "merge what the gate accepts, update one BEHIND pull request and carry the approval",
                 cmd_land),

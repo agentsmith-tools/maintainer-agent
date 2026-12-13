@@ -10,6 +10,27 @@ middle digit.
 
 ## [Unreleased]
 
+### Added
+
+- **`maintainer deps` stops waiting on a Dependabot that does not answer.** Four sysknife pull requests (#915 to #918)
+  sat 44 hours behind a `@dependabot rebase` it never acted on, and `deps` said `next: wait` the whole time, with no
+  way out. A rebase left unanswered for `DEPS_REBASE_WAIT_HOURS` (6) now makes the next step `recreate`: one
+  `maintainer deps recreate <pr>` posts `@dependabot recreate` and reads it back, and the `land` timer does it
+  without a model. A recreate left as long again makes the step `human`, naming both asks. The identity check
+  still comes first, so a branch that carries anybody else's commit goes to review as a contributor's pull request
+  and is never recreated over; the verb keeps every refusal of `deps rebase` and refuses a recreate before an aged
+  rebase. The review prompts name the new step, and the wall probe lists the verb as reachable.
+
+### Fixed
+
+- **A failing magent shell verify was blamed on its container (#392).** `looks_environmental` read the whole clean
+  log, and the shell suite prints its own test of that function as `PASS` lines that quote the shapes it looks for
+  (`ERROR: required tool is missing: cargo`), so every clean run of the full suite held a match. It now drops
+  lines that start with `PASS`, as `first_failure_line` does, and a `FAIL` line that is environmental still counts.
+- **A refused clean run named no failing case.** The refusals tailed five lines, and the last lines of the shell
+  suite are its summary: #391 failed 40 cases and the gate printed none. Both refusals now list up to 20 `FAIL`
+  lines and say how many more there are.
+
 ## [0.14.2] - 2026-12-11
 
 ### Added

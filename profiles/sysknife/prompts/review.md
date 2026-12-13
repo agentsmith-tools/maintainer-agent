@@ -173,6 +173,10 @@ It prints one block per open Dependabot pull request and ends each with one
   branch" button: a commit of ours on Dependabot's branch stops it rebasing that
   pull request for good. The wall denies the verb, and `maintainer-merge update`
   refuses a Dependabot pull request for the same reason.
+- `recreate`: a rebase went unanswered past `DEPS_REBASE_WAIT_HOURS`. Run
+  `maintainer deps recreate <pr>`. It posts `@dependabot recreate` once and reads it
+  back. The `land` timer does the same, so the comment may already be there: say so
+  in one line and move on.
 - `wait`: CI is still running, or a rebase is asked for and Dependabot has not
   pushed. One line in the report, then move on.
 - `investigate <check>`: read that check's log (`gh run view <run> --log-failed`)

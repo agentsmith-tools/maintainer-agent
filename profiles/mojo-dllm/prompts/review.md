@@ -148,6 +148,8 @@ Drive them with `maintainer deps`. It prints one block per pull request and ends
 one `next:`. Do what it says and nothing else:
 
 - `rebase`: run `maintainer deps rebase <pr>`. Never `gh pr update-branch`.
+- `recreate`: a rebase went unanswered. Run `maintainer deps recreate <pr>`, once. The
+  `land` timer does the same, so the comment may already be there.
 - `wait`: one line in the report.
 - `investigate <check>`: read that check's log and say whether the bump broke it or the
   check is flaky.

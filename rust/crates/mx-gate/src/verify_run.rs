@@ -7,7 +7,7 @@
 use crate::engine::{Dirs, Gate, Printed, R, die};
 use crate::{
     Action, CommitId, Exit, HeadArg, LockError, LockKind, PrNumber, Progress, VerifyRefusal,
-    first_failure_line, looks_environmental, looks_killed,
+    failing_block, first_failure_line, looks_environmental, looks_killed,
 };
 use mx_core::{Fact, NonEmpty};
 use mx_ports::Fs;
@@ -314,12 +314,14 @@ impl Gate<'_> {
             if let Some(env_hit) = looks_environmental(&text) {
                 return Err(refuse(VerifyRefusal::FailedOnSuiteEnvironment {
                     env_hit,
+                    failing: failing_block(&text),
                     clean_log_tail: tail(&text, 5),
                     pr: pr.clone(),
                 }));
             }
             return Err(refuse(VerifyRefusal::DoesNotPassUnmutated {
                 clean_rc: clean_rc.to_string(),
+                failing: failing_block(&text),
                 clean_log_tail: tail(&text, 5),
             }));
         }

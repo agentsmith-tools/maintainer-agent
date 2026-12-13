@@ -160,12 +160,13 @@ mutate and nobody to reply to:
 ```sh
 maintainer deps              # every open Dependabot pull request, and what each needs next
 maintainer deps rebase 690   # ask Dependabot to rebase one, once per head
+maintainer deps recreate 690 # the second ask, when the rebase went unanswered for DEPS_REBASE_WAIT_HOURS
 ```
 
 `deps` checks that Dependabot alone wrote the pull request, reads each member's
 semver class out of the `updated-dependencies` block Dependabot puts in its
 commit message, runs the classifier over the diff, counts the checks and reads
-the merge state. Then it names one next step: `rebase`, `wait`,
+the merge state. Then it names one next step: `rebase`, `recreate`, `wait`,
 `investigate <check>`, `verify` (earn the `dependency` receipt, approve, merge),
 or `human` for a semver-major member, a member with no semver class (a Docker
 digest moving under the same image and tag is the one exception), a classifier
@@ -173,7 +174,8 @@ refusal or anything
 `DEPS_AUTOMERGE` (`none`, `patch` or `minor`; default `minor`) does not allow. A
 commit by anybody else makes it a contributor's pull request. `deps rebase`
 asks Dependabot and never updates the branch itself, since a commit of ours
-there stops Dependabot rebasing it; `gh pr update-branch` is in the deny wall, and `maintainer-merge update` refuses a Dependabot pull request.
+there stops Dependabot rebasing it. A rebase it ignores for `DEPS_REBASE_WAIT_HOURS` (6) becomes one
+`recreate`, and a recreate it ignores for as long again becomes `human`; `gh pr update-branch` is in the deny wall, and `maintainer-merge update` refuses a Dependabot pull request.
 
 ## Containment, layer by layer
 

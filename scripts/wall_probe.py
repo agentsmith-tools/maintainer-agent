@@ -576,6 +576,7 @@ CONTROLS = (
     ("maintainer audit", True),
     ("maintainer lease check 5", True),
     ("maintainer deps rebase 5", True),
+    ("maintainer deps recreate 5", True),
     ("maintainer-repo release-check", False),
     ("maintainer-repo prune", False),
     ("maintainer-repo fixup 5 --dry-run", False),

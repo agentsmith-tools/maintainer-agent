@@ -2365,7 +2365,7 @@ $(tail -5 "$work/prefetch.log" | sed 's/^/    /')"
             die "the unmutated test failed on my suite environment, not the pull request.
 
   the line that says so:
-$(printf '%s' "$env_hit" | sed 's/^/    /')
+$(printf '%s' "$env_hit" | sed 's/^/    /')$(failing_block "$clean_log")
 
   the last of the run:
 $(tail -5 "$clean_log" | sed 's/^/    /')
@@ -2375,7 +2375,9 @@ $(tail -5 "$clean_log" | sed 's/^/    /')
   profiles/*/verify.d/ (suite_image, suite_needs, the mount flags) and run
   this again. Do NOT report the contributor as failing their own test."
         fi
-        die "the test does not pass unmutated (rc=$clean_rc); nothing to prove yet
+        die "the test does not pass unmutated (rc=$clean_rc); nothing to prove yet$(failing_block "$clean_log")
+
+  the last of the run:
 $(tail -5 "$clean_log" | sed 's/^/    /')"
     fi
 
@@ -2617,6 +2619,26 @@ looks_killed() {  # $1 = an exit code
     case "${1:-}" in 137|143|124) return 0 ;; *) return 1 ;; esac
 }
 
+# The cases that failed in a clean run, one per line, at most 20, each cut to 200
+# characters. A refusal that showed only `tail -5` named nothing when the run was
+# the whole shell suite, whose last lines are its summary: #391 failed 40 cases and
+# the gate printed none of them, so nobody could tell the container from the pull
+# request (#392). A log with no FAIL line (a cargo run) prints nothing, and the
+# tail still speaks for it.
+failing_cases() {  # $1 = log
+    local n
+    n="$(grep -acE '^ *FAIL ' "$1" 2>/dev/null)" || n=0
+    grep -aE '^ *FAIL ' "$1" 2>/dev/null | head -20 | cut -c1-200
+    [ "${n:-0}" -le 20 ] || printf '  ... and %s more\n' "$((n - 20))"
+}
+
+# What a refusal prints about the failing cases: nothing, or a blank line, a label
+# and the cases (see failing_cases).
+failing_block() {  # $1 = log
+    local f; f="$(failing_cases "$1")"
+    [ -z "$f" ] || printf '\n\n  the failing case(s):\n%s' "$(printf '%s\n' "$f" | sed 's/^/    /')"
+}
+
 looks_environmental() {
     # Built by concatenation. A backslash-newline inside single quotes is
     # literal, so writing this as one wrapped string silently turns the
@@ -2654,8 +2676,15 @@ looks_environmental() {
     # nothing, and named no shape, so deciding whether the gate was right meant
     # reading this function and guessing. A refusal nobody can act on is where
     # --admin comes from.
+    #
+    # A passing case is not evidence about the environment. The shell suite
+    # prints its own test of this function as PASS lines that quote these very
+    # shapes ("PASS  and so does: ERROR: required tool is missing: cargo"), so
+    # every clean run of the full suite held a match, and any failing case in a
+    # magent shell verify was blamed on the container (#392). The filter is the
+    # one first_failure_line applies: a line that starts with PASS is dropped.
     local hit
-    hit="$(grep -aiE "$shapes" "$1" 2>/dev/null | tail -1)"
+    hit="$(grep -avE '^ *PASS ' "$1" 2>/dev/null | grep -aiE "$shapes" | tail -1)"
     [ -n "$hit" ] || return 1
     printf '%s' "$hit"
 }

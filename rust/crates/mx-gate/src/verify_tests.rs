@@ -354,6 +354,7 @@ fn a_clean_failure_that_names_a_missing_binary_is_the_suite_environment_not_the_
         &w,
         &VerifyRefusal::FailedOnSuiteEnvironment {
             env_hit: "sh: git: command not found".into(),
+            failing: String::new(),
             clean_log_tail: "b\nc\nline 1\nsh: git: command not found\nlast".into(),
             pr: pr("7"),
         },
@@ -369,7 +370,53 @@ fn a_clean_failure_with_its_own_assertion_is_the_contributors_and_shows_the_last
         &w,
         &VerifyRefusal::DoesNotPassUnmutated {
             clean_rc: "101".into(),
+            failing: String::new(),
             clean_log_tail: "3\n4\n5\n6\n7".into(),
+        },
+    );
+}
+
+#[test]
+fn a_clean_failure_names_its_failing_cases_before_the_tail() {
+    // #392: the last lines of the shell suite are its summary, so a run that failed 3 cases named none.
+    let w = world();
+    w.sandbox.script_run(Script::always(Ok(ContainerExit(1))));
+    w.fs.put(
+        format!("{WORK}/clean.log"),
+        b"  PASS  a\n  FAIL  case x broke\n  FAIL  case y broke\n  1 passed, 2 failed\n".to_vec(),
+        0,
+    );
+    refuse(
+        &w,
+        &VerifyRefusal::DoesNotPassUnmutated {
+            clean_rc: "1".into(),
+            failing:
+                "\n\n  the failing case(s):\n      FAIL  case x broke\n      FAIL  case y broke"
+                    .into(),
+            clean_log_tail:
+                "  PASS  a\n  FAIL  case x broke\n  FAIL  case y broke\n  1 passed, 2 failed".into(),
+        },
+    );
+}
+
+#[test]
+fn a_failing_case_in_a_log_full_of_passing_environmental_quotes_is_the_pull_requests() {
+    let w = world();
+    w.sandbox.script_run(Script::always(Ok(ContainerExit(1))));
+    w.fs.put(
+        format!("{WORK}/clean.log"),
+        b"  PASS  and so does: ERROR: required tool is missing: cargo\n  FAIL  case x broke\n"
+            .to_vec(),
+        0,
+    );
+    refuse(
+        &w,
+        &VerifyRefusal::DoesNotPassUnmutated {
+            clean_rc: "1".into(),
+            failing: "\n\n  the failing case(s):\n      FAIL  case x broke".into(),
+            clean_log_tail:
+                "  PASS  and so does: ERROR: required tool is missing: cargo\n  FAIL  case x broke"
+                    .into(),
         },
     );
 }

@@ -127,7 +127,9 @@ pub use identity::{Confirmed, FakeIdentity, IdentityCall, IdentityPort, WhoAmI};
 pub use ids::{
     Account, CommitId, HeadArg, IssueNumber, NoAccount, NotACommitId, PrNumber, show_receipt,
 };
-pub use logs::{first_failure_line, looks_environmental, looks_killed};
+pub use logs::{
+    failing_block, failing_cases, first_failure_line, looks_environmental, looks_killed,
+};
 pub use own::{
     BaseRules, Bypass, Bypassers, Classic, HeadBranch, KNOWN_CLASSIC, KNOWN_CLASSIC_REVIEWS,
     KNOWN_REVIEW_PARAMS, OWN_PR_LABEL, OwnRefusal, Pushers, Readiness, RequiredCheck, Route, Rules,
