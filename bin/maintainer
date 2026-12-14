@@ -10,10 +10,12 @@ scheduled job.
 """
 from __future__ import annotations
 
+import difflib
 import fnmatch
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -146,7 +148,7 @@ def _profile_env(profile: str = PROFILE) -> dict:
     # key this file reads out of _ENV against this tuple.
     keys = ("REPO_PATH", "REPO_SLUG", "STATE_DIR", "TASKS", "POST", "GH_ACCOUNT",
             "MAINTAINER_NAME", "REQUIRED_COMMANDS", "CLAIM_LABEL",
-            "CLAIM_STALE_DAYS", "RETENTION_DAYS", "PROD_GLOBS") + tuple(DEFAULTS)
+            "CLAIM_STALE_DAYS", "RETENTION_DAYS", "PROD_GLOBS", "SELF_REPAIR") + tuple(DEFAULTS)
     # The path goes in as an ARGUMENT, never interpolated into the script. The
     # key names are a literal tuple in this file, so they are the only thing
     # that reaches the command text.
@@ -178,6 +180,15 @@ _ENV = _profile_env()
 
 def _setting(env_key: str, profile_key: str, default: str) -> str:
     return os.environ.get(env_key) or _ENV.get(profile_key) or default
+
+
+def _self_repair() -> bool:
+    """Whether the deployed profile.env says SELF_REPAIR=on. Off unless it does (umbrella #412).
+
+    Read from the profile and nowhere else, so an environment variable cannot turn it on: the agent can put
+    `SELF_REPAIR=on` in front of any command it runs, and a switch it can flip itself is not a switch.
+    """
+    return (_ENV.get("SELF_REPAIR") or "off").strip().lower() == "on"
 
 
 def _tunable(key: str) -> str:
@@ -218,6 +229,12 @@ SENTINELS = (SENTINEL, "<!-- sysknife-maint: report not yet written -->")
 # comment, and the only thing that distinguishes a release from an offer, which
 # are otherwise the same sentence shape addressed to the same person.
 RELEASE_MARKER = "<!-- maintainer: claim-released -->"
+# The twin of RELEASE_MARKER, for the other half of the same confusion. "It's yours" is an offer when the
+# maintainer is asking and an assignment when the maintainer is telling, and the two read alike. sysknife #928:
+# the account answered the issue's author "It's yours, and I've assigned it to you", and `offers` printed
+# "offered and never answered" about the person GitHub listed as the assignee. A maintainer comment that names
+# ONE person and carries this marker is an assignment: `offers` counts them as working and `settle` assigns them.
+ASSIGN_MARKER = "<!-- maintainer: claim-assigned -->"
 
 # A GitHub @mention, told apart from an action pin or a git ref.
 #
@@ -1302,6 +1319,156 @@ def cmd_assign(number: str, who: str) -> None:
         f"            and leave the issue unlabelled: say so in the report instead.")
 
 
+def _issue_number(text: str, verb: str) -> int:
+    """An issue number, or a refusal. `isdigit` alone accepts a superscript two, and int() then fails."""
+    if not (text.isascii() and text.isdigit()):
+        raise SystemExit(f"maintainer: {verb} needs an issue number")
+    return int(text)
+
+
+def _writes_held_back() -> str:
+    """Why a verb that edits the tracker may not write now, or "" when it may.
+
+    Two switches, and both must be on: POST, which every writing verb honours, and SELF_REPAIR, which the verbs
+    that repair the runner's own tracker state (`unclaim`, `edit-body`) also need. Either one off makes the verb
+    print what it would change.
+    """
+    post = _setting("MAINTAINER_POST", "POST", "off").strip().lower()
+    if post != "on":
+        return f"POST={post or 'off'}"
+    if not _self_repair():
+        return "SELF_REPAIR=off"
+    return ""
+
+
+class _KeepClaim(Exception):
+    """A claim label that must stay, with the reason, and whether the reason is a read that failed."""
+
+    def __init__(self, why: str, unreadable: bool = False):
+        super().__init__(why)
+        self.unreadable = unreadable
+
+
+def _is_for_label(name: str) -> bool:
+    """`for:<login>`, the per-contributor label mojo-dllm used until 2026-12-07, with a login GitHub allows."""
+    login = name[4:] if name.startswith("for:") else ""
+    return bool(login) and "--" not in login and _MENTION.fullmatch("@" + login) is not None
+
+
+def _closing_prs(prs: list, number: int) -> list:
+    """The open pull requests whose title or body closes this issue, as (number, author)."""
+    out = []
+    for pr in prs:
+        text = f"{pr.get('title') or ''}\n{pr.get('body') or ''}"
+        if number in (int(m) for m in _CLOSES.findall(text)):
+            out.append((pr.get("number"), (pr.get("author") or {}).get("login") or "somebody"))
+    return out
+
+
+def _claim_labels_to_lift(number: str) -> list:
+    """The claim labels on one issue that no claim backs, or _KeepClaim saying why one does.
+
+    A claim is live when GitHub lists an assignee, when an open pull request closes the issue, or when the
+    maintainer pointed somebody at it and has not released them. Any of the three keeps the label, and so does
+    a read that fails: "could not ask" is not "nobody holds it". An empty list means the issue carries no claim
+    label, and the caller decides whether that is a refusal.
+    """
+    n = int(number)
+    got = gh_json("api", f"repos/{SLUG}/issues/{number}", "--jq",
+                  '{pr:has("pull_request"),labels:[.labels[].name],assignees:[.assignees[].login]}')
+    if not isinstance(got, dict):
+        raise _KeepClaim(f"could not read #{number}, so I cannot tell whether its claim is stale. "
+                         f"Not touching it.", True)
+    if got.get("pr"):
+        raise _KeepClaim(f"#{number} is a pull request. unclaim lifts claim labels from issues only.")
+    label = _setting("CLAIM_LABEL", "CLAIM_LABEL", "").strip().lower()
+    lift = [name for name in got.get("labels") or []
+            if (label and name.lower() == label) or _is_for_label(name)]
+    if not lift:
+        return []
+    assignees = got.get("assignees") or []
+    if assignees:
+        raise _KeepClaim(f"#{number} is assigned to {', '.join(assignees)}, so its claim is live. unclaim lifts a "
+                         f"label only from an issue nobody is assigned to; `maintainer release` takes an "
+                         f"assignee off.")
+    parties = _issue_parties(n)
+    if parties["comments"] is None:
+        raise _KeepClaim(f"could not read the comments on #{number}, so I cannot tell whether somebody still "
+                         f"holds it. Not touching it.", True)
+    prs = _open_prs()
+    if prs is None:
+        raise _KeepClaim(f"could not read the open pull requests, so I cannot tell whether one closes "
+                         f"#{number}. Not touching it.", True)
+    closing = _closing_prs(prs, n)
+    if closing:
+        pr, author = closing[0]
+        raise _KeepClaim(f"#{number} is closed by open PR #{pr} ({author}), so its claim is live. Not touching it.")
+    if parties["holders"]:
+        who = ", ".join("@" + h for h in sorted(parties["holders"]))
+        raise _KeepClaim(f"#{number} is still held by {who}: the maintainer pointed at them and never released "
+                         f"them. `maintainer release {number} <user> \"<reason>\"` frees them and lifts the label.")
+    return lift
+
+
+def _lift_labels(number: str, labels: list) -> None:
+    """Take these labels off one issue, if the switches allow, and read them back."""
+    held = _writes_held_back()
+    if held:
+        print(f"would unclaim ({held}): #{number}, remove label {', '.join(labels)}")
+        return
+    cmd = ["gh", "issue", "edit", number, "--repo", SLUG]
+    for name in labels:
+        cmd += ["--remove-label", name]
+    p = _spawn(tuple(cmd), cwd=REPO, check=False)
+    after = gh_json("api", f"repos/{SLUG}/issues/{number}", "--jq", "[.labels[].name]")
+    if after is None:
+        raise SystemExit(f"maintainer: asked GitHub to take {', '.join(labels)} off #{number}, then could not "
+                         f"read its labels back.\n            Check by hand.")
+    left = [name for name in labels if name in after]
+    if left:
+        said = "; ".join(x for x in ((p.stderr or "").strip(), (p.stdout or "").strip()) if x)[:160]
+        raise SystemExit(f"maintainer: {', '.join(repr(x) for x in left)} "
+                         f"{'is' if len(left) == 1 else 'are'} still on #{number} after the edit"
+                         + (f":\n            {said}" if said else "."))
+    print(f"#{number} unclaimed: removed {', '.join(labels)}")
+
+
+def cmd_unclaim(number: str) -> None:
+    """Take a stale claim label off an issue, and refuse when the claim is live.
+
+    #417. sysknife #847, #863, #824 and #682 carried `claimed` with no assignee, flagged in five reports in a
+    row, because no verb lifted a label and `gh issue edit` is walled on purpose. The wall stays; this verb is
+    the one narrow way through it, and it is narrower than the command it replaces: only the claim label and
+    `for:<login>`, only on an issue nobody is assigned to, no open pull request closes and the maintainer has
+    not pointed anybody at without releasing them. It writes only with SELF_REPAIR=on in the profile (umbrella
+    #412) and POST on; otherwise it prints what it would remove.
+    """
+    n = _issue_number(number, "unclaim")
+    try:
+        labels = _claim_labels_to_lift(str(n))
+    except _KeepClaim as why:
+        raise SystemExit(f"maintainer: {why}")
+    if not labels:
+        label = _setting("CLAIM_LABEL", "CLAIM_LABEL", "").strip()
+        looked = f"'{label}' or for:<login>" if label else "for:<login>"
+        raise SystemExit(f"maintainer: #{n} carries no claim label ({looked}), so there is nothing to lift.")
+    _lift_labels(str(n), labels)
+
+
+def _lift_claim_after_release(number: str) -> None:
+    """The label half of `release`, for an issue the released person was not assigned to."""
+    try:
+        labels = _claim_labels_to_lift(number)
+    except _KeepClaim as why:
+        if why.unreadable:
+            raise SystemExit(f"maintainer: released #{number}, but {why}\n"
+                             f"            Run `maintainer unclaim {number}` once the tracker answers.")
+        print(f"  the claim label stays: {why}")
+        return
+    if labels:
+        _lift_labels(number, labels)
+
+
 def cmd_release(number: str, who: str, reason: str) -> None:
     """Retract an offer in a way `offers` can read.
 
@@ -1359,6 +1526,11 @@ def cmd_release(number: str, who: str, reason: str) -> None:
                              f"            Check by hand that {who} is no longer assigned.")
         if _login(who) not in {_login(a) for a in assignees}:
             print(f"#{number} released from {who}")
+            # #120: this used to be the end. A release of somebody who was offered the issue and never
+            # assigned leaves the claim label that `offer` put on, and an issue with that label and nobody
+            # holding it is neither free nor held. `unclaim` applies its own checks, so the label stays when
+            # somebody else still holds the issue or a pull request closes it.
+            _lift_claim_after_release(number)
             return
         cmd = ["gh", "issue", "edit", number, "--repo", SLUG, "--remove-assignee", who]
         label = _setting("CLAIM_LABEL", "CLAIM_LABEL", "").strip()
@@ -1544,6 +1716,107 @@ def cmd_stale(days: int) -> None:
               f"  maintainer release <issue> <who> '<a sentence they will read>'")
     else:
         print(f"no hold is older than {days} days.")
+
+
+def _line_numbers(hits: list) -> str:
+    """Zero-based indexes as the one-based numbers a reader counts: `2 and 4`, `2, 4 and 7`."""
+    nums = [str(i + 1) for i in hits]
+    return nums[0] if len(nums) == 1 else ", ".join(nums[:-1]) + " and " + nums[-1]
+
+
+def cmd_edit_body(number: str, old: str, new: str) -> None:
+    """Replace one exact line in the body of an issue this account wrote, and keep the old body.
+
+    #417. On 2026-12-11 the account promised "I'll change the body" on #676, #847, #908 and #909, and all four
+    still held line anchors that had moved. No verb edited a body, and `gh issue edit` is walled on purpose.
+    This verb is narrower than the command it replaces, on every side it could be abused from:
+
+      the issue     written by this account (an issue anybody else wrote is theirs), and not a pull request,
+                    whose body `gh pr edit` guards;
+      the change    one whole line that occurs exactly once, replaced by one non-empty line. A piece of a
+                    line, a line that occurs twice and a blank line are refused;
+      the record    the previous body is written to the state directory BEFORE anything is sent, byte for
+                    byte, and the command that restores it is printed;
+      the proof     the new body is read back and compared, and a body that does not match is an error.
+
+    Like `unclaim` it writes only with SELF_REPAIR=on in the profile and POST on, and otherwise prints the diff
+    it would have applied.
+    """
+    n = _issue_number(number, "edit-body")
+    for what, text in (("old", old), ("new", new)):
+        if "\n" in text or "\r" in text:
+            raise SystemExit(f"maintainer: <{what}> must be one line. edit-body replaces one line with one line.")
+        if not text.strip():
+            raise SystemExit(f"maintainer: <{what}> cannot be empty: edit-body replaces one line with another, "
+                             f"and never deletes one or matches a blank one.")
+    if old == new:
+        raise SystemExit("maintainer: <old> and <new> are the same line, so there is nothing to change.")
+    owner = _owner()
+    if not owner:
+        raise SystemExit(f"maintainer: this profile names no account (GH_ACCOUNT), so I cannot tell whose issue "
+                         f"#{n} is. Not editing it.")
+    got = gh_json("api", f"repos/{SLUG}/issues/{n}", "--jq",
+                  '{pr:has("pull_request"),author:.user.login,body:(.body // "")}')
+    if not isinstance(got, dict):
+        raise SystemExit(f"maintainer: could not read #{n}, so I cannot tell who wrote it. Not editing it.")
+    if got.get("pr"):
+        raise SystemExit(f"maintainer: #{n} is a pull request. edit-body edits issue bodies only.")
+    author = got.get("author") or ""
+    if _login(author) != owner:
+        raise SystemExit(f"maintainer: #{n} was written by @{author or 'nobody I can name'}, not by {owner}. "
+                         f"edit-body edits only an issue this account wrote.")
+    body = got.get("body") or ""
+    lines = body.split("\n")
+    # A body typed on the web has CRLF endings. The carriage return is the line ending and not part of the
+    # line, so it is ignored when matching and kept when writing.
+    hits = [i for i, line in enumerate(lines) if line.rstrip("\r") == old]
+    if not hits:
+        raise SystemExit(f"maintainer: no line of #{n} equals {old!r}. edit-body replaces one whole line, "
+                         f"exactly; read the body again.")
+    if len(hits) > 1:
+        raise SystemExit(f"maintainer: {old!r} is on {len(hits)} lines of #{n} (lines {_line_numbers(hits)}). "
+                         f"edit-body replaces exactly one; name a line that occurs once.")
+    at = hits[0]
+    edited = list(lines)
+    edited[at] = new + ("\r" if lines[at].endswith("\r") else "")
+    fresh = "\n".join(edited)
+    for row in difflib.unified_diff([x.rstrip("\r") for x in lines], [x.rstrip("\r") for x in edited],
+                                    fromfile=f"#{n} body before", tofile=f"#{n} body after",
+                                    lineterm="", n=1):
+        print(row)
+    held = _writes_held_back()
+    if held:
+        print(f"would edit body ({held}): #{n}, line {at + 1}")
+        return
+    saved = STATE / "issue-bodies" / f"{n}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}.md"
+    try:
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        tmp = saved.with_name(saved.name + ".tmp")
+        tmp.write_bytes(body.encode("utf-8"))
+        os.replace(tmp, saved)
+    except OSError as err:
+        raise SystemExit(f"maintainer: could not save the previous body of #{n} to {saved} ({err}). "
+                         f"Not editing it.")
+    revert = f"gh issue edit {n} --repo {SLUG} --body-file {shlex.quote(str(saved))}"
+    p = _spawn(("gh", "issue", "edit", str(n), "--repo", SLUG, "--body-file", "-"),
+               cwd=REPO, check=False, input=fresh, encoding="utf-8")
+    if p.returncode != 0:
+        raise SystemExit(f"maintainer: gh could not edit #{n}: "
+                         f"{((p.stderr or p.stdout) or 'no reason given').strip()[:160]}\n"
+                         f"            The previous body is saved at {saved}; read #{n} before trying again.")
+    back = gh_json("api", f"repos/{SLUG}/issues/{n}", "--jq", '{body:(.body // "")}')
+    seen = back.get("body") if isinstance(back, dict) else None
+    # GitHub keeps what it is sent, but not always the final newline, and a body that went in with CRLF
+    # endings can come back with LF. Neither is a different body.
+    flat = lambda text: (text or "").replace("\r\n", "\n").rstrip("\n")
+    if seen is None or flat(seen) != flat(fresh):
+        raise SystemExit(f"maintainer: asked GitHub to change #{n}, but could not confirm it: the body read back "
+                         f"is {'not the one sent' if seen is not None else 'unreadable'}.\n"
+                         f"            The previous body is saved at {saved}. Put it back with:\n"
+                         f"              {revert}")
+    print(f"#{n} body edited, line {at + 1}")
+    print(f"  previous body saved to {saved}")
+    print(f"  put it back with: {revert}")
 
 
 # ---------------------------------------------------------------------------
@@ -1979,6 +2252,10 @@ def _offer_ledger() -> dict:
         # Intent is not parseable out of a sentence, so this says it cannot tell
         # rather than guessing. Only when GitHub has no assignee to settle it.
         crowded = 0
+        # People the maintainer TOLD the issue was theirs, in a comment carrying ASSIGN_MARKER that names one
+        # person. Intent is not parseable out of a sentence, so a marker on a comment naming two people
+        # assigns neither. A later plain mention leaves it standing; only a release ends it.
+        told: set = set()
         for c in comments:
             if _login(c["u"]) != owner:
                 continue
@@ -1986,6 +2263,10 @@ def _offer_ledger() -> dict:
             here = _gh_mentions(body)
             if not here:
                 continue
+            if RELEASE_MARKER in body:
+                told -= here
+            elif ASSIGN_MARKER in body and len(here) == 1:
+                told |= here
             # The last comment naming anybody decides, which is already the
             # rule for each person's own state on the line below. Taking the
             # maximum across the whole thread made the remedy this command
@@ -2072,7 +2353,11 @@ def _offer_ledger() -> dict:
                 free_nums.append(i["number"])
             continue
         for who in mentioned:
-            state = "answered" if who in posted else "UNANSWERED"
+            # Posting is one answer. Being told it is yours is another, and so is GitHub listing you as the
+            # assignee: both mean the issue is held, and the ledger already counts an assignee nobody
+            # mentioned as working (self_claimed, below). Reading only the thread called the assigned
+            # author of sysknife #928 "offered and never answered".
+            state = "answered" if (who in posted or who in told or who in assigned) else "UNANSWERED"
             held.setdefault(who, []).append((i["number"], state))
             if state == "UNANSWERED":
                 unanswered_on.setdefault(i["number"], set()).add(who)
@@ -4526,6 +4811,10 @@ COMMANDS = {
                   lambda a: cmd_assign(a[0], a[1]), 2, 2),
     "release": Cmd("release <issue> <user> <reason>", "retract an offer so `offers` stops counting it",
                    lambda a: cmd_release(a[0], a[1], a[2]), 3, 3),
+    "unclaim": Cmd("unclaim <issue>", "lift a stale claim label from an issue nobody holds (needs SELF_REPAIR=on)",
+                   lambda a: cmd_unclaim(a[0]), 1, 1),
+    "edit-body": Cmd("edit-body <issue> <old> <new>", "replace one exact line in the body of an issue this account wrote (needs SELF_REPAIR=on)",
+                     lambda a: cmd_edit_body(a[0], a[1], a[2]), 3, 3),
     "offer": Cmd("offer <issue> <user> <text> [--second]", "offer one issue to one person, on its own thread",
                  _offer, 3, 4),
     "settle": Cmd("settle", "assign every answered offer to its holder",

@@ -10,6 +10,22 @@ middle digit.
 
 ## [Unreleased]
 
+### Added
+
+- **`maintainer unclaim` and `maintainer edit-body`: two narrow ways through the `gh issue edit` wall (#417).**
+  sysknife #847, #863, #824 and #682 kept `claimed` with no assignee for five reports in a row, and #676, #847,
+  #908 and #909 kept line anchors the account had promised to correct, because no verb lifted a label or edited a
+  body and `gh issue edit` is denied on purpose. `unclaim <issue>` removes the profile's claim label and any
+  `for:<login>` label, and refuses when somebody is assigned, an open pull request closes the issue, the
+  maintainer pointed at somebody and never released them, or a read fails. `edit-body <issue> <old> <new>`
+  replaces one whole line, which must occur exactly once, in an issue this account wrote; it prints the diff,
+  saves the previous body in `state/issue-bodies/` before it sends anything, and reads the new body back. Both
+  write only with `SELF_REPAIR=on` in the deployed `profile.env` (an environment variable does not count) and
+  `POST=on`, and otherwise print what they would change. `gh issue edit` stays denied in every profile, and the
+  wall probe now names both verbs as allowed and two more `gh issue edit` spellings as denied.
+- **The assignment marker `<!-- maintainer: claim-assigned -->`.** A maintainer comment that names one person and
+  carries it says the issue is theirs: `offers` counts them as working and `settle` assigns them.
+
 ### Fixed
 
 - **The mojo verify suite compared the whole lock, so an unrelated bump marked the image stale (#413).** `mojo.sh`
@@ -19,6 +35,13 @@ middle digit.
   copy of main's lock and the tree's `uv.lock`, and the refusal names the first package that differs. The three
   mojo-dllm recipes move to mojo-dllm `e4d24a1a`, whose lock adds `max-shmem-libs` under `max-core`; rebuild the
   images with the commands `maintainer-doctor` prints.
+- **`release` left the claim label on an offer nobody was assigned (#120).** It printed "released" and returned
+  when the person was not on the assignee list, so the issue was neither free nor held and `offer` refused it.
+  It now asks `unclaim`, which keeps the label while somebody else holds the issue or an open pull request
+  closes it.
+- **`offers` read an assignment as an offer nobody answered (#417).** sysknife #928 was assigned to its author,
+  who never commented, and `offers` printed "offered and never answered". A person GitHub lists as the assignee
+  is working, as the ledger already counted an assignee nobody had mentioned.
 
 ## [0.14.3] - 2026-12-12
 
