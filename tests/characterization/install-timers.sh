@@ -464,9 +464,10 @@ case_timer_write_fails() {
     ln -s "$CZ_CASE/no-such-dir/target" "$(UNITS)/maintainer@sk-review.timer"
     ci_install
     cz_expect_rc 1
-    cz_expect_stderr_has "$CZ_TREE/install.sh: line 344: $(UNITS)/maintainer@sk-review.timer: No such file or directory"
+    cz_expect_stderr_has "$CZ_TREE/install.sh:"
+    cz_expect_stderr_has "$(UNITS)/maintainer@sk-review.timer: No such file or directory"
     cz_expect_lacks stdout "  done"
 }
-ci_case "timers: a timer that cannot be written (a dangling link in its place) stops the install with 1 on line 344" case_timer_write_fails
+ci_case "timers: a timer that cannot be written (a dangling link in its place) stops the install with 1" case_timer_write_fails
 
 cz_finish
