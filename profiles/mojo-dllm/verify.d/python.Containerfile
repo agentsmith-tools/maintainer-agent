@@ -18,9 +18,9 @@
 FROM docker.io/library/python:3.13-slim
 RUN pip install --no-cache-dir uv==0.9.7
 ENV UV_PROJECT_ENVIRONMENT=/opt/mojo-verify/venv UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1
-ARG MOJO_DLLM_COMMIT=af20e01a7da0b5fceb86a1076bba3abbfbd2a82c
-ADD --checksum=sha256:1ba46e82659bd876e4c86b879480e1c2995b020a50a56f594129bee5b4ebcdda https://raw.githubusercontent.com/dllm-labs/mojo-dllm/${MOJO_DLLM_COMMIT}/uv.lock /opt/mojo-verify/lock/uv.lock
-ADD --checksum=sha256:3cfc9bd8ba72820611b333925ec771fcfb0da3bcb11130ce9dac683ed1eb7aca https://raw.githubusercontent.com/dllm-labs/mojo-dllm/${MOJO_DLLM_COMMIT}/pyproject.toml /opt/mojo-verify/lock/pyproject.toml
+ARG MOJO_DLLM_COMMIT=e4d24a1a008e9ba07308bb207d7a6e8036959799
+ADD --checksum=sha256:1bebc42990afa1b137c8410607080f93caa4a88ec636287fb60ee983dbddc6f1 https://raw.githubusercontent.com/dllm-labs/mojo-dllm/${MOJO_DLLM_COMMIT}/uv.lock /opt/mojo-verify/lock/uv.lock
+ADD --checksum=sha256:7043b7fa3a8428d90caff623a4480e60c3f0ebcb0218d29ae464040ed3538000 https://raw.githubusercontent.com/dllm-labs/mojo-dllm/${MOJO_DLLM_COMMIT}/pyproject.toml /opt/mojo-verify/lock/pyproject.toml
 RUN cd /opt/mojo-verify/lock \
  && uv sync --frozen --no-install-project --only-group test --only-group fixtures --only-group lint \
       --python /usr/local/bin/python3.13 \

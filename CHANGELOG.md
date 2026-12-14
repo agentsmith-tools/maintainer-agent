@@ -10,6 +10,16 @@ middle digit.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The mojo verify suite compared the whole lock, so an unrelated bump marked the image stale (#413).** `mojo.sh`
+  ran `cmp` on the full `uv export`, and a Dependabot bump of `filelock` (needed by huggingface-hub, not by the
+  compiler) made every mojo-dllm verify refuse with "required tool is missing". It now compares the packages that
+  `mojo` and `max-core` need, following dependencies and extras, by name, version and file hash from the image's
+  copy of main's lock and the tree's `uv.lock`, and the refusal names the first package that differs. The three
+  mojo-dllm recipes move to mojo-dllm `e4d24a1a`, whose lock adds `max-shmem-libs` under `max-core`; rebuild the
+  images with the commands `maintainer-doctor` prints.
+
 ## [0.14.3] - 2026-12-12
 
 ### Added
