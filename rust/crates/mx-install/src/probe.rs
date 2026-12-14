@@ -4,8 +4,8 @@ use crate::args::Opts;
 use crate::env::Env;
 use crate::machine::{Machine, glob_affixes, glob_children};
 use crate::plan::{
-    COMMANDS, InstallFacts, Layout, RollbackFacts, RollbackItem, RustProgram, UninstallFacts,
-    kept_line, link_detail,
+    COMMANDS, InstallFacts, Layout, RollbackFacts, RollbackItem, RollbackPathState, RustProgram,
+    UninstallFacts, kept_line, link_detail,
 };
 use crate::refusal::Refusal;
 use crate::timers::{self, ExistingTimer, ROWS_SCRIPT, TimerRow};
@@ -407,8 +407,8 @@ pub fn rollback_facts(
                 .map(|(installed, backup, stamp_hash)| RollbackItem {
                     installed_hash: machine.sha256(&installed).ok(),
                     backup_hash: machine.sha256(&backup).ok(),
-                    installed_is_link: machine.is_symlink(&installed),
-                    backup_is_link: machine.is_symlink(&backup),
+                    installed_state: rollback_path_state(machine, &installed),
+                    backup_state: rollback_path_state(machine, &backup),
                     installed,
                     backup,
                     stamp_hash,
@@ -420,6 +420,16 @@ pub fn rollback_facts(
         layout,
         opts,
     })
+}
+
+fn rollback_path_state(machine: &dyn Machine, path: &Path) -> RollbackPathState {
+    if machine.is_symlink(path) {
+        RollbackPathState::Symlink
+    } else if machine.lexists(path) {
+        RollbackPathState::Present
+    } else {
+        RollbackPathState::Missing
+    }
 }
 
 /// The `(installed, backup)` pairs a stamp lists: lines of `<64 hex>  <path>`.
