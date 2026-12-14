@@ -338,6 +338,19 @@ class DiffArm(Case):
         rc, doc = self.classify(self.bump_patch())
         self.assertEqual(doc["added"], [{"path": "uv.lock", "name": "newdep", "version": "1.0"}])
 
+    def test_two_entries_of_one_package_that_both_move_are_refused_not_reduced_to_one(self):
+        # A resolution fork: numpy has one entry per marker set, and both move. The
+        # classifier must not report only the last move, or a semver-major one is lost.
+        def fork(versions):
+            return [{"name": "numpy", "version": v, "files": release_files("numpy", v)} for v in versions] \
+                + base_packages()
+        base = render(fork(["1.26.0", "2.1.0"]))
+        head = render(fork(["2.0.0", "2.1.1"]), revision=5)
+        rc, doc = self.classify(self.diff(base, head))
+        self.assertEqual(rc, 1, doc)
+        self.assertEqual(doc["verdict"], "refused")
+        self.assertIn("numpy", doc["reason"])
+
     def test_a_wheel_on_a_foreign_host_is_refused_naming_the_line(self):
         head = head_packages()
         kind, url, digest = head[1]["files"][1]
