@@ -10,6 +10,8 @@ middle digit.
 
 ## [Unreleased]
 
+## [0.14.4] - 2026-12-14
+
 ### Added
 
 - **`maintainer unclaim` and `maintainer edit-body`: two narrow ways through the `gh issue edit` wall (#417).**
@@ -2301,7 +2303,8 @@ since 2026-09-02 and this repository since 2026-09-03.
 - `maintainer-repo prune` and `maintainer-merge merge` honour `POST=off`. Both
   write from inside a script, where no deny rule can see them.
 
-[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.14.3...HEAD
+[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.14.4...HEAD
+[0.14.4]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.4
 [0.14.3]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.3
 [0.14.2]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.2
 [0.14.1]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.1
