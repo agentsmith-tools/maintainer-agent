@@ -25,6 +25,21 @@ middle digit.
   wall probe now names both verbs as allowed and two more `gh issue edit` spellings as denied.
 - **The assignment marker `<!-- maintainer: claim-assigned -->`.** A maintainer comment that names one person and
   carries it says the issue is theirs: `offers` counts them as working and `settle` assigns them.
+- **A `rust` verify suite for magent's own workspace (#400).** `profiles/magent/verify.d/` held three suites and none
+  claimed `rust/`, so a pull request that changed only Rust could not earn a receipt. `maintainer-merge verify 396`
+  answered `no suite covers this` for all four files of #396 under `rust/crates/mx-install/`, and #390, #302 and #301
+  were merged by hand for the same reason. The new `rust` suite claims what `cargo test` compiles or opens under
+  `rust/`. It runs `cargo test --offline --locked --workspace <filter>` with no network in the image that
+  `rust.Containerfile` builds (the toolchain `rust/Cargo.toml` names as `rust-version`, plus git, python3 and procps)
+  and mutates `*.rs`. The crates come from a `cargo fetch --locked` that runs first, with a network, in a cargo home
+  inside the verify scratch, so the gate mounts no `~/.cargo` from the host. Before the fetch gets its network the
+  suite refuses a tree that carries a `.cargo` file, directory or link, a `rust-toolchain` file, or a lockfile source
+  other than crates.io. That closes, for this suite, the in-tree `.cargo/config.toml` redirect that #79 measured
+  against the sysknife suite. A tree whose `rust-version` differs from the image's toolchain is refused as
+  `required tool is missing`, the gate's own environment. The suite does not call `scripts/rust-gate.sh`;
+  `docs/verifying.md` gives the reason and lists what the suite claims and what it leaves out. `maintainer-doctor`
+  already ties a `localhost/` image to its `Containerfile` by recipe fingerprint, and the new part
+  `tests/suites/15-magent-rust-suite.sh` holds that for this image in each state it can be in.
 
 ### Fixed
 

@@ -138,6 +138,45 @@ The suite also covers the five repository checks (`scripts/check_claims.sh`,
 `evals/run-evals.sh` and `tests/containment-probe.sh`), because the
 `checks-*.sh` cases run them.
 
+The magent profile also has a `rust` suite for the Cargo workspace under `rust/`. Its
+filter is one test name fragment, as `cargo test` takes it. The clean run is
+`cargo test --offline --locked --workspace <filter>` with no network, in the image
+`rust.Containerfile` builds: the toolchain that `rust/Cargo.toml` names as
+`rust-version`, plus git, python3 and procps, which the workspace's tests start.
+Mutations go to `*.rs`. The suite refuses a tree whose `rust-version` differs from
+the image's toolchain with `required tool is missing`, which the gate reads as its
+own environment, so a toolchain bump needs the recipe change and a rebuilt image
+first.
+
+The offline run needs the crates `rust/Cargo.lock` names, so the gate first runs
+`cargo fetch --locked` in a container that has a network and compiles nothing.
+Cargo's home in both containers is a scratch directory outside the tree, and the
+gate mounts no `~/.cargo` from the host. Before the fetch gets its network, the
+suite refuses a tree that carries a `.cargo` (file, directory or link) or a
+`rust-toolchain` file, and a lockfile that names a source other than crates.io.
+Cargo reads `config.toml` and the older `config` from a `.cargo` directory, and
+`[source.crates-io] replace-with` there sends the download to a host the pull
+request chose while `Cargo.lock` stays untouched (#79).
+
+The suite claims what `cargo test` compiles or opens under `rust/`: sources, test
+files, manifests, `Cargo.lock` and the golden and fixture files. It leaves out
+`rust/README.md` (the docs suite covers it), `clippy.toml`, `rustfmt.toml`,
+`rust/scripts/` and the shell and Python scripts beside the tests, because no test
+runs them. It does not call `scripts/rust-gate.sh`. A receipt answers one
+question: does one test pass, and then fail under one mutation. The gate's
+rustfmt and clippy steps would fail a mutated run for a moved line break or a new
+warning, and that failure would read as a bite. CI runs the whole gate on every
+pull request, and a receipt from this suite says nothing about the steps of the
+gate beyond the tests.
+
+The suite has two limits. A mutation that stops the tree compiling fails the
+mutated run as a failing test does, in this suite and in the sysknife `rust`
+suite; the receipt's `observed_failure` then holds the compiler's `error[E...]`
+line, and a reviewer should read it. And `rust/*` is not in the magent profile's
+`PROD_GLOBS`, so a Rust-only receipt does not require the mutation to land in a
+file the pull request changed, and a push to `rust/` after the receipt does not
+invalidate it.
+
 The mojo-dllm profile has three suites, each in an image built from the
 recipe beside it; `maintainer-doctor` prints the build when an image is missing.
 
