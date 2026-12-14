@@ -283,6 +283,10 @@ queue_settings() {  # $1 = pr; sets QUEUE_POLL and QUEUE_WAIT
             ''|*[!0-9]*) die "$name is '${!name:-}', not a whole number of seconds, so I will not enqueue #$1" ;;
         esac
     done
+    # A poll of 0 makes the wait read the pull request in a tight loop, so it is refused as well.
+    if [ "$((10#$MERGE_QUEUE_POLL_SECONDS))" -lt 1 ]; then
+        die "MERGE_QUEUE_POLL_SECONDS must be at least 1, got $MERGE_QUEUE_POLL_SECONDS, so I will not enqueue #$1"
+    fi
     QUEUE_POLL="$MERGE_QUEUE_POLL_SECONDS"
     QUEUE_WAIT="$MERGE_QUEUE_WAIT_SECONDS"
 }

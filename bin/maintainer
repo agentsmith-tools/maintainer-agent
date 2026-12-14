@@ -2951,7 +2951,14 @@ def _lease_window(verb: str, rest: list[str]) -> int:
         else:
             note = rest[i + 1]
         i += 2
-    return _lease_take([WINDOW], ttl if ttl is not None else _tunable_int("MERGE_WINDOW_TTL_SECONDS"), note)
+    if ttl is None:
+        # The default path skips _lease_seconds, so it needs the same floor: a window written with
+        # a TTL of 0 or below has already expired, and a second actor would take it over at once.
+        ttl = _tunable_int("MERGE_WINDOW_TTL_SECONDS")
+        if ttl < 1:
+            raise SystemExit(f"maintainer: MERGE_WINDOW_TTL_SECONDS must be at least 1, got {ttl}. "
+                             f"Fix MAINTAINER_MERGE_WINDOW_TTL_SECONDS or MERGE_WINDOW_TTL_SECONDS in profile.env.")
+    return _lease_take([WINDOW], ttl, note)
 
 
 def _lease_check(pr: str) -> int:
