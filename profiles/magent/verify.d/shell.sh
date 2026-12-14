@@ -17,6 +17,11 @@ suite_covers() {
 # the first attempt used -slim and eight cases failed on missing binaries.
 suite_image() { printf 'docker.io/library/python:3.12'; }
 
+# The suite runs run.sh, which refuses to start below MIN_FREE_GIB (10) free on /tmp. The
+# container's /tmp is this tmpfs, so the default 256m failed 38 cases on the floor alone
+# (issue #393). 16g leaves room for the floor and the fixtures above it.
+suite_tmpfs() { printf '16g'; }
+
 # What that image has to contain. maintainer-doctor runs the image and checks
 # each of these resolves, because nothing else ties the image to what the suite
 # runs inside it. sysknife's shell suite sat in bash:5 with no python3; when
