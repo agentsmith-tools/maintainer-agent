@@ -84,6 +84,7 @@ cz_wait_gate_end() {
 cz_expect_status() { [ -z "$STATUS" ] || cz_check "how the gate ended" "$CZ_GATE_RC" "$STATUS"; }
 
 cz_scratch_left() { find "$CZ_STATE/verify-work" -mindepth 1 2>/dev/null | wc -l | tr -d ' '; }
+cz_attempts_left() { find "$CZ_STATE/verify-attempts" -mindepth 1 2>/dev/null | wc -l | tr -d ' '; }
 
 # --- merge: the window the gate took goes back --------------------------------------------
 
@@ -143,6 +144,11 @@ case_verify_signalled() {
     kill -"$SIGNAL" "$CZ_GATE_PID"
     cz_wait_gate_end
     cz_check "scratch entries under verify-work after the gate ended" "$(cz_scratch_left)" "0"
+    # No verdict was reached, so no attempt is recorded: a record written by a killed run would end the
+    # retry of a pull request held for a gate fault. A SIGINT that names the bash gate alone does not end
+    # it (see the merge cases): it goes on to a verdict, which is then a record to keep, so only a gate
+    # the signal ended is held to this.
+    [ -z "$STATUS" ] || cz_check "attempt records after the gate ended" "$(cz_attempts_left)" "0"
     cz_expect_status
 }
 for SIGNAL in TERM:143 INT: HUP:129; do
@@ -156,8 +162,9 @@ case_verify_timeout() {
     cz_wait_hung || return 0
     cz_wait_gate_end
     cz_check "scratch entries under verify-work after timeout ended the gate" "$(cz_scratch_left)" "0"
+    cz_check "attempt records after timeout ended the gate" "$(cz_attempts_left)" "0"
     cz_check "how timeout ended" "$CZ_GATE_RC" "124"
 }
-cz_case "verify: a gate that timeout ends removes the scratch directory" case_verify_timeout
+cz_case "verify: a gate that timeout ends removes the scratch directory and records no attempt" case_verify_timeout
 
 cz_finish

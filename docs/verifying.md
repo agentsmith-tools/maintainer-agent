@@ -229,6 +229,39 @@ state is neither `BEHIND` nor `UNKNOWN`. The update starts the required checks
 again; `merge` refuses until they pass. A fork whose author has not allowed
 maintainer edits exits 3, and the author presses the button.
 
+## A pull request the gate could not verify: verified again when the gate changes
+
+A verify can stop for a reason that is the gate's and not the pull request's: the container was killed, a tool the
+suite needs is missing, the dependency fetch failed, or the profile has no suite for the files. The pull request
+then has no receipt, nothing in its own text says why, and nothing changes for it until its head moves. A review run
+used to skip it for that reason, so a fix of the gate never reached the pull request it had held.
+
+Each `maintainer-merge verify` that reaches a verdict now writes `verify-attempts/<pr>.json` in the state directory,
+through `maintainer attempts record`. It holds the head that was verified, the class of the ending (`pass`, `env`,
+`no-suite` or `fail`), the fingerprint of the gate that ran, and the time. A run that a signal ended in the middle of
+a container reached no verdict and writes nothing. The fingerprint is one hash of the deployed build: the version and
+commit in `VERSION`, the hash of `RUST_STAMP`, and each `verify.d/*.Containerfile` recipe. It leaves out when and from
+where the build was installed, so a reinstall of the same tree repeats nothing.
+
+`maintainer attempts retry` is the first question of a review run. It lists a pull request for verification when the
+record is for the head it has now, the class is `env` or `no-suite`, and the fingerprint is not the gate's now. The
+review prompts skip a pull request whose head they already reviewed, unless this command lists a `verify` line for it.
+The repeat writes its own record with the new fingerprint, so a pull request that fails the same way under the same gate
+is not listed again, and a `pass` or a `fail` is never listed: the first has a receipt, and the second is a verdict about
+the change that only a new head can alter.
+
+A `BEHIND` pull request is brought up to date through `maintainer-merge update` when this account's last review is of
+the head it has now and is `APPROVED` or `COMMENTED`. A last review of `CHANGES_REQUESTED` is a blocking item, and so
+is a review of an older head or none at all. `update` keeps every condition it has (an approval at the head, a fresh
+receipt, the merge window, the lease). The new head has no receipt, so the record says `behind` and the next `retry`
+lists that head to be verified. A refusal by the gate is printed with its reason and the pull request is left as it
+was.
+
+When a repeat ends in another class than the attempt before it, `maintainer attempts settle` posts one comment on the
+pull request: which fault was fixed, in which version, and the result at the head. It carries a marker, so it is
+posted once, and it is not posted when the outcome is the same. The record grants no authority: `merge` reads receipts
+and reviews, never this file.
+
 ## Before the checks run: approving a fork's workflow runs
 
 GitHub holds the workflow runs of a first-time contributor's fork pull request at

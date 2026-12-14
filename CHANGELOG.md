@@ -40,6 +40,21 @@ middle digit.
   `docs/verifying.md` gives the reason and lists what the suite claims and what it leaves out. `maintainer-doctor`
   already ties a `localhost/` image to its `Containerfile` by recipe fingerprint, and the new part
   `tests/suites/15-magent-rust-suite.sh` holds that for this image in each state it can be in.
+- **A pull request held for a fault of the gate is verified again when the gate changes, and a `BEHIND` one is
+  updated (#416).** A review run skips a pull request whose head it already reviewed, so a pull request whose
+  verify stopped on the gate's own fault (a killed container, a missing tool, a failed fetch, no suite for the
+  change) stayed held for as long as its head did not move, even after the gate was fixed. Every `verify` that
+  reaches a verdict now writes `verify-attempts/<pr>.json` through the new `maintainer attempts record`, with the
+  head, a class (`pass`, `env`, `no-suite` or `fail`), the fingerprint of the gate and the time. The fingerprint
+  hashes the `VERSION` version and commit, `RUST_STAMP` and each `verify.d/*.Containerfile`, and leaves out when
+  and from where the build was installed. `maintainer attempts retry` lists a `verify` line for a record that is
+  for the head the pull request has now, is `env` or `no-suite`, and was written under another fingerprint. A
+  repeat writes its own record with the new fingerprint, so one attempt per head and gate is the bound, and a
+  `pass` or a `fail` is never repeated. The same command updates a `BEHIND` pull request through
+  `maintainer-merge update` when this account's last review is of the head it has and has no blocking item, under
+  that verb's own conditions, and `settle` posts one comment when a repeat ended differently from the attempt
+  before it: the fault that was fixed, the version and the result at the head. All four review prompts skip a
+  reviewed head unless `retry` lists it. The Rust gate records the same classes through the same helper verb.
 
 ### Fixed
 

@@ -6,8 +6,8 @@
 
 use crate::engine::{Dirs, Gate, Printed, R, die};
 use crate::{
-    Action, CommitId, Exit, HeadArg, LockError, LockKind, PrNumber, Progress, VerifyRefusal,
-    failing_block, first_failure_line, looks_environmental, looks_killed,
+    Action, AttemptClass, CommitId, Exit, HeadArg, LockError, LockKind, PROGRAM, PrNumber,
+    Progress, VerifyRefusal, failing_block, first_failure_line, looks_environmental, looks_killed,
 };
 use mx_core::{Fact, NonEmpty};
 use mx_ports::Fs;
@@ -16,8 +16,8 @@ use mx_sandbox::{
     ContainedTree, ContainerInputs, ContainerSpec, ExtraArgs, LimitSource, Limits, SandboxError,
     SedExpression, Timeout,
 };
-use mx_suite::{LimitKey, ProdGlobs, Runtime, SuiteName, TestFilter};
-use std::cell::RefCell;
+use mx_suite::{LimitKey, ProdGlobs, Runtime, SuiteError, SuiteName, TestFilter};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -56,6 +56,26 @@ impl Drop for Scratch<'_> {
     }
 }
 
+/// How this verify ended and at which commit, for `maintainer attempts record` (bash `ATTEMPT_CLASS`
+/// and `ATTEMPT_HEAD`). The class is set where a verdict is given and nowhere earlier, so a run that
+/// ends without a verdict (a signal in the middle of a container, a refusal before the run began)
+/// records nothing. The head is a full commit id or nothing: an abbreviation could name another commit.
+#[derive(Default)]
+struct Attempt {
+    class: Cell<Option<AttemptClass>>,
+    head: RefCell<Option<CommitId>>,
+}
+
+impl Attempt {
+    fn ended(&self, class: AttemptClass) {
+        self.class.set(Some(class));
+    }
+
+    fn at(&self, head: &CommitId) {
+        *self.head.borrow_mut() = Some(head.clone());
+    }
+}
+
 /// The last `n` lines of `text`, as `tail -n` prints them.
 pub(crate) fn tail(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
@@ -82,14 +102,32 @@ impl Gate<'_> {
     ) -> R<Printed> {
         let mut notes = String::new();
         let scratch = Scratch { dirs: self.p.dirs, paths: RefCell::new(Vec::new()) };
-        let outcome =
-            self.verify_inner(part, pr, sha, filter, mutation, named, &scratch, &mut notes);
+        let attempt = Attempt::default();
+        let outcome = self
+            .verify_inner(part, pr, sha, filter, mutation, named, &scratch, &attempt, &mut notes);
+        let unrecorded = self.record_attempt(pr, &attempt);
         match outcome {
-            Ok(()) => Ok(Printed { stdout: Vec::new(), stderr: notes }),
+            Ok(()) => Ok(Printed { stdout: Vec::new(), stderr: notes + &unrecorded }),
             Err(mut exit) => {
                 exit.stderr.insert_str(0, &notes);
+                exit.stderr.push_str(&unrecorded);
                 Err(exit)
             }
+        }
+    }
+
+    /// bash `attempt_flush`: hands the helper how this verify ended. A record that cannot be written
+    /// is said and never swallowed, because the retry rule reads it; the verdict stands either way.
+    fn record_attempt(&self, pr: &PrNumber, attempt: &Attempt) -> String {
+        let (Some(class), Some(head)) = (attempt.class.get(), attempt.head.borrow().clone()) else {
+            return String::new();
+        };
+        match self.p.helper.attempt_record(pr, &head, class) {
+            Ok(()) => String::new(),
+            Err(_) => format!(
+                "{PROGRAM}: could not record this attempt of #{pr} ({}), so a fix of the gate will not repeat it\n",
+                class.as_str()
+            ),
         }
     }
 
@@ -107,10 +145,14 @@ impl Gate<'_> {
         mutation: &SedExpression,
         named: Option<&SuiteName>,
         scratch: &Scratch<'_>,
+        attempt: &Attempt,
         notes: &mut String,
     ) -> R<()> {
         let refuse = |r: VerifyRefusal| Exit::from(&r);
         self.lease_gate(pr, Action::Verify)?;
+        if let Ok(full) = CommitId::parse_full(sha.as_str()) {
+            attempt.at(&full);
+        }
         let runtime =
             self.p.runtime.runtime().ok_or_else(|| refuse(VerifyRefusal::NoContainerRuntime))?;
         // `docker run` has no `--timeout`, and the bash passes it: a docker run failed at the
@@ -142,12 +184,21 @@ impl Gate<'_> {
         // The first thing that needs a suite: after the lock and the changed files, which the
         // bash cases pin as the refusals that come first.
         if !self.cfg.has_suite_host {
+            attempt.ended(AttemptClass::NoSuite);
             return Err(die(crate::NO_SUITE_HOST));
         }
+        // A directory of suites that is not there is the profile's gap, which a new gate or profile
+        // cures; any other refusal to name or load a suite is the caller's.
+        let no_suite_dir = |e: SuiteError| {
+            if e == SuiteError::NoSuiteDir {
+                attempt.ended(AttemptClass::NoSuite);
+            }
+            die(&e.to_string())
+        };
 
         let suite_name = if part {
             let Some(named) = named else {
-                let listed = self.p.suites.names().map_err(|e| die(&e.to_string()))?;
+                let listed = self.p.suites.names().map_err(no_suite_dir)?;
                 let suites: String = listed.iter().fold(String::new(), |mut all, n| {
                     all.push_str(n.as_str());
                     all.push(' ');
@@ -155,7 +206,7 @@ impl Gate<'_> {
                 });
                 return Err(refuse(VerifyRefusal::PartNeedsSuiteNamed { pr: pr.clone(), suites }));
             };
-            let suite = self.p.suites.load(named).map_err(|e| die(&e.to_string()))?;
+            let suite = self.p.suites.load(named).map_err(no_suite_dir)?;
             let mut covered_any = false;
             for path in changed.iter().filter(|p| globs.matches(p)) {
                 if suite.covers(path).map_err(|e| die(&e.to_string()))? {
@@ -171,11 +222,10 @@ impl Gate<'_> {
             }
             named.clone()
         } else {
-            let picked = self
-                .p
-                .selector
-                .pick_suite(globs, named, &changed)
-                .map_err(|e| die(&e.to_string()))?;
+            let picked = self.p.selector.pick_suite(globs, named, &changed).map_err(|e| {
+                attempt.ended(AttemptClass::NoSuite);
+                die(&e.to_string())
+            })?;
             notes.push_str(&picked.notes);
             picked.suite
         };
@@ -241,6 +291,8 @@ impl Gate<'_> {
                 return Err(exit);
             }
         };
+        // The head is read from the repository now, so a record names the commit that was verified.
+        attempt.at(&real_head);
         let escapes = self.p.sandbox.tree_escapes(&extracted).map_err(|e| die(&e.to_string()))?;
         let tree: ContainedTree = ContainedTree::check(extracted, escapes)
             .map_err(|escaping| die(&escaping.message(pr.as_arg())))?;
@@ -290,6 +342,7 @@ impl Gate<'_> {
                 .run_container(&run, &log)
                 .map_or(125, mx_sandbox::ContainerExit::code);
             if code != 0 {
+                attempt.ended(AttemptClass::Env);
                 let work_tail = tail(&log_text(self.p.fs, &log), 5);
                 return Err(refuse(VerifyRefusal::PrefetchFailed { work_tail }));
             }
@@ -306,12 +359,14 @@ impl Gate<'_> {
         if clean_rc != 0 {
             let text = log_text(self.p.fs, &clean_log);
             if looks_killed(clean_rc) {
+                attempt.ended(AttemptClass::Env);
                 return Err(refuse(VerifyRefusal::CleanRunKilled {
                     clean_rc: clean_rc.to_string(),
                     pr: pr.clone(),
                 }));
             }
             if let Some(env_hit) = looks_environmental(&text) {
+                attempt.ended(AttemptClass::Env);
                 return Err(refuse(VerifyRefusal::FailedOnSuiteEnvironment {
                     env_hit,
                     failing: failing_block(&text),
@@ -319,6 +374,9 @@ impl Gate<'_> {
                     pr: pr.clone(),
                 }));
             }
+            // 125 is the container runtime's own failure to run the image at all: this host, not the
+            // pull request.
+            attempt.ended(if clean_rc == 125 { AttemptClass::Env } else { AttemptClass::Fail });
             return Err(refuse(VerifyRefusal::DoesNotPassUnmutated {
                 clean_rc: clean_rc.to_string(),
                 failing: failing_block(&text),
@@ -328,6 +386,7 @@ impl Gate<'_> {
 
         let ran = suite.ran(&clean_log).unwrap_or(0);
         if ran < 1 {
+            attempt.ended(AttemptClass::Fail);
             return Err(refuse(VerifyRefusal::NoEvidenceItRan {
                 filter: filter.as_str().to_string(),
                 clean_log_tail: tail(&log_text(self.p.fs, &clean_log), 3),
@@ -343,9 +402,13 @@ impl Gate<'_> {
         let mutated = match self.p.sandbox.apply_mutation(&tree, &globs_of_suite, mutation) {
             Ok(mutated) => mutated,
             Err(SandboxError::NothingChanged { globs }) => {
+                attempt.ended(AttemptClass::Fail);
                 return Err(die(&mx_sandbox::NothingChanged { globs }.message(pr.as_arg())));
             }
-            Err(error) => return Err(die(&error.to_string())),
+            Err(error) => {
+                attempt.ended(AttemptClass::Fail);
+                return Err(die(&error.to_string()));
+            }
         };
         let mutated_paths = mutated.paths();
 
@@ -355,6 +418,7 @@ impl Gate<'_> {
         let hit_changed =
             mutated_paths.iter().any(|p| globs.matches(p) && changed_prod.contains(&p));
         if diff_has_prod && !hit_prod {
+            attempt.ended(AttemptClass::Fail);
             return Err(refuse(VerifyRefusal::LandedOutsideProduction {
                 mutated: mutated_paths.join("\n"),
                 prod_globs: globs.as_slice().join(" "),
@@ -362,6 +426,7 @@ impl Gate<'_> {
             }));
         }
         if diff_has_prod && !hit_changed {
+            attempt.ended(AttemptClass::Fail);
             return Err(refuse(VerifyRefusal::LandedOnUnchangedProduction {
                 mutated: mutated_paths.join("\n"),
                 changed_prod: changed_prod
@@ -375,13 +440,19 @@ impl Gate<'_> {
 
         let mut_rc = self.run_container(&tree, &run_spec, &mut_log)?;
         if mut_rc == 0 {
+            attempt.ended(AttemptClass::Fail);
             return Err(refuse(VerifyRefusal::GuardDoesNotBite {
                 filter: filter.as_str().to_string(),
             }));
         }
         if looks_killed(mut_rc) {
+            attempt.ended(AttemptClass::Env);
             return Err(refuse(VerifyRefusal::MutatedRunKilled { mut_rc: mut_rc.to_string() }));
         }
+
+        // The proof held. What can still stop the receipt is the gate's own: a missing key, a state
+        // directory it cannot write, a receipt it cannot trust.
+        attempt.ended(AttemptClass::Env);
 
         drop(self.p.dirs.make_dir(&receipts));
         let key = self.key()?;
@@ -429,6 +500,7 @@ impl Gate<'_> {
         );
         mx_receipt::write(self.p.fs, &path, &receipt.sign(&key))
             .map_err(|e| die(&e.to_string()))?;
+        attempt.ended(AttemptClass::Pass);
         self.p.say.say(&Progress::ObservedReceiptRecorded {
             pr: pr.clone(),
             real_head_8: real_head.short().to_string(),

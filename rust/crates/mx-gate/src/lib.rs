@@ -120,8 +120,8 @@ pub use facts::{
 };
 pub use gh::{FakeGh, GhCall, GhFailure, GhPort, Review, UpdateFacts};
 pub use helper::{
-    FakeHelper, Helper, HelperCall, HelperMissing, HoldersFailure, LeaseAnswer, LeaseFree,
-    WindowOpen, WindowReleaseFailed, WindowTake,
+    AttemptClass, AttemptNotRecorded, FakeHelper, Helper, HelperCall, HelperMissing,
+    HoldersFailure, LeaseAnswer, LeaseFree, WindowOpen, WindowReleaseFailed, WindowTake,
 };
 pub use identity::{Confirmed, FakeIdentity, IdentityCall, IdentityPort, WhoAmI};
 pub use ids::{

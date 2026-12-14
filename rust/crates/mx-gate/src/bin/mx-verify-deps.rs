@@ -10,8 +10,9 @@ use mx_gate::deps::{
     DepsPorts, ProcGh, RealClassifier, RealNet, RealWholeFile, ScriptPaths, Wiring, run,
 };
 use mx_gate::{
-    Command, Exit, Helper, HelperMissing, HoldersFailure, IssueNumber, LeaseAnswer, PrNumber,
-    Progress, Say, WindowReleaseFailed, WindowTake, parse_command,
+    AttemptClass, AttemptNotRecorded, Command, CommitId, Exit, Helper, HelperMissing,
+    HoldersFailure, IssueNumber, LeaseAnswer, PrNumber, Progress, Say, WindowReleaseFailed,
+    WindowTake, parse_command,
 };
 use mx_ports::{Fs, FsError, Proc, ProcError, ProcExit, ProcSpec, RealProc};
 use mx_receipt::{Stamp, iso_with_offset};
@@ -175,6 +176,16 @@ impl Helper for LeaseHelper<'_> {
 
     fn holders(&self, _issue: IssueNumber) -> Result<Vec<String>, HoldersFailure> {
         Err(HoldersFailure::HelperMissing)
+    }
+
+    // `verify-deps` proves no guard and writes no receipt, so it has no attempt to record.
+    fn attempt_record(
+        &self,
+        _pr: &PrNumber,
+        _head: &CommitId,
+        _class: AttemptClass,
+    ) -> Result<(), AttemptNotRecorded> {
+        Err(AttemptNotRecorded { output: "mx-verify-deps records no verify attempt".into() })
     }
 }
 

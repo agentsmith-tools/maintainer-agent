@@ -579,6 +579,8 @@ CONTROLS = (
     ("maintainer file-issue --title t --body-file b --fingerprint f", True),
     ("maintainer audit", True),
     ("maintainer lease check 5", True),
+    ("maintainer attempts retry", True),
+    ("maintainer attempts settle", True),
     ("maintainer deps rebase 5", True),
     ("maintainer deps recreate 5", True),
     ("maintainer-repo release-check", False),

@@ -6,11 +6,24 @@ start in), push account `vladimirrott`.
 
 1. Take every open PR, oldest first, except Dependabot's: the section below drives
    those. Skip any whose head SHA you already reviewed
-   (the context block says which moved). Re-pin the SHA and name it in the review.
+   (the context block says which moved), unless `maintainer attempts retry` lists a `verify`
+   line for it. Re-pin the SHA and name it in the review.
    Run `maintainer lease check <pr>` first and skip a PR it reports as leased,
    saying so in the report.
    `maintainer reviewed <pr>` lists what this account already said at the head now,
    and the lease; use it instead of a hand-built loop over reviews and comments.
+   Run `maintainer attempts retry` once, before the first PR. It prints
+   `verify #<pr> <head> (<why>)` for each open PR whose last verify of that head stopped
+   on a fault of the gate (a killed container, a missing tool, a failed fetch, no suite
+   for the change) when the gate has changed since, and for each one it just brought up
+   to date: it updates a BEHIND PR that has no blocking item through
+   `maintainer-merge update`, under that verb's own conditions, and says what the gate
+   refused. Verify each listed head again the usual way and approve it under the usual
+   rule. A PR whose last verify ended on a verdict about the change (its test fails, its
+   guard does not bite, or it passed) is never listed: the head has to move first. When
+   the run ends, `maintainer attempts settle` posts the one comment that says which fault
+   was fixed, in which version, and the result at the head. It posts nothing when the
+   repeat ended the way the first attempt did.
 2. Run the gates its change class requires, copying the commands from
    `.github/workflows/ci.yml` rather than from memory. Use podman on a free port
    for anything Postgres, and confirm the run prints `running N tests` with N > 0.

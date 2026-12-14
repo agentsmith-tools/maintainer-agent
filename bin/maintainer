@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -63,8 +64,9 @@ def _resolve_profile() -> str:
 _HELP = sys.argv[1:2] in (["--help"], ["-h"], ["help"])
 # `lease` needs a state directory and nothing else of a profile. When the caller
 # names the directory itself (maintainer-merge always does) there is no project
-# to guess, so it works with several profiles deployed and none chosen.
-_NO_PROFILE = _HELP or (sys.argv[1:2] in (["lease"], ["run-lease"])
+# to guess, so it works with several profiles deployed and none chosen. So does
+# `attempts record`, which the gate calls the same way when a verify ends.
+_NO_PROFILE = _HELP or ((sys.argv[1:2] in (["lease"], ["run-lease"]) or sys.argv[1:3] == ["attempts", "record"])
                         and bool(os.environ.get("MAINTAINER_STATE"))
                         and not os.environ.get("MAINTAINER_PROFILE"))
 PROFILE = "" if _NO_PROFILE else _resolve_profile()
@@ -4758,6 +4760,334 @@ class _Usage(Exception):
     """Raised by a handler whose arguments do not fit, so main() prints the usage."""
 
 
+# --- Verify attempts: a pull request held for a gate fault is verified again when the gate changes ---
+# On 2026-12-10 and 2026-12-11 the reviews of #391, #403 and #406 said "nothing blocks this" and held
+# the approval because the verify gate failed on its own environment (#392, #393). Both faults were fixed
+# on main, the heads did not move, and the review prompt said a pull request whose head had not moved
+# gets nothing. So a fault of the gate turned into a permanent wait, and no author was told.
+#
+# `maintainer-merge verify` ends in one of a few classes and hands it to `attempts record`, which keeps
+# the last one per pull request under verify-attempts/<pr>.json:
+#
+#   pass       a receipt was earned at this head
+#   env        the gate's own environment failed: a missing tool, a killed container, a prefetch
+#   no-suite   no suite of the profile covers the changed paths
+#   fail       the suite ran and the pull request did not pass it (or the proof asked for was refused)
+#   behind     this head was made by `retry`'s update of a BEHIND pull request and is not verified yet
+#
+# `retry` is what the review run asks first. A pull request at an unchanged head is verified again when
+# its last attempt was env or no-suite and the gate fingerprint (the build, the Rust stamp, the recipes
+# of the verify images) is not the one the attempt ran under. A record carries the fingerprint of the
+# attempt that wrote it, so a repeat that ends the same way is the last one for that head and gate: the
+# bound on the retry is the comparison itself. Nothing here merges, approves or posts a review: the
+# verify, the update and the comment are what the runner already does, under the same refusals.
+ATTEMPTS = ROOT / "verify-attempts"
+ATTEMPT_CLASSES = ("pass", "env", "no-suite", "fail", "behind")
+ATTEMPT_FAULTS = ("env", "no-suite")          # the classes a gate fix can cure
+_ATTEMPT_PR = re.compile(r"[1-9][0-9]*")
+_ATTEMPT_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,39}")
+_ATTEMPT_MARK = "<!-- maintainer: verify-retry v1 head={head} -->"
+_ATTEMPT_FIELDS = "number,isDraft,author,headRefOid,mergeStateStatus,reviews"
+
+
+def _gate_files() -> tuple[dict, bytes | None, list[tuple[str, bytes]]]:
+    """VERSION as a dict, the RUST_STAMP bytes (None when there is none), and the recipes.
+
+    A file that is not there is a fact. A file that is there and cannot be read is not, and the
+    fingerprint refuses instead of reading it as absent: a fingerprint that moves with a flaky read
+    would repeat an attempt for a gate that did not change.
+    """
+    share = Path.home() / ".local/share/maintainer"
+    version: dict = {}
+    try:
+        for line in (share / "VERSION").read_text().splitlines():
+            k, _, v = line.partition("=")
+            version[k.strip()] = v.strip()
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        raise SystemExit(f"maintainer: cannot read {share / 'VERSION'} ({e.strerror or e}), so the gate has no fingerprint.")
+    try:
+        stamp: bytes | None = (share / "RUST_STAMP").read_bytes()
+    except FileNotFoundError:
+        stamp = None
+    except OSError as e:
+        raise SystemExit(f"maintainer: cannot read {share / 'RUST_STAMP'} ({e.strerror or e}), so the gate has no fingerprint.")
+    # The folder `maintainer-merge verify` takes its suites from, found in its order.
+    here = Path(os.path.realpath(__file__)).parent.parent
+    candidates = []
+    if os.environ.get("PROFILE_DIR"):
+        candidates.append(Path(os.environ["PROFILE_DIR"]) / "verify.d")
+    if PROFILE:
+        candidates += [share / "profiles" / PROFILE / "verify.d", here / "profiles" / PROFILE / "verify.d"]
+    recipes: list[tuple[str, bytes]] = []
+    for d in candidates:
+        if not d.is_dir():
+            continue
+        try:
+            recipes = [(f.name, f.read_bytes()) for f in sorted(d.glob("*.Containerfile"))]
+        except OSError as e:
+            raise SystemExit(f"maintainer: cannot read the recipes in {d} ({e.strerror or e}), so the gate has no fingerprint.")
+        break
+    return version, stamp, recipes
+
+
+def _gate_fp() -> str:
+    """One hash of what the gate is: the build, the Rust stamp, and each verify image's recipe.
+
+    `installed_at` and `installed_from` are left out on purpose: a reinstall of the same tree says
+    when and where, and a repeat of every held pull request on each of them would be a retry loop.
+    """
+    version, stamp, recipes = _gate_files()
+    parts = [f"version={version.get('version', 'unstamped')}", f"commit={version.get('commit', '?')}",
+             "rust_stamp=" + (hashlib.sha256(stamp).hexdigest() if stamp is not None else "none")]
+    parts += [f"recipe {name}={hashlib.sha256(data).hexdigest()}" for name, data in recipes]
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
+def _attempt_read(pr: str) -> dict | None:
+    """The record of a pull request, None when it has none, `_Unreadable` when it cannot be trusted."""
+    f = ATTEMPTS / f"{pr}.json"
+    try:
+        text = f.read_text()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise _Unreadable(e.strerror or str(e))
+    try:
+        rec = json.loads(text)
+    except ValueError:
+        raise _Unreadable("it is not JSON")
+    if not isinstance(rec, dict) or rec.get("class") not in ATTEMPT_CLASSES \
+            or not _LAND_SHA.fullmatch(str(rec.get("head") or "")):
+        raise _Unreadable("its class or head is not one this build writes")
+    return rec
+
+
+def _attempt_write(pr: str, rec: dict) -> None:
+    """Replace the record whole: a reader sees the old one or the new one, never half of either."""
+    ATTEMPTS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = ATTEMPTS / f".{pr}.json.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w") as out:
+            out.write(json.dumps(rec, indent=2) + "\n")
+        os.replace(tmp, ATTEMPTS / f"{pr}.json")
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _attempt_record(pr: str, head: str, cls: str) -> None:
+    """Write what one verify ended in. The only inputs are a number, a commit and one of four words."""
+    if not _ATTEMPT_PR.fullmatch(pr):
+        raise SystemExit(f"maintainer attempts record: {pr!r} is not a pull request number")
+    if not _LAND_SHA.fullmatch(head):
+        raise SystemExit(f"maintainer attempts record: {head!r} is not a 40-hex commit")
+    # `behind` is what `retry` writes after an update, and a verify never ends in it.
+    ended = tuple(c for c in ATTEMPT_CLASSES if c != "behind")
+    if cls not in ended:
+        raise SystemExit(f"maintainer attempts record: {cls!r} is not one of {', '.join(ended)}")
+    try:
+        prior = _attempt_read(pr)
+    except _Unreadable:
+        prior = None                      # a record nobody can read is replaced, not kept
+    rec = {"pr": int(pr), "head": head, "class": cls, "gate_fp": _gate_fp(),
+           "at": datetime.now().astimezone().isoformat(timespec="seconds")}
+    if prior is not None and prior["head"] == head:
+        rec["was"] = prior["class"]       # what the attempt before this one, at this head, ended in
+    _attempt_write(pr, rec)
+    print(f"recorded #{pr} {cls} at {head[:8]}")
+
+
+def _attempt_version() -> str:
+    version, _, _ = _gate_files()
+    v = version.get("version", "")
+    return v if _ATTEMPT_VERSION.fullmatch(v) else "this build"
+
+
+_ATTEMPT_FAULT_TEXT = {
+    "env": "the container that runs the suite failed",
+    "no-suite": "no suite of mine covered the files you changed",
+}
+_ATTEMPT_RESULT_TEXT = {
+    "pass": "It passes now, and a receipt is on record for this head. You need to do nothing.",
+    "fail": "It got further this time. The suite ran, and I will report what it found in my next review.",
+    "env": "It now stops for a different reason on my side: the container that runs the suite failed.",
+    "no-suite": "It now stops for a different reason on my side: no suite of mine covers the files you changed.",
+}
+
+
+def _attempt_comment(rec: dict) -> str:
+    """The one comment, built from fixed words, a class, a version and a head, and nothing else."""
+    return (f"The first verification of this pull request stopped on my side ({_ATTEMPT_FAULT_TEXT[rec['was']]}). "
+            f"I fixed that in {_attempt_version()} and ran it again at "
+            f"{rec['head'][:8]}. {_ATTEMPT_RESULT_TEXT[rec['class']]}\n\n"
+            + _ATTEMPT_MARK.format(head=rec["head"]) + "\n")
+
+
+def _attempt_owes_comment(rec: dict) -> bool:
+    return (not rec.get("told") and rec.get("was") in ATTEMPT_FAULTS
+            and rec["class"] in _ATTEMPT_RESULT_TEXT and rec["class"] != rec["was"])
+
+
+def _attempts_settle(rows: list, only: str | None, post: bool, me: str) -> list[str]:
+    """Say, once, that a repeat attempt changed the outcome. Returns the lines to print."""
+    out = []
+    for row in sorted(rows, key=lambda r: r["number"]):
+        pr = str(row["number"])
+        if only is not None and pr != only:
+            continue
+        try:
+            rec = _attempt_read(pr)
+        except _Unreadable:
+            continue                      # `retry` names an unreadable record; settle has nothing to say
+        if rec is None or not _attempt_owes_comment(rec) or rec["head"] != row.get("headRefOid"):
+            continue
+        mark = _ATTEMPT_MARK.format(head=rec["head"])
+        try:
+            thread = _gh_lines("api", "--paginate", f"repos/{SLUG}/issues/{pr}/comments",
+                               "--jq", ".[] | {user: .user.login, body} | tojson")
+        except SystemExit:
+            out.append(f"#{pr}: cannot read the thread, so no comment is posted (it could be a second one)")
+            continue
+        said = any(_login(c.get("user")) == me and mark in str(c.get("body") or "") for c in thread)
+        if not said:
+            body = _attempt_comment(rec)
+            if not post:
+                out.append(f"#{pr}: would comment: {body.splitlines()[0]}")
+                continue
+            # -f, never -F: -F reads a value that starts with `@` as a FILE name.
+            p = _spawn(("gh", "api", "-X", "POST", f"repos/{SLUG}/issues/{pr}/comments", "-f", f"body={body}"),
+                       cwd=REPO)
+            if p.returncode != 0:
+                out.append(f"#{pr}: could not post the comment: {_land_first_line(p.stderr)}")
+                continue
+            try:
+                back = _gh_lines("api", "--paginate", f"repos/{SLUG}/issues/{pr}/comments",
+                                 "--jq", ".[] | {user: .user.login, body} | tojson")
+            except SystemExit:
+                back = []
+            if not any(_login(c.get("user")) == me and mark in str(c.get("body") or "") for c in back):
+                out.append(f"#{pr}: posted the comment and could not read it back, so I do not say it was told")
+                continue
+        if not post:
+            out.append(f"#{pr}: already told")
+            continue
+        _attempt_write(pr, dict(rec, told=True))
+        out.append(f"#{pr}: " + ("already told, noted" if said else "told the author what was fixed"))
+    return out
+
+
+def _attempt_review_clear(row: dict, me: str) -> bool:
+    """Did this account's latest review of the pull request, at the head it has now, leave nothing blocking?
+
+    COMMENTED and APPROVED say so; CHANGES_REQUESTED is a blocking item. A review of an older head
+    says nothing about the commits since, a dismissed one says nothing at all, and no review is not
+    a review with nothing in it.
+    """
+    mine = [r for r in row.get("reviews") or []
+            if _land_login(r.get("author")) == me and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "COMMENTED")]
+    if not mine:
+        return False
+    last = max(mine, key=lambda r: r.get("submittedAt") or "")
+    return last["state"] != "CHANGES_REQUESTED" and (last.get("commit") or {}).get("oid") == row.get("headRefOid")
+
+
+def _attempt_update(row: dict, me: str, post: bool, lines: list[str]) -> str | None:
+    """Update one BEHIND pull request through the gate. Returns the new head, or None when none was made."""
+    pr, old = str(row["number"]), str(row["headRefOid"])
+    rc, out, err = _land_gate("update", pr, post=False)
+    if rc != 0:
+        lines.append(f"#{pr}: not updated: {_land_first_line(err) or _land_first_line(out) or f'rc={rc}'}")
+        return None
+    if not post:
+        lines.append(f"#{pr}: would update the branch")
+        return None
+    rc, out, err = _land_gate("update", pr, post=True)
+    if rc != 0 or not re.search(rf"#{pr} updated: new head", out):
+        lines.append(f"#{pr}: update did not land (rc={rc}): {_land_first_line(err) or _land_first_line(out)}")
+        return None
+    view = gh_json("pr", "view", pr, "--repo", SLUG, "--json", "headRefOid")
+    new = str((view or {}).get("headRefOid") or "") if isinstance(view, dict) else ""
+    if not _LAND_SHA.fullmatch(new) or new == old:
+        lines.append(f"#{pr}: update did not land: GitHub still names {old[:8]} as its head")
+        return None
+    _attempt_write(pr, {"pr": int(pr), "head": new, "class": "behind", "gate_fp": _gate_fp(),
+                        "at": datetime.now().astimezone().isoformat(timespec="seconds")})
+    if _land_login(row.get("author")) != me and _land_standing_approval(row, me):
+        carried, why = _land_carry(pr, old)
+        lines.append(f"#{pr}: updated, approval carried: {why}" if carried
+                     else f"#{pr}: updated, approval NOT carried: {why}")
+    else:
+        lines.append(f"#{pr}: updated")
+    return new
+
+
+def _attempts_retry(args: list[str]) -> None:
+    if [a for a in args if a != "--dry-run"]:
+        raise _Usage
+    me = _owner()
+    if not me:
+        raise SystemExit("maintainer attempts retry: the profile names no GitHub account (GH_ACCOUNT), so I\n"
+                         "            cannot tell which reviews are mine. Nothing was done.")
+    post = "--dry-run" not in args and _setting("MAINTAINER_POST", "POST", "off").strip().lower() == "on"
+    rows = gh_list("pr", "list", "--repo", SLUG, "--state", "open", "--json", _ATTEMPT_FIELDS)
+    if rows is None:
+        print("maintainer attempts retry: could not list the open pull requests, so nothing was done.\n"
+              "            That is not the same as none.", file=sys.stderr)
+        raise SystemExit(75)
+    fp = _gate_fp()
+    lines = [f"gate {fp[:8]} ({_attempt_version()}), account {me}"]
+    lines += _attempts_settle(rows, None, post, me)
+    for row in sorted(rows, key=lambda r: r["number"]):
+        if row.get("isDraft") or (row.get("author") or {}).get("login") == DEPENDABOT_APP:
+            continue
+        pr, head = str(row["number"]), str(row.get("headRefOid") or "")
+        try:
+            rec = _attempt_read(pr)
+        except _Unreadable as e:
+            lines.append(f"#{pr}: its attempt record cannot be read ({e}), so nothing is repeated")
+            rec = None
+        here = rec is not None and rec["head"] == head
+        owes = here and rec["class"] == "behind"
+        due = here and rec["class"] in ATTEMPT_FAULTS and rec.get("gate_fp") != fp
+        new = None
+        if row.get("mergeStateStatus") == "BEHIND" and not owes and _attempt_review_clear(row, me):
+            new = _attempt_update(row, me, post, lines)
+        if new:
+            lines.append(f"verify #{pr} {new} (updated from {head[:8]}; this head is not verified yet)")
+        elif owes:
+            lines.append(f"verify #{pr} {head} (updated by me, and not verified at this head yet)")
+        elif due:
+            lines.append(f"verify #{pr} {head} (its last attempt was {rec['class']} under gate "
+                         f"{str(rec.get('gate_fp') or 'unrecorded')[:8]}; the gate is {fp[:8]} now)")
+    print("\n".join(lines))
+
+
+def cmd_attempts(args: list[str]) -> None:
+    """record (the gate's call at the end of a verify), retry (the review run's first question) or settle."""
+    sub, rest = (args[0], args[1:]) if args else ("", [])
+    if sub == "record" and len(rest) == 3:
+        _attempt_record(*rest)
+    elif sub == "retry":
+        _attempts_retry(rest)
+    elif sub == "settle" and len(rest) <= 1 and all(_ATTEMPT_PR.fullmatch(a) for a in rest):
+        me = _owner()
+        if not me:
+            raise SystemExit("maintainer attempts settle: the profile names no GitHub account (GH_ACCOUNT), so I\n"
+                             "            cannot tell which comments are mine. Nothing was done.")
+        post = _setting("MAINTAINER_POST", "POST", "off").strip().lower() == "on"
+        rows = gh_list("pr", "list", "--repo", SLUG, "--state", "open", "--json", "number,headRefOid")
+        if rows is None:
+            print("maintainer attempts settle: could not list the open pull requests, so nothing was done.",
+                  file=sys.stderr)
+            raise SystemExit(75)
+        print("\n".join(_attempts_settle(rows, rest[0] if rest else None, post, me)))
+    else:
+        raise _Usage
+
+
 def cmd_version(_args: list[str]) -> None:
     v = deployed_version()
     for k in ("version", "commit", "installed_at", "installed_from"):
@@ -4841,6 +5171,9 @@ COMMANDS = {
     "deps": Cmd("deps [pr...] | deps rebase <pr> | deps recreate <pr>",
                 "what each Dependabot pull request needs next; ask one to rebase, or to recreate after a rebase went unanswered",
                 cmd_deps),
+    "attempts": Cmd("attempts retry [--dry-run] | settle [<pr>] | record <pr> <head> <class>",
+                    "which pull requests to verify again because the gate changed, which BEHIND one to update, and the one comment when a repeat changed the outcome; `record` is the gate's own call",
+                    cmd_attempts, 1),
     "land": Cmd("land [--dry-run]", "merge what the gate accepts, update one BEHIND pull request and carry the approval",
                 cmd_land),
     "log": Cmd("log [n]", "the last n lines of the run index (default 10)",

@@ -1,11 +1,26 @@
 # Task: review every open pull request
 
 Read the context block at the end first. It lists what moved since your last
-review run. A PR whose head has not moved since you reviewed it gets nothing.
+review run. A PR whose head has not moved since you reviewed it gets nothing, unless
+`maintainer attempts retry` lists a `verify` line for it.
 Run `maintainer lease check <pr>` before you post on one, and skip a PR it
 reports as leased, saying so in the report.
 `maintainer reviewed <pr>` lists what this account already said at the head now
 and the lease, so use it instead of a hand-built loop over reviews and comments.
+
+Run `maintainer attempts retry` once, before the first PR. It prints
+`verify #<pr> <head> (<why>)` for each open PR whose last verify of that head
+stopped on a fault of the gate (a killed container, a missing tool, a failed
+fetch, no suite for the change) when the gate has changed since, and for each
+one it just brought up to date: it updates a BEHIND PR that has no blocking item
+through `maintainer-merge update`, under that verb's own conditions, and says
+what the gate refused. Verify each listed head again the usual way and approve
+it under the usual rule. A PR whose last verify ended on a verdict about the
+change (its test fails, its guard does not bite, or it passed) is never listed:
+the head has to move first. When the run ends, `maintainer attempts settle`
+posts the one comment that says which fault was fixed, in which version, and the
+result at the head. It posts nothing when the repeat ended the way the first
+attempt did.
 
 Two lines there answer different questions, and only one of them is yours.
 `main moved <old> -> <new> ... commit(s) YOU HAVE NOT REVIEWED` is the range
