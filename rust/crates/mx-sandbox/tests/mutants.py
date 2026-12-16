@@ -118,6 +118,7 @@ MUTANTS = [
  ("M89", S+"prod.rs", "        || exact(&fold(pattern, false), &text.to_ascii_lowercase())\n", "", "a lower-case match is missed"),
  ("M90", S+"prod.rs", "        || exact(&fold(pattern, true), &text.to_ascii_uppercase())", "", "an upper-case match is missed"),
  ("M60", B+"real.rs", "let mut bytes = [0_u8; 8];", "let mut bytes = [0_u8; 7];", "scratch names are 7 characters"),
+ ("M91", S+"prod.rs", "    if !pattern.is_ascii() || !text.is_ascii() {\n        return true;\n    }\n", "", "non-ASCII nocasematch folding is decided on bytes"),
 ]
 
 def sha(path):
