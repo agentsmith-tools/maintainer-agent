@@ -10,6 +10,17 @@ middle digit.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Every reader of an issue thread reads all of it (#291).** GitHub answers an issue's comments with the first 30
+  unless the caller pages, and six readers in `bin/maintainer` did not: `holders`, the ledger behind `offers` and
+  `offer`, `stale`, the idle time `claims` falls back to, and the read-backs in `offer` and `release`. An offer posted
+  as comment 31 or later was invisible to all of them, so `maintainer holders` printed nobody and `maintainer-merge`
+  went past its claim check on exactly the long threads most likely to hold an offer. A release or offer posted on
+  such a thread reported "could not read it back". Each now passes `--paginate` with a per-row `--jq`, read through
+  `_gh_ndjson`, because an array-building `--jq` prints one array per page. `maintainer-merge` is unchanged; what it
+  is told by `maintainer holders` is now the whole thread.
+
 ## [0.14.4] - 2026-12-14
 
 ### Added

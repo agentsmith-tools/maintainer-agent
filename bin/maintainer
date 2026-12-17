@@ -1100,8 +1100,10 @@ def _issue_parties(number) -> dict:
     to tell the maintainer to assign somebody who had never answered. One
     derivation, three callers.
     """
-    comments = gh_json("api", f"repos/{SLUG}/issues/{number}/comments",
-                       "--jq", "[.[]|{u:.user.login,b:.body,at:.created_at}]")
+    # Every page. Unpaged, GitHub answers with the first 30 comments, and an offer
+    # posted as comment 31 told the merge gate nobody held the issue (#291).
+    comments = _gh_ndjson("api", f"repos/{SLUG}/issues/{number}/comments", "--paginate",
+                          "--jq", ".[]|{u:.user.login,b:.body,at:.created_at}")
     if comments is None:
         return {"holders": set(), "posted": set(), "comments": None,
                 "by_pr": {}, "prs_readable": False}
@@ -1143,8 +1145,8 @@ def _claimant_idle_days(number: int, assignees: list, comments=None):
     """
     who = {_login(a["login"]) for a in assignees}
     if comments is None:
-        comments = gh_json("api", f"repos/{SLUG}/issues/{number}/comments",
-                           "--jq", "[.[]|{u:.user.login,at:.created_at}]")
+        comments = _gh_ndjson("api", f"repos/{SLUG}/issues/{number}/comments", "--paginate",
+                              "--jq", ".[]|{u:.user.login,at:.created_at}")
     if comments is None:
         return None
     if not comments:
@@ -1516,8 +1518,8 @@ def cmd_release(number: str, who: str, reason: str) -> None:
     # Read it back. A comment that did not land leaves the phantom hold in
     # place, and the whole point of this command is that the retraction is
     # visible to the tool rather than only to a reader.
-    got = gh_json("api", f"repos/{SLUG}/issues/{number}/comments",
-                  "--jq", "[.[].body]") or []
+    got = [r.get("b") or "" for r in _gh_ndjson("api", f"repos/{SLUG}/issues/{number}/comments",
+                                                "--paginate", "--jq", ".[]|{b:.body}") or []]
     if any(RELEASE_MARKER in b and f"@{who}" in b for b in got):
         # A release that leaves the person assigned tells the tracker they still
         # hold it. #440 on sysknife 2026-10-01 kept its assignee and its claim
@@ -1616,7 +1618,8 @@ def cmd_offer(number: str, who: str, text: str, second: bool = False) -> None:
         return
     _spawn(("gh", "api", "-X", "POST", f"repos/{SLUG}/issues/{n}/comments",
             "-f", f"body={body}"), cwd=REPO, check=False)
-    got = gh_json("api", f"repos/{SLUG}/issues/{n}/comments", "--jq", "[.[].body]") or []
+    got = [r.get("b") or "" for r in _gh_ndjson("api", f"repos/{SLUG}/issues/{n}/comments",
+                                                "--paginate", "--jq", ".[]|{b:.body}") or []]
     if any(f"@{who}" in b and text in b for b in got):
         # GitHub drops an assignee who is not a collaborator and has not posted
         # on the issue, so a fresh offer cannot be an assignment. The label is
@@ -1694,8 +1697,8 @@ def cmd_stale(days: int) -> None:
             pr = ledger["closed_by"].get(n)
             if pr and pr[1] == who:
                 continue
-            comments = gh_json("api", f"repos/{SLUG}/issues/{n}/comments",
-                               "--jq", "[.[]|{u:.user.login,b:.body,t:.created_at}]")
+            comments = _gh_ndjson("api", f"repos/{SLUG}/issues/{n}/comments", "--paginate",
+                                  "--jq", ".[]|{u:.user.login,b:.body,t:.created_at}")
             if comments is None:
                 # Rule 6: an unreadable thread is not a cold one, and not a warm one.
                 raise SystemExit(f"maintainer: could not read #{n}, so I cannot say how cold it is")
@@ -2231,8 +2234,8 @@ def _offer_ledger() -> dict:
         if "twir-listed" in names or "maintainer-only" in names:
             reserved += 1
             continue
-        comments = gh_json("api", f"repos/{SLUG}/issues/{i['number']}/comments",
-                           "--jq", "[.[]|{u:.user.login,b:.body}]") or []
+        comments = _gh_ndjson("api", f"repos/{SLUG}/issues/{i['number']}/comments", "--paginate",
+                              "--jq", ".[]|{u:.user.login,b:.body}") or []
         # An offer and a release are the same shape in prose: the maintainer
         # mentions the person, they have not replied, the issue is free. Reading
         # any @mention as an offer made a RELEASED claim read as "working on
