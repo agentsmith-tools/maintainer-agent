@@ -502,11 +502,11 @@ case "$*" in
  {"number":13,"labels":[{"name":"twir-listed"}]},{"number":14,"labels":[]}]
 J
     ;;
-  *issues/10/comments*) echo '[{"u":"owner","b":"@greedy this one is yours"}]';;
-  *issues/11/comments*) echo '[{"u":"owner","b":"@greedy and this one"}]';;
-  *issues/12/comments*) echo '[{"u":"owner","b":"@busy yours"},{"u":"busy","b":"on it"}]';;
-  *issues/13/comments*) echo '[]';;
-  *issues/14/comments*) echo '[{"u":"owner","b":"@gone yours"},{"u":"owner","b":"@gone releasing this <!-- maintainer: claim-released -->"}]';;
+  *issues/10/comments*) printf '%s\n' '{"u":"owner","b":"@greedy this one is yours"}';;
+  *issues/11/comments*) printf '%s\n' '{"u":"owner","b":"@greedy and this one"}';;
+  *issues/12/comments*) printf '%s\n' '{"u":"owner","b":"@busy yours"}' '{"u":"busy","b":"on it"}';;
+  *issues/13/comments*) :;;
+  *issues/14/comments*) printf '%s\n' '{"u":"owner","b":"@gone yours"}' '{"u":"owner","b":"@gone releasing this <!-- maintainer: claim-released -->"}';;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -551,7 +551,7 @@ cat > "$stub_dir/gh" <<'GHEOF'
 case "$*" in
   *'issue list'*) echo '[{"number":20,"labels":[]}]';;
   *issues/20/comments*) cat <<'J'
-[{"u":"owner","b":"Bumped the pins. `actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294` and dtolnay/rust-toolchain@stable stay pinned. @be-student can you take this one?"}]
+{"u":"owner","b":"Bumped the pins. `actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294` and dtolnay/rust-toolchain@stable stay pinned. @be-student can you take this one?"}
 J
     ;;
 esac
@@ -580,9 +580,9 @@ cat > "$stub_dir/gh" <<'GHEOF'
 #!/usr/bin/env bash
 case "$*" in
   *'issue list'*) echo '[{"number":30,"labels":[]},{"number":31,"labels":[]},{"number":32,"labels":[]}]';;
-  *issues/30/comments*) echo '[]';;
-  *issues/31/comments*) echo '[{"u":"owner","b":"@ana this one is yours"},{"u":"owner","b":"@bruno reserved for you as a follow-up"}]';;
-  *issues/32/comments*) echo '[{"u":"owner","b":"@ana yours"},{"u":"ana","b":"on it"}]';;
+  *issues/30/comments*) :;;
+  *issues/31/comments*) printf '%s\n' '{"u":"owner","b":"@ana this one is yours"}' '{"u":"owner","b":"@bruno reserved for you as a follow-up"}';;
+  *issues/32/comments*) printf '%s\n' '{"u":"owner","b":"@ana yours"}' '{"u":"ana","b":"on it"}';;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -615,8 +615,8 @@ case "$*" in
   *'pr list'*'--state merged'*) echo '[{"author":{"login":"vet"},"mergedAt":"2026-09-09T00:00:00Z"}]';;
   *'pr list'*) echo '[]';;
   *'issue list'*) echo '[{"number":70,"labels":[],"assignees":[]},{"number":71,"labels":[],"assignees":[{"login":"clear"}]}]';;
-  *issues/70/comments*) echo '[{"u":"owner","b":"@newbie this one is yours. I offered the last one to @veteran, who took it."}]';;
-  *issues/71/comments*) echo '[{"u":"owner","b":"@clear yours, and I mentioned @someone else here too"}]';;
+  *issues/70/comments*) printf '%s\n' '{"u":"owner","b":"@newbie this one is yours. I offered the last one to @veteran, who took it."}';;
+  *issues/71/comments*) printf '%s\n' '{"u":"owner","b":"@clear yours, and I mentioned @someone else here too"}';;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -653,7 +653,7 @@ case "$*" in
   *'pr list'*'--state merged'*) echo '[{"author":{"login":"vet"},"mergedAt":"2026-09-09T00:00:00Z"}]';;
   *'pr list'*) echo '[]';;
   *'issue list'*) echo '[{"number":70,"labels":[],"assignees":[]}]';;
-  *issues/70/comments*) echo '[{"u":"owner","b":"@newbie this one is yours. I offered the last one to @veteran, who took it."}]';;
+  *issues/70/comments*) printf '%s\n' '{"u":"owner","b":"@newbie this one is yours. I offered the last one to @veteran, who took it."}';;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -688,7 +688,7 @@ case "$*" in
   *'pr list'*'--state merged'*) echo '[{"author":{"login":"vet"},"mergedAt":"2026-09-09T00:00:00Z"}]';;
   *'pr list'*) echo '[]';;
   *'issue list'*) echo '[{"number":72,"labels":[],"assignees":[]}]';;
-  *issues/72/comments*) printf '%s' '[{"u":"owner","b":"@newbie this one is yours. I offered the last one to @veteran, who took it."},{"u":"owner","b":"@veteran releasing you from this one, it was never yours. <!-- maintainer: claim-released -->"}]';;
+  *issues/72/comments*) printf '%s\n' '{"u":"owner","b":"@newbie this one is yours. I offered the last one to @veteran, who took it."}' '{"u":"owner","b":"@veteran releasing you from this one, it was never yours. <!-- maintainer: claim-released -->"}';;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -721,10 +721,10 @@ case "\$*" in
   *'issue list'*) echo '$1';;
   *'pr list'*) [ '$3' = FAIL ] && exit 1; echo '$3';;
   *'-X POST'*issues/40/comments*) printf '%s\n' "\$*" > "$ofd/posted40"; echo '{}';;
-  *issues/40/comments*'[.[].body]'*) [ -f "$ofd/posted40" ] && sed -n 's/.*body=//p' "$ofd/posted40" | python3 -c 'import json,sys;print(json.dumps([sys.stdin.read().strip()]))' || echo '[]';;
-  *issues/40/comments*) echo '$2';;
-  *issues/41/comments*) echo '[{"u":"owner","b":"@cara this one is yours"}]';;
-  *issues/*/comments*) echo '[]';;
+  *issues/40/comments*'{b:.body}'*) [ -f "$ofd/posted40" ] && sed -n 's/.*body=//p' "$ofd/posted40" | python3 -c 'import json,sys;print(json.dumps({"b":sys.stdin.read().strip()}))';;
+  *issues/40/comments*) printf '%s' '$2' | python3 -c 'import json,sys;[print(json.dumps(r)) for r in json.load(sys.stdin)]';;
+  *issues/41/comments*) printf '%s\n' '{"u":"owner","b":"@cara this one is yours"}';;
+  *issues/*/comments*) :;;
 esac
 GHEOF
     chmod +x "$stub_dir/gh"
@@ -923,9 +923,9 @@ case "\$*" in
   *'-X POST'*issues/51/assignees*) touch "$std/assigned51"; echo '{}';;
   *'-X POST'*issues/52/assignees*) touch "$std/assigned52"; echo '{}';;
   *issues/50*'.assignees'*) [ -f "$std/assigned50" ] && echo '["fay"]' || echo '[]';;
-  *issues/50/comments*) echo '[{"u":"owner","b":"@fay this one is yours"},{"u":"fay","b":"on it"}]';;
-  *issues/51/comments*) echo '[{"u":"owner","b":"@hal this one is yours"}]';;
-  *issues/52/comments*) echo '[{"u":"owner","b":"@gus this one is yours"},{"u":"gus","b":"thanks"}]';;
+  *issues/50/comments*) printf '%s\n' '{"u":"owner","b":"@fay this one is yours"}' '{"u":"fay","b":"on it"}';;
+  *issues/51/comments*) printf '%s\n' '{"u":"owner","b":"@hal this one is yours"}';;
+  *issues/52/comments*) printf '%s\n' '{"u":"owner","b":"@gus this one is yours"}' '{"u":"gus","b":"thanks"}';;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -952,12 +952,12 @@ cat > "$stub_dir/gh" <<GHEOF
 case "\$*" in
   *'pr list'*) echo '[{"number":90,"author":{"login":"ivy"},"title":"fix","body":"Closes #62"}]';;
   *'issue list'*) echo '[{"number":60,"labels":[],"assignees":[]},{"number":61,"labels":[],"assignees":[]},{"number":62,"labels":[],"assignees":[]}]';;
-  *issues/60/comments*'created_at'*) echo '[{"u":"owner","b":"@jo this one is yours","t":"2026-01-01T00:00:00Z"}]';;
-  *issues/61/comments*'created_at'*) echo '[{"u":"owner","b":"@kim this one is yours","t":"2026-01-01T00:00:00Z"},{"u":"kim","b":"started","t":"2099-01-01T00:00:00Z"}]';;
-  *issues/62/comments*'created_at'*) echo '[{"u":"owner","b":"@ivy this one is yours","t":"2026-01-01T00:00:00Z"}]';;
-  *issues/60/comments*) echo '[{"u":"owner","b":"@jo this one is yours"}]';;
-  *issues/61/comments*) echo '[{"u":"owner","b":"@kim this one is yours"},{"u":"kim","b":"started"}]';;
-  *issues/62/comments*) echo '[{"u":"owner","b":"@ivy this one is yours"}]';;
+  *issues/60/comments*'created_at'*) printf '%s\n' '{"u":"owner","b":"@jo this one is yours","t":"2026-01-01T00:00:00Z"}';;
+  *issues/61/comments*'created_at'*) printf '%s\n' '{"u":"owner","b":"@kim this one is yours","t":"2026-01-01T00:00:00Z"}' '{"u":"kim","b":"started","t":"2099-01-01T00:00:00Z"}';;
+  *issues/62/comments*'created_at'*) printf '%s\n' '{"u":"owner","b":"@ivy this one is yours","t":"2026-01-01T00:00:00Z"}';;
+  *issues/60/comments*) printf '%s\n' '{"u":"owner","b":"@jo this one is yours"}';;
+  *issues/61/comments*) printf '%s\n' '{"u":"owner","b":"@kim this one is yours"}' '{"u":"kim","b":"started"}';;
+  *issues/62/comments*) printf '%s\n' '{"u":"owner","b":"@ivy this one is yours"}';;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -983,7 +983,7 @@ cat > "$stub_dir/gh" <<GHEOF
 #!/usr/bin/env bash
 case "\$*" in
   *'-X POST'*issues/70/comments*) printf '%s\n' "\$*" > "$rld/posted"; echo '{}';;
-  *issues/70/comments*'[.[].body]'*) [ -f "$rld/posted" ] && echo '["@lee freeing this. <!-- maintainer: claim-released -->"]' || echo '[]';;
+  *issues/70/comments*'{b:.body}'*) [ -f "$rld/posted" ] && echo '{"b":"@lee freeing this. <!-- maintainer: claim-released -->"}';;
   *'issue edit 70'*'--remove-assignee lee'*'--remove-label claimed'*) touch "$rld/unassigned"; echo ok;;
   *issues/70*'.assignees'*) [ -f "$rld/unassigned" ] && echo '[]' || echo '["lee"]';;
 esac
@@ -1007,9 +1007,9 @@ cat > "$stub_dir/gh" <<'GHEOF'
 case "$*" in
   *'pr list'*) echo '[{"number":88,"author":{"login":"carla"},"title":"fix","body":"Closes #40"},{"number":89,"author":{"login":"drive"},"title":"x","body":"related to #41"}]';;
   *'issue list'*) echo '[{"number":40,"labels":[]},{"number":41,"labels":[]},{"number":42,"labels":[]}]';;
-  *issues/40/comments*) echo '[]';;
-  *issues/41/comments*) echo '[]';;
-  *issues/42/comments*) echo '[]';;
+  *issues/40/comments*) :;;
+  *issues/41/comments*) :;;
+  *issues/42/comments*) :;;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"

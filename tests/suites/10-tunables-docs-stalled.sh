@@ -36,7 +36,7 @@ case "$*" in
       n=$((n - ${LIST_SHORT:-0}))
       python3 -c 'import json,sys; print(json.dumps([{"number":i+1,"labels":[],"assignees":[]} for i in range(int(sys.argv[1]))]))' "$n" ;;
   *'pr list'*) echo '[]' ;;
-  *'/comments'*) echo '[]' ;;
+  *'/comments'*) ;;   # an empty thread: a per-row --jq prints no line at all
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -68,6 +68,7 @@ case "$*" in
   *'issue list'*) n=0
       while [ $# -gt 0 ]; do [ "$1" = --limit ] && n="$2"; shift; done
       python3 -c 'import json,sys; print(json.dumps([{"number":i+1,"labels":[],"assignees":[]} for i in range(int(sys.argv[1])-1)]))' "$n" ;;
+  *'/comments'*) ;;
   *) echo '[]' ;;
 esac
 GHEOF
