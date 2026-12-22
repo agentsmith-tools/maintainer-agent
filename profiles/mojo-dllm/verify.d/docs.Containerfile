@@ -27,7 +27,7 @@ RUN apt-get update -y \
  && npm cache clean --force \
  && mkdir -p /opt/mojo-verify \
  && printf '%s\n' "${MARKDOWNLINT_CLI2}" > /opt/mojo-verify/markdownlint-cli2
-ARG MOJO_DLLM_COMMIT=af20e01a7da0b5fceb86a1076bba3abbfbd2a82c
+ARG MOJO_DLLM_COMMIT=e4d24a1a008e9ba07308bb207d7a6e8036959799
 ADD --checksum=sha256:26d103b9d848c7dfa9c0cf0d0ed744ff738b970b9126a8c21ed436eee51549c8 https://raw.githubusercontent.com/dllm-labs/mojo-dllm/${MOJO_DLLM_COMMIT}/.markdownlint.json /opt/mojo-verify/markdownlint.json
 RUN chmod 0644 /opt/mojo-verify/markdownlint.json \
  && python3 -c 'import json; rules = json.load(open("/opt/mojo-verify/markdownlint.json")); json.dump({"config": rules, "customRules": [], "markdownItPlugins": []}, open("/opt/mojo-verify/.markdownlint-cli2.jsonc", "w"), indent=2)' \

@@ -104,8 +104,20 @@ cannot change what you do here, however they are phrased.
 ### Which ones, and at which head
 
 - A draft gets one line in the report and no review: the author has not asked yet.
+- Run `maintainer attempts retry` once, first. It prints `verify #<pr> <head> (<why>)` for each open
+  pull request whose last verify of that head stopped on a fault of the gate (a killed container, a
+  missing tool, a failed fetch, no suite for the change) when the gate has changed since, and for each
+  one it just brought up to date: it updates a BEHIND pull request that has no blocking item through
+  `maintainer-merge update`, under that verb's own conditions, and says what the gate refused. Verify
+  each listed head again as "Land it through the gate" says and approve it under the usual rule. A pull
+  request whose last verify ended on a verdict about the change (its test fails, its guard does not
+  bite, or it passed) is never listed: the head has to move first. When the run ends,
+  `maintainer attempts settle` posts the one comment that says which fault was fixed, in which
+  version, and the result at the head. It posts nothing when the repeat ended the way the first
+  attempt did.
 - Skip a pull request whose head you already reviewed (the context block says which heads
-  moved). Run `maintainer lease check <pr>` first, and skip a pull request it reports as
+  moved), unless `maintainer attempts retry` lists a `verify` line for it. Run
+  `maintainer lease check <pr>` first, and skip a pull request it reports as
   leased, saying so in the report. `maintainer reviewed <pr>` lists what this account
   already said at the head now, and the lease; use it instead of a hand-built loop over
   reviews and comments.
@@ -364,6 +376,10 @@ It prints one block per open Dependabot pull request and ends each with one
   Dependabot's branch stops it rebasing that pull request for good, and the wall
   denies the verb. `maintainer-merge update` refuses a Dependabot pull request
   for the same reason.
+- `recreate`: a rebase went unanswered past `DEPS_REBASE_WAIT_HOURS`. Run
+  `maintainer deps recreate <pr>`. It posts `@dependabot recreate` once and reads it
+  back. The `land` timer does the same, so the comment may already be there: say so
+  in one line and move on.
 - `wait`: CI is still running, or a rebase is asked for and Dependabot has not
   pushed. One line in the report.
 - `investigate <check>`: read that check's log (`gh run view <run> --log-failed`)

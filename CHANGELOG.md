@@ -10,6 +10,94 @@ middle digit.
 
 ## [Unreleased]
 
+## [0.14.4] - 2026-12-14
+
+### Added
+
+- **`maintainer unclaim` and `maintainer edit-body`: two narrow ways through the `gh issue edit` wall (#417).**
+  sysknife #847, #863, #824 and #682 kept `claimed` with no assignee for five reports in a row, and #676, #847,
+  #908 and #909 kept line anchors the account had promised to correct, because no verb lifted a label or edited a
+  body and `gh issue edit` is denied on purpose. `unclaim <issue>` removes the profile's claim label and any
+  `for:<login>` label, and refuses when somebody is assigned, an open pull request closes the issue, the
+  maintainer pointed at somebody and never released them, or a read fails. `edit-body <issue> <old> <new>`
+  replaces one whole line, which must occur exactly once, in an issue this account wrote; it prints the diff,
+  saves the previous body in `state/issue-bodies/` before it sends anything, and reads the new body back. Both
+  write only with `SELF_REPAIR=on` in the deployed `profile.env` (an environment variable does not count) and
+  `POST=on`, and otherwise print what they would change. `gh issue edit` stays denied in every profile, and the
+  wall probe now names both verbs as allowed and two more `gh issue edit` spellings as denied.
+- **The assignment marker `<!-- maintainer: claim-assigned -->`.** A maintainer comment that names one person and
+  carries it says the issue is theirs: `offers` counts them as working and `settle` assigns them.
+- **A `rust` verify suite for magent's own workspace (#400).** `profiles/magent/verify.d/` held three suites and none
+  claimed `rust/`, so a pull request that changed only Rust could not earn a receipt. `maintainer-merge verify 396`
+  answered `no suite covers this` for all four files of #396 under `rust/crates/mx-install/`, and #390, #302 and #301
+  were merged by hand for the same reason. The new `rust` suite claims what `cargo test` compiles or opens under
+  `rust/`. It runs `cargo test --offline --locked --workspace <filter>` with no network in the image that
+  `rust.Containerfile` builds (the toolchain `rust/Cargo.toml` names as `rust-version`, plus git, python3 and procps)
+  and mutates `*.rs`. The crates come from a `cargo fetch --locked` that runs first, with a network, in a cargo home
+  inside the verify scratch, so the gate mounts no `~/.cargo` from the host. Before the fetch gets its network the
+  suite refuses a tree that carries a `.cargo` file, directory or link, a `rust-toolchain` file, or a lockfile source
+  other than crates.io. That closes, for this suite, the in-tree `.cargo/config.toml` redirect that #79 measured
+  against the sysknife suite. A tree whose `rust-version` differs from the image's toolchain is refused as
+  `required tool is missing`, the gate's own environment. The suite does not call `scripts/rust-gate.sh`;
+  `docs/verifying.md` gives the reason and lists what the suite claims and what it leaves out. `maintainer-doctor`
+  already ties a `localhost/` image to its `Containerfile` by recipe fingerprint, and the new part
+  `tests/suites/15-magent-rust-suite.sh` holds that for this image in each state it can be in.
+- **A pull request held for a fault of the gate is verified again when the gate changes, and a `BEHIND` one is
+  updated (#416).** A review run skips a pull request whose head it already reviewed, so a pull request whose
+  verify stopped on the gate's own fault (a killed container, a missing tool, a failed fetch, no suite for the
+  change) stayed held for as long as its head did not move, even after the gate was fixed. Every `verify` that
+  reaches a verdict now writes `verify-attempts/<pr>.json` through the new `maintainer attempts record`, with the
+  head, a class (`pass`, `env`, `no-suite` or `fail`), the fingerprint of the gate and the time. The fingerprint
+  hashes the `VERSION` version and commit, `RUST_STAMP` and each `verify.d/*.Containerfile`, and leaves out when
+  and from where the build was installed. `maintainer attempts retry` lists a `verify` line for a record that is
+  for the head the pull request has now, is `env` or `no-suite`, and was written under another fingerprint. A
+  repeat writes its own record with the new fingerprint, so one attempt per head and gate is the bound, and a
+  `pass` or a `fail` is never repeated. The same command updates a `BEHIND` pull request through
+  `maintainer-merge update` when this account's last review is of the head it has and has no blocking item, under
+  that verb's own conditions, and `settle` posts one comment when a repeat ended differently from the attempt
+  before it: the fault that was fixed, the version and the result at the head. All four review prompts skip a
+  reviewed head unless `retry` lists it. The Rust gate records the same classes through the same helper verb.
+
+### Fixed
+
+- **The mojo verify suite compared the whole lock, so an unrelated bump marked the image stale (#413).** `mojo.sh`
+  ran `cmp` on the full `uv export`, and a Dependabot bump of `filelock` (needed by huggingface-hub, not by the
+  compiler) made every mojo-dllm verify refuse with "required tool is missing". It now compares the packages that
+  `mojo` and `max-core` need, following dependencies and extras, by name, version and file hash from the image's
+  copy of main's lock and the tree's `uv.lock`, and the refusal names the first package that differs. The three
+  mojo-dllm recipes move to mojo-dllm `e4d24a1a`, whose lock adds `max-shmem-libs` under `max-core`; rebuild the
+  images with the commands `maintainer-doctor` prints.
+- **`release` left the claim label on an offer nobody was assigned (#120).** It printed "released" and returned
+  when the person was not on the assignee list, so the issue was neither free nor held and `offer` refused it.
+  It now asks `unclaim`, which keeps the label while somebody else holds the issue or an open pull request
+  closes it.
+- **`offers` read an assignment as an offer nobody answered (#417).** sysknife #928 was assigned to its author,
+  who never commented, and `offers` printed "offered and never answered". A person GitHub lists as the assignee
+  is working, as the ledger already counted an assignee nobody had mentioned.
+
+## [0.14.3] - 2026-12-12
+
+### Added
+
+- **`maintainer deps` stops waiting on a Dependabot that does not answer.** Four sysknife pull requests (#915 to #918)
+  sat 44 hours behind a `@dependabot rebase` it never acted on, and `deps` said `next: wait` the whole time, with no
+  way out. A rebase left unanswered for `DEPS_REBASE_WAIT_HOURS` (6) now makes the next step `recreate`: one
+  `maintainer deps recreate <pr>` posts `@dependabot recreate` and reads it back, and the `land` timer does it
+  without a model. A recreate left as long again makes the step `human`, naming both asks. The identity check
+  still comes first, so a branch that carries anybody else's commit goes to review as a contributor's pull request
+  and is never recreated over; the verb keeps every refusal of `deps rebase` and refuses a recreate before an aged
+  rebase. The review prompts name the new step, and the wall probe lists the verb as reachable.
+
+### Fixed
+
+- **A failing magent shell verify was blamed on its container (#392).** `looks_environmental` read the whole clean
+  log, and the shell suite prints its own test of that function as `PASS` lines that quote the shapes it looks for
+  (`ERROR: required tool is missing: cargo`), so every clean run of the full suite held a match. It now drops
+  lines that start with `PASS`, as `first_failure_line` does, and a `FAIL` line that is environmental still counts.
+- **A refused clean run named no failing case.** The refusals tailed five lines, and the last lines of the shell
+  suite are its summary: #391 failed 40 cases and the gate printed none. Both refusals now list up to 20 `FAIL`
+  lines and say how many more there are.
+
 ## [0.14.2] - 2026-12-11
 
 ### Added
@@ -2215,7 +2303,9 @@ since 2026-09-02 and this repository since 2026-09-03.
 - `maintainer-repo prune` and `maintainer-merge merge` honour `POST=off`. Both
   write from inside a script, where no deny rule can see them.
 
-[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.14.2...HEAD
+[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.14.4...HEAD
+[0.14.4]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.4
+[0.14.3]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.3
 [0.14.2]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.2
 [0.14.1]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.1
 [0.14.0]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.0

@@ -69,19 +69,24 @@ pub enum VerifyRefusal {
         "the unmutated run was KILLED (exit {clean_rc}), so it never reached a verdict.\n\n  That is my container hitting its memory cap or its timeout, not #{pr}. Raise\n  MAINTAINER_VERIFY_MEMORY or lower MAINTAINER_CARGO_JOBS and run it again.\n  Do NOT report the contributor as failing their own test."
     )]
     CleanRunKilled { clean_rc: String, pr: PrNumber },
-    /// bash line 1455: `the unmutated test failed on my suite environment, not the pull request.`
+    /// bash `die` after `looks_environmental`: `the unmutated test failed on my suite environment, not the pull request.`
     #[error(
-        "the unmutated test failed on my suite environment, not the pull request.\n\n  the line that says so:\n{}\n\n  the last of the run:\n{}\n\n  That is a missing binary or an unexecutable path inside the verify\n  container, so it says nothing about #{pr}. Fix the suite in\n  profiles/*/verify.d/ (suite_image, suite_needs, the mount flags) and run\n  this again. Do NOT report the contributor as failing their own test.",
+        "the unmutated test failed on my suite environment, not the pull request.\n\n  the line that says so:\n{}{failing}\n\n  the last of the run:\n{}\n\n  That is a missing binary or an unexecutable path inside the verify\n  container, so it says nothing about #{pr}. Fix the suite in\n  profiles/*/verify.d/ (suite_image, suite_needs, the mount flags) and run\n  this again. Do NOT report the contributor as failing their own test.",
         indent4(env_hit),
         indent4(clean_log_tail)
     )]
-    FailedOnSuiteEnvironment { env_hit: String, clean_log_tail: String, pr: PrNumber },
-    /// bash line 1468: `the test does not pass unmutated (rc=$clean_rc); nothing to prove yet`
+    FailedOnSuiteEnvironment {
+        env_hit: String,
+        failing: String,
+        clean_log_tail: String,
+        pr: PrNumber,
+    },
+    /// bash `die` of a clean run that failed for its own reasons: `the test does not pass unmutated (rc=$clean_rc); nothing to prove yet`
     #[error(
-        "the test does not pass unmutated (rc={clean_rc}); nothing to prove yet\n{}",
+        "the test does not pass unmutated (rc={clean_rc}); nothing to prove yet{failing}\n\n  the last of the run:\n{}",
         indent4(clean_log_tail)
     )]
-    DoesNotPassUnmutated { clean_rc: String, clean_log_tail: String },
+    DoesNotPassUnmutated { clean_rc: String, failing: String, clean_log_tail: String },
     /// bash line 1478: `'$filter' produced no evidence it ran anything; a vacuous pass proves nothing`
     #[error(
         "'{filter}' produced no evidence it ran anything; a vacuous pass proves nothing\n{}",
@@ -176,8 +181,8 @@ pub(crate) fn samples() -> Vec<(VerifyRefusal, String)> {
             (VerifyRefusal::CannotExtract { pr: PrNumber::parse("7").unwrap() }, "cannot extract #7; nothing was verified".to_string()),
             (VerifyRefusal::PrefetchFailed { work_tail: "⟦work_tail⟧".to_string() }, "the dependency fetch failed. That is my container's network or a\n  lockfile that does not match the manifests, not the pull request's test:\n\n    ⟦work_tail⟧".to_string()),
             (VerifyRefusal::CleanRunKilled { clean_rc: "⟦clean_rc⟧".to_string(), pr: PrNumber::parse("7").unwrap() }, "the unmutated run was KILLED (exit ⟦clean_rc⟧), so it never reached a verdict.\n\n  That is my container hitting its memory cap or its timeout, not #7. Raise\n  MAINTAINER_VERIFY_MEMORY or lower MAINTAINER_CARGO_JOBS and run it again.\n  Do NOT report the contributor as failing their own test.".to_string()),
-            (VerifyRefusal::FailedOnSuiteEnvironment { env_hit: "⟦env_hit⟧".to_string(), clean_log_tail: "⟦clean_log_tail⟧".to_string(), pr: PrNumber::parse("7").unwrap() }, "the unmutated test failed on my suite environment, not the pull request.\n\n  the line that says so:\n    ⟦env_hit⟧\n\n  the last of the run:\n    ⟦clean_log_tail⟧\n\n  That is a missing binary or an unexecutable path inside the verify\n  container, so it says nothing about #7. Fix the suite in\n  profiles/*/verify.d/ (suite_image, suite_needs, the mount flags) and run\n  this again. Do NOT report the contributor as failing their own test.".to_string()),
-            (VerifyRefusal::DoesNotPassUnmutated { clean_rc: "⟦clean_rc⟧".to_string(), clean_log_tail: "⟦clean_log_tail⟧".to_string() }, "the test does not pass unmutated (rc=⟦clean_rc⟧); nothing to prove yet\n    ⟦clean_log_tail⟧".to_string()),
+            (VerifyRefusal::FailedOnSuiteEnvironment { env_hit: "⟦env_hit⟧".to_string(), failing: "⟦failing⟧".to_string(), clean_log_tail: "⟦clean_log_tail⟧".to_string(), pr: PrNumber::parse("7").unwrap() }, "the unmutated test failed on my suite environment, not the pull request.\n\n  the line that says so:\n    ⟦env_hit⟧⟦failing⟧\n\n  the last of the run:\n    ⟦clean_log_tail⟧\n\n  That is a missing binary or an unexecutable path inside the verify\n  container, so it says nothing about #7. Fix the suite in\n  profiles/*/verify.d/ (suite_image, suite_needs, the mount flags) and run\n  this again. Do NOT report the contributor as failing their own test.".to_string()),
+            (VerifyRefusal::DoesNotPassUnmutated { clean_rc: "⟦clean_rc⟧".to_string(), failing: "⟦failing⟧".to_string(), clean_log_tail: "⟦clean_log_tail⟧".to_string() }, "the test does not pass unmutated (rc=⟦clean_rc⟧); nothing to prove yet⟦failing⟧\n\n  the last of the run:\n    ⟦clean_log_tail⟧".to_string()),
             (VerifyRefusal::NoEvidenceItRan { filter: "⟦filter⟧".to_string(), clean_log_tail: "⟦clean_log_tail⟧".to_string() }, "'⟦filter⟧' produced no evidence it ran anything; a vacuous pass proves nothing\n    ⟦clean_log_tail⟧".to_string()),
             (VerifyRefusal::LandedOutsideProduction { mutated: "⟦mutated⟧".to_string(), prod_globs: "⟦prod_globs⟧".to_string(), filter: "⟦filter⟧".to_string() }, "the mutation landed only outside production code, so this run says\n  nothing about the guard.\n\n  changed by the mutation:\n    ⟦mutated⟧\n  none of which matches this profile's PROD_GLOBS:\n    ⟦prod_globs⟧\n\n  A mutation inside a test proves the test notices its own edit. The receipt is\n  a claim about the production code the test is supposed to hold, so break that\n  instead and watch '⟦filter⟧' go red. No receipt written.".to_string()),
             (VerifyRefusal::LandedOnUnchangedProduction { mutated: "⟦mutated⟧".to_string(), changed_prod: "⟦changed_prod⟧".to_string(), filter: "⟦filter⟧".to_string() }, "the mutation landed on production code this pull request did not change, so this\n  run says nothing about the change.\n\n  changed by the mutation:\n    ⟦mutated⟧\n  production files this pull request changed:\n    ⟦changed_prod⟧\n\n  Break one of the files the pull request changed and watch '⟦filter⟧' go red.\n  No receipt written.".to_string()),

@@ -1,6 +1,6 @@
 //! The Python helper `maintainer`: the lease, the merge window and the issue holders.
 
-use crate::{Action, GateDecision, IssueNumber, PrNumber};
+use crate::{Action, CommitId, GateDecision, IssueNumber, PrNumber};
 use mx_ports::Script;
 use mx_suite::Recorder;
 use std::sync::{Mutex, PoisonError};
@@ -56,6 +56,43 @@ pub enum HoldersFailure {
     Failed { output: String },
 }
 
+/// How a `verify` ended, as `maintainer attempts record <pr> <head> <class>` takes it. The retry rule
+/// reads these: a pull request held for a fault of the gate (`Env`, `NoSuite`) is verified again when
+/// the gate changes, and one that ended any other way is not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptClass {
+    /// A receipt was written.
+    Pass,
+    /// The gate's own environment stopped it: a killed container, a missing tool, a failed fetch, a
+    /// state directory it could not write.
+    Env,
+    /// The profile has no suite for the change, or no `verify.d` at all.
+    NoSuite,
+    /// The run reached a verdict about the pull request: its test fails, or the guard does not bite.
+    Fail,
+}
+
+impl AttemptClass {
+    /// The word the helper takes.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Env => "env",
+            Self::NoSuite => "no-suite",
+            Self::Fail => "fail",
+        }
+    }
+}
+
+/// `maintainer attempts record` did not write the record: the helper refused, could not start, or is
+/// not there. The gate says so and carries on, because the verdict it reached stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptNotRecorded {
+    /// What the helper printed, or why it could not start.
+    pub output: String,
+}
+
 /// The questions the gate puts to the helper.
 ///
 /// The gate asks the helper because the helper is "the one place that knows who
@@ -80,6 +117,15 @@ pub trait Helper {
     /// `maintainer holders <issue> 2>&1`: the logins pointed at the issue by the
     /// maintainer and not released, one per line. Empty lines are dropped.
     fn holders(&self, issue: IssueNumber) -> Result<Vec<String>, HoldersFailure>;
+
+    /// `maintainer attempts record <pr> <head> <class>`: how a `verify` ended at `head`, which must
+    /// be a full commit id. The helper owns the record and the fingerprint of the gate that wrote it.
+    fn attempt_record(
+        &self,
+        pr: &PrNumber,
+        head: &CommitId,
+        class: AttemptClass,
+    ) -> Result<(), AttemptNotRecorded>;
 }
 
 /// The witness that nobody else holds a live lease on the pull request.
@@ -175,6 +221,7 @@ pub enum HelperCall {
     WindowTake { note: String },
     WindowRelease,
     Holders(IssueNumber),
+    AttemptRecord { pr: PrNumber, head: String, class: AttemptClass },
 }
 
 /// A scripted [`Helper`].
@@ -186,6 +233,7 @@ pub struct FakeHelper {
     window_take: Mutex<Script<Result<WindowTake, HelperMissing>>>,
     window_release: Mutex<Script<Result<(), WindowReleaseFailed>>>,
     holders: Mutex<Script<Result<Vec<String>, HoldersFailure>>>,
+    attempt_record: Mutex<Script<Result<(), AttemptNotRecorded>>>,
 }
 
 impl FakeHelper {
@@ -218,6 +266,11 @@ impl FakeHelper {
     /// Scripts `holders`.
     pub fn script_holders(&self, script: Script<Result<Vec<String>, HoldersFailure>>) {
         *self.holders.lock().unwrap_or_else(PoisonError::into_inner) = script;
+    }
+
+    /// Scripts `attempt_record`.
+    pub fn script_attempt_record(&self, script: Script<Result<(), AttemptNotRecorded>>) {
+        *self.attempt_record.lock().unwrap_or_else(PoisonError::into_inner) = script;
     }
 
     /// Every call so far.
@@ -257,6 +310,23 @@ impl Helper for FakeHelper {
     fn holders(&self, issue: IssueNumber) -> Result<Vec<String>, HoldersFailure> {
         self.calls.push(HelperCall::Holders(issue));
         self.holders.lock().unwrap_or_else(PoisonError::into_inner).next("Helper::holders")
+    }
+
+    fn attempt_record(
+        &self,
+        pr: &PrNumber,
+        head: &CommitId,
+        class: AttemptClass,
+    ) -> Result<(), AttemptNotRecorded> {
+        self.calls.push(HelperCall::AttemptRecord {
+            pr: pr.clone(),
+            head: head.as_str().to_string(),
+            class,
+        });
+        self.attempt_record
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next("Helper::attempt_record")
     }
 }
 

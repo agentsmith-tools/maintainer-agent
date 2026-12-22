@@ -1019,8 +1019,10 @@ msg: group | patch | major | digest | uv | uvmajor | uvtyped | uvother | uvunder
 dep | human:<login> | unsigned | botcommitter | botcommitter-signed | committer:<login>
 (Dependabot's authorship, signed, committed by <login>); the last one
 is the head. rawchecks: a JSON list of rollup entries appended to checks.
-asks: comma list of <login>@before|after, each a `@dependabot rebase` comment.
-reply: a comment by dependabot[bot] posted after every ask. diff: a patch file.
+asks, recreates: comma lists of <login>@before|after|fresh|old, each a `@dependabot rebase` (asks) or
+`@dependabot recreate` (recreates) comment. before and after sit a day either side of the head, in October;
+fresh is an hour old and old is eight hours old, both after the head, because the wait is read against the clock.
+reply: a comment by dependabot[bot] half an hour after the last ask. diff: a patch file.
 """
 import json, os, shutil, sys
 from datetime import datetime, timedelta, timezone
@@ -1098,15 +1100,25 @@ with open(os.path.join(d, f"commits-{pr}.ndjson"), "w") as f:
                 c.update(committer=k[10:], verified=True)
             f.write(json.dumps(c) + "\n")
 with open(os.path.join(d, f"comments-{pr}.ndjson"), "w") as f:
-    asks = [a for a in o.get("asks", "").split(",") if a]
-    for i, a in enumerate(asks):
-        who, when = a.split("@")
-        t = t0 + timedelta(hours=1 + i) if when == "after" else t0 - timedelta(hours=1 + i)
-        f.write(json.dumps({"user": who, "body": "@dependabot rebase", "created_at": iso(t),
-                            "html_url": f"https://x/{pr}#{i}"}) + "\n")
+    now = datetime.now(timezone.utc)
+    def stamp(when, i):
+        if when == "fresh":
+            return now - timedelta(hours=1, minutes=i)
+        if when == "old":
+            return now - timedelta(hours=8, minutes=i)
+        return t0 + timedelta(hours=1 + i) if when == "after" else t0 - timedelta(hours=1 + i)
+    stamps = []
+    for key, text in (("asks", "@dependabot rebase"), ("recreates", "@dependabot recreate")):
+        for i, a in enumerate(x for x in o.get(key, "").split(",") if x):
+            who, when = a.split("@")
+            t = stamp(when, i)
+            stamps.append(t)
+            f.write(json.dumps({"user": who, "body": text, "created_at": iso(t),
+                                "html_url": f"https://x/{pr}#{key}{i}"}) + "\n")
     if "reply" in o:
         f.write(json.dumps({"user": "dependabot[bot]", "body": o["reply"],
-                            "created_at": iso(t0 + timedelta(hours=9)), "html_url": "https://x/r"}) + "\n")
+                            "created_at": iso(max(stamps) + timedelta(minutes=30) if stamps else t0 + timedelta(hours=9)),
+                            "html_url": "https://x/r"}) + "\n")
 shutil.copy(o["diff"], os.path.join(d, f"diff-{pr}.patch"))
 PYEOF
 cat > "$stub_dir/gh" <<'GHEOF'
@@ -1176,11 +1188,11 @@ check "a BEHIND pull request with no rebase request needs one" "$(next_of "$out"
 grep -q 'then: maintainer deps rebase 690' <<<"$out" && ok "and the block names the command" || bad "no rebase command: $out"
 dreset; dpr 690 merge=DIRTY
 check "a DIRTY pull request needs a rebase" "$(next_of "$(deps_run -- 690)" 690)" "rebase"
-dreset; dpr 690 merge=BEHIND asks=owner@after
+dreset; dpr 690 merge=BEHIND asks=owner@fresh
 out="$(deps_run -- 690)"
-check "a rebase asked for after the head is a wait" "$(next_of "$out" 690)" "wait"
+check "a rebase asked for after the head, an hour ago, is a wait" "$(next_of "$out" 690)" "wait"
 grep -q 'has not pushed since' <<<"$out" && ok "and it says the ask is outstanding" || bad "the wait does not say why: $out"
-dreset; dpr 690 merge=BEHIND asks=owner@after reply="Looks like this PR is already up-to-date with main!"
+dreset; dpr 690 merge=BEHIND asks=owner@fresh reply="Looks like this PR is already up-to-date with main!"
 grep -q 'Dependabot replied: Looks like this PR' <<<"$(deps_run -- 690)" \
     && ok "a reply from Dependabot after the ask is shown, so a refusal does not read as a wait" \
     || bad "Dependabot's reply to the ask was not shown"
@@ -1188,6 +1200,39 @@ dreset; dpr 690 merge=BEHIND asks=owner@before
 check "a rebase asked for before the current head is spent: ask again" "$(next_of "$(deps_run -- 690)" 690)" "rebase"
 dreset; dpr 690 merge=BEHIND asks=carla@after
 check "somebody else's rebase request is not this account's" "$(next_of "$(deps_run -- 690)" 690)" "rebase"
+
+# An ask Dependabot never answers. Four sysknife pull requests sat 44 hours behind a rebase it did not act
+# on, and `deps` said wait the whole time. After DEPS_REBASE_WAIT_HOURS (6) the next step is one recreate,
+# and a recreate left as long again goes to a person.
+dreset; dpr 690 merge=BEHIND asks=owner@old
+out="$(deps_run -- 690)"
+check "a rebase unanswered for eight hours needs a recreate, not another wait" "$(next_of "$out" 690)" "recreate"
+grep -q 'then: maintainer deps recreate 690' <<<"$out" && ok "and the block names the command" || bad "no recreate command: $out"
+grep -q 'is more than 6h old and Dependabot has not pushed' <<<"$out" \
+    && ok "and says why: the patience, and that nothing was pushed" || bad "the recreate does not say why: $out"
+check "the patience is a setting: at 12 hours the same ask is still a wait" \
+    "$(next_of "$(deps_run MAINTAINER_DEPS_REBASE_WAIT_HOURS=12 -- 690)" 690)" "wait"
+dreset; dpr 690 merge=BEHIND asks=owner@fresh
+check "and at no patience at all a fresh ask is already a recreate" \
+    "$(next_of "$(deps_run MAINTAINER_DEPS_REBASE_WAIT_HOURS=0 -- 690)" 690)" "recreate"
+dreset; dpr 690 merge=BEHIND asks=owner@old recreates=owner@fresh
+out="$(deps_run -- 690)"
+check "a recreate asked an hour ago is a wait" "$(next_of "$out" 690)" "wait"
+grep -q 'a recreate was asked for at' <<<"$out" && ok "and the wait names the recreate" || bad "the wait names no recreate: $out"
+dreset; dpr 690 merge=BEHIND asks=owner@old recreates=owner@old
+out="$(deps_run -- 690)"
+check "a recreate unanswered for eight hours goes to a person" "$(next_of "$out" 690)" "human"
+grep -q 'ignored a rebase and then a recreate' <<<"$out" && ok "and says Dependabot ignored both" || bad "the human step does not say why: $out"
+dreset; dpr 690 merge=BEHIND asks=owner@old recreates=carla@old
+check "somebody else's recreate request is not this account's" "$(next_of "$(deps_run -- 690)" 690)" "recreate"
+dreset; dpr 690 merge=BEHIND asks=owner@old recreates=owner@before
+check "a recreate asked for before the current head is spent" "$(next_of "$(deps_run -- 690)" 690)" "recreate"
+dreset; dpr 690 merge=BEHIND commits=dep,human:carla asks=owner@old
+case "$(next_of "$(deps_run -- 690)" 690)" in "review as a contributor PR"*) ok "a branch with somebody's commit never reaches recreate, which would overwrite it" ;;
+    *) bad "a person's edit on the branch reached the recreate step" ;; esac
+dreset; dpr 690 merge=BEHIND asks=owner@old reply="Looks like this PR is already up-to-date with main!"
+grep -q 'Dependabot replied: Looks like this PR' <<<"$(deps_run -- 690)" \
+    && ok "a reply to the ask is still shown when the step is a recreate" || bad "the reply was dropped on the recreate step"
 
 # CI. A running check has conclusion "", an empty string (MISTAKES 6c).
 dreset; dpr 691 checks=rust:SUCCESS,frontend:
@@ -1507,6 +1552,56 @@ dreset; dpr 690 merge=BEHIND; : > "$DD/fail-comments-690"
 out="$(deps_run -- rebase 690)"; rc=$?
 [ "$rc" != 0 ] && grep -q 'nothing was posted' <<<"$out" && [ ! -e "$DD/posted-690" ] \
     && ok "rebase refuses when it cannot read whether it already asked" || bad "rebase asked blind (rc=$rc): $out"
+echo "== maintainer deps recreate: the second ask, only after a rebase went unanswered =="
+dreset; dpr 690 merge=BEHIND asks=owner@old
+out="$(deps_run -- recreate 690)"; rc=$?
+if [ "$rc" = 0 ] && grep -q 'asked Dependabot to recreate' <<<"$out" && [ "$(wc -l < "$DD/posted-690")" = 1 ]; then
+    ok "a BEHIND pull request whose rebase went unanswered gets one @dependabot recreate, read back"
+else
+    bad "the recreate did not go out once (rc=$rc): $out"
+fi
+grep -qF -- '-f body=@dependabot recreate' "$DD/posted-690" && grep -q 'repos/o/r/issues/690/comments' "$DD/posted-690" \
+    && ok "posted with -f, so the leading @ is text and not a file name" || bad "the post was not -f body=@dependabot recreate: $(cat "$DD/posted-690")"
+grep -qE 'update-branch|pr merge|pr edit|pr close' "$DD/calls" \
+    && bad "deps recreate reached for the pull request itself: $(grep -E 'update-branch|pr merge|pr edit|pr close' "$DD/calls" | head -1)" \
+    || ok "and it never closes, edits or updates the pull request"
+out="$(deps_run -- recreate 690)"; rc=$?
+[ "$rc" != 0 ] && grep -q 'already asked' <<<"$out" && [ "$(wc -l < "$DD/posted-690")" = 1 ] \
+    && ok "a second recreate at the same head is refused and posts nothing" || bad "recreate asked twice at one head (rc=$rc): $out"
+dreset; dpr 690 merge=BEHIND
+out="$(deps_run -- recreate 690)"; rc=$?
+[ "$rc" != 0 ] && grep -q 'run maintainer deps rebase 690' <<<"$out" && [ ! -e "$DD/posted-690" ] \
+    && ok "a recreate with no rebase asked first is refused, and points at the rebase" \
+    || bad "recreate was asked before any rebase (rc=$rc): $out"
+dreset; dpr 690 merge=BEHIND asks=owner@fresh
+out="$(deps_run -- recreate 690)"; rc=$?
+[ "$rc" != 0 ] && grep -q 'less than 6h old' <<<"$out" && [ ! -e "$DD/posted-690" ] \
+    && ok "a recreate over a rebase that may still be answered is refused" || bad "recreate overwrote a fresh rebase (rc=$rc): $out"
+for case in "merge=CLEAN|not BEHIND or DIRTY" "commits=dep,human:carla|not a verified Dependabot" \
+            "author=carla|not a verified Dependabot" "cross=true howner=mallory|a fork head" "state=CLOSED|CLOSED"; do
+    args="${case%%|*}" want="${case#*|}"
+    dreset; read -r -a fx <<<"$args"; dpr 690 merge=BEHIND asks=owner@old "${fx[@]}"
+    out="$(deps_run -- recreate 690)"; rc=$?
+    [ "$rc" != 0 ] && grep -q "$want" <<<"$out" && [ ! -e "$DD/posted-690" ] \
+        && ok "recreate refuses with $args, and posts nothing" || bad "recreate with $args (rc=$rc): $out"
+done
+dreset; dpr 690 merge=BEHIND asks=owner@old; mkdir -p "$DD/state/leases"
+printf '{"holder":"interactive","kind":"interactive","note":"reading the bump","acquired":%s,"renewed":%s,"ttl_seconds":3600}\n' \
+    "$(date +%s)" "$(date +%s)" > "$DD/state/leases/pr-690.json"
+out="$(deps_run MAINTAINER_IN_RUN=deps/review -- recreate 690)"; rc=$?
+[ "$rc" != 0 ] && grep -q 'reading the bump' <<<"$out" && [ ! -e "$DD/posted-690" ] \
+    && ok "recreate refuses a pull request another actor has leased" || bad "recreate asked on a leased pull request (rc=$rc): $out"
+rm -f "$DD/state/leases/pr-690.json"
+dreset; dpr 690 merge=BEHIND asks=owner@old
+out="$(deps_run MAINTAINER_POST=off -- recreate 690)"; rc=$?
+[ "$rc" = 0 ] && grep -q 'would ask Dependabot to recreate #690' <<<"$out" && [ ! -e "$DD/posted-690" ] \
+    && ok "at POST=off it says what it would post and posts nothing" || bad "POST=off recreate (rc=$rc): $out"
+dreset; dpr 690 merge=BEHIND asks=owner@old; : > "$DD/swallow-690"
+out="$(deps_run -- recreate 690)"; rc=$?
+[ "$rc" != 0 ] && grep -q 'could not read a recreate request' <<<"$out" \
+    && ok "a recreate that cannot be read back is reported as not done" || bad "an unread recreate reported success (rc=$rc): $out"
+out="$(deps_run -- recreate)"; rc=$?
+[ "$rc" != 0 ] && ok "recreate with no pull request number is a usage error" || bad "recreate with no number exited 0: $out"
 for pdj in "$root"/profiles/*/deny.json; do
     pn="$(basename "$(dirname "$pdj")")"; w="$stub_dir/wall-$pn/settings.json"
     [ -f "$w" ] || { bad "$pn: no rendered wall to read"; continue; }
@@ -1695,9 +1790,17 @@ echo "== maintainer land: merge what the gate accepts, update one BEHIND pull re
 # Only this line runs tests/test_land.py: a python file under tests/ runs only when a case names it.
 # The count is asserted because a file that selects no test also exits 0.
 land_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_land.py" 2>&1)"; land_rc=$?
-[ "$land_rc" = 0 ] && grep -q '^Ran 45 tests' <<<"$land_out" \
-    && ok "land merges the first ready pull request, updates one BEHIND one and carries the approval only across a pure merge of the base (45 cases)" \
+[ "$land_rc" = 0 ] && grep -q '^Ran 52 tests' <<<"$land_out" \
+    && ok "land merges the first ready pull request, updates one BEHIND one and carries the approval only across a pure merge of the base (52 cases)" \
     || bad "maintainer land failed its cases (rc=$land_rc, tests/test_land.py): $(printf '%s' "$land_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
+
+echo "== maintainer attempts: a pull request held for a fault of the gate is verified again when the gate changes =="
+# Only this line runs tests/test_attempts.py: a python file under tests/ runs only when a case names it.
+# The count is asserted because a file that selects no test also exits 0.
+att_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_attempts.py" 2>&1)"; att_rc=$?
+[ "$att_rc" = 0 ] && grep -q '^Ran 52 tests' <<<"$att_out" \
+    && ok "attempts records how a verify ended, lists a repeat only for a gate fault under a changed gate, updates a BEHIND one with no blocking item, and comments once when the outcome changed (52 cases)" \
+    || bad "maintainer attempts failed its cases (rc=$att_rc, tests/test_attempts.py): $(printf '%s' "$att_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
 
 echo "== snapshot() stops when gh cannot list PRs or issues =="
 # Only this line runs tests/test_snapshot_gh_failure.py: a python file under

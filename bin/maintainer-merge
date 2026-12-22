@@ -56,7 +56,32 @@ scratch_dir() {
 # The merge window this invocation took, and has neither kept nor given back. A
 # refusal after the take is a `die`, and a `die` leaves one place to run code.
 WINDOW_TOOK=0
-_on_exit() { _remove_scratch; if [ "$WINDOW_TOOK" = 1 ]; then window_release; fi; }
+# How the verify in flight ended, for `maintainer attempts record` (the retry rule: a pull request held
+# for a fault of this gate is verified again when the gate changes). cmd_verify sets the pull request,
+# the head and the class as it learns them, and the EXIT hook hands them over, so a refusal ends in a
+# record as a receipt does. An empty class records nothing.
+ATTEMPT_PR=""; ATTEMPT_HEAD=""; ATTEMPT_CLASS=""
+attempt_flush() {
+    [ -n "$ATTEMPT_CLASS" ] || return 0
+    [[ "$ATTEMPT_PR" =~ ^[0-9]+$ ]] && [[ "$ATTEMPT_HEAD" =~ ^[0-9a-f]{40}$ ]] || return 0
+    local class="$ATTEMPT_CLASS"; ATTEMPT_CLASS=""
+    # The head is written only when it is a full commit id (the test above): an abbreviation could name
+    # another commit. Until the tree is extracted it is the head the caller gave, and after it the real one.
+    # A record that cannot be written is said, never swallowed: the retry rule reads it.
+    if lease_helper && MAINTAINER_STATE="$STATE" MAINTAINER_SLUG="$REPO_SLUG" MAINTAINER_PROFILE="${MAINTAINER_PROFILE:-}" \
+            "$LEASE_BIN" attempts record "$ATTEMPT_PR" "$ATTEMPT_HEAD" "$class" >/dev/null 2>&1; then
+        :
+    else
+        printf 'maintainer-merge: could not record this attempt of #%s (%s), so a fix of the gate will not repeat it\n' \
+            "$ATTEMPT_PR" "$class" >&2
+    fi
+}
+# A failure that a signal may have caused is not a verdict: 128 and up is a signal's status, so the class is
+# named only below that. The class is set here, in the branch of the failure, and never ahead of the call that
+# can fail, because a call that takes seconds (the suite pick under load) would hold a class while a signal ends
+# the run, and the EXIT hook would record a verdict nobody reached.
+attempt_unless_signalled() { [ "$1" -ge 128 ] || ATTEMPT_CLASS="$2"; }
+_on_exit() { attempt_flush; _remove_scratch; if [ "$WINDOW_TOOK" = 1 ]; then window_release; fi; }
 _executed && trap _on_exit EXIT
 # Same reasoning as maintainer-repo: `gh pr merge` runs inside this script, so
 # no Bash deny rule sees it. Without this, a POST=off rehearsal could merge a
@@ -2134,6 +2159,7 @@ cmd_verify() {
     lease_gate "$pr" verify
     local named="${5:-}"
     [ ${#sha} -ge 7 ] || die "head sha looks truncated: $sha"
+    ATTEMPT_PR="$pr"; ATTEMPT_HEAD="$sha"
     local rt; rt="$(container_runtime)" || die "no container runtime; install podman or docker. No container, no receipt."
 
     # One verify per pull request, for the same reason cmd_merge takes a lock.
@@ -2153,7 +2179,8 @@ cmd_verify() {
     local paths; paths="$(gh pr view "$pr" --repo "$REPO_SLUG" --json files --jq '.files[].path')"
     [ -n "$paths" ] || die "could not read the changed files for #$pr"
     local -a path_list; mapfile -t path_list <<< "$paths"
-    local dir; dir="$(suite_dir)" || die "this profile declares no verify.d/ suites; see docs/verifying.md"
+    local dir; dir="$(suite_dir)" \
+        || { attempt_unless_signalled $? no-suite; die "this profile declares no verify.d/ suites; see docs/verifying.md"; }
     local suite
     if [ -n "${VERIFY_PART:-}" ]; then
         # A part cannot be inferred. pick_suite exists to choose the one suite
@@ -2178,7 +2205,7 @@ cmd_verify() {
   proving it bites here adds nothing a merge re-checks. Name the suite that
   runs the code you mean to prove."
     else
-        suite="$(pick_suite "$named" "${path_list[@]}")" || exit 1
+        suite="$(pick_suite "$named" "${path_list[@]}")" || { attempt_unless_signalled $? no-suite; exit 1; }
     fi
     # shellcheck disable=SC1090
     . "$dir/$suite.sh"
@@ -2209,6 +2236,10 @@ cmd_verify() {
     extract_tree "v-$pr" "$work" || extracted=1
     git -C "$REPO_PATH" branch -D "v-$pr" >/dev/null 2>&1
     [ "$extracted" -eq 0 ] || die "cannot extract #$pr; nothing was verified"
+    # The head is read from the repository now, so a record names the commit that was verified. The
+    # class is set where a verdict is given and nowhere earlier: a signal that ends the run in the
+    # middle of a container leaves no record, because no verdict was reached.
+    ATTEMPT_HEAD="$real_head"
 
     local links; links="$(tree_escapes "$work")"
     if [ -n "$links" ]; then
@@ -2334,10 +2365,10 @@ $(printf '%s' "$gmsg" | sed 's/^/    /')"
             -v "$work:/repo:z" "${EXTRA_ARGS[@]}" \
             -w /repo "$(suite_image)" \
             sh -c "$(suite_prefetch_command)" >"$work/prefetch.log" 2>&1 \
-        || die "the dependency fetch failed. That is my container's network or a
+        || { ATTEMPT_CLASS="env"; die "the dependency fetch failed. That is my container's network or a
   lockfile that does not match the manifests, not the pull request's test:
 
-$(tail -5 "$work/prefetch.log" | sed 's/^/    /')"
+$(tail -5 "$work/prefetch.log" | sed 's/^/    /')"; }
     fi
 
     local clean_log="$work/clean.log" mut_log="$work/mutated.log"
@@ -2345,6 +2376,7 @@ $(tail -5 "$work/prefetch.log" | sed 's/^/    /')"
     run_in_container "$clean_log"; local clean_rc=$?
     if [ "$clean_rc" != 0 ]; then
         if looks_killed "$clean_rc"; then
+            ATTEMPT_CLASS="env"
             die "the unmutated run was KILLED (exit $clean_rc), so it never reached a verdict.
 
   That is my container hitting its memory cap or its timeout, not #$pr. Raise
@@ -2362,10 +2394,11 @@ $(tail -5 "$work/prefetch.log" | sed 's/^/    /')"
         # missing interpreter.
         local env_hit
         if env_hit="$(looks_environmental "$clean_log")"; then
+            ATTEMPT_CLASS="env"
             die "the unmutated test failed on my suite environment, not the pull request.
 
   the line that says so:
-$(printf '%s' "$env_hit" | sed 's/^/    /')
+$(printf '%s' "$env_hit" | sed 's/^/    /')$(failing_block "$clean_log")
 
   the last of the run:
 $(tail -5 "$clean_log" | sed 's/^/    /')
@@ -2375,7 +2408,13 @@ $(tail -5 "$clean_log" | sed 's/^/    /')
   profiles/*/verify.d/ (suite_image, suite_needs, the mount flags) and run
   this again. Do NOT report the contributor as failing their own test."
         fi
-        die "the test does not pass unmutated (rc=$clean_rc); nothing to prove yet
+        # 125 is the container runtime's own failure to run the image at all (podman: an image that is not
+        # there, a runtime error), which is this host and not the pull request.
+        [ "$clean_rc" != 125 ] || ATTEMPT_CLASS="env"
+        [ "$clean_rc" = 125 ] || ATTEMPT_CLASS="fail"
+        die "the test does not pass unmutated (rc=$clean_rc); nothing to prove yet$(failing_block "$clean_log")
+
+  the last of the run:
 $(tail -5 "$clean_log" | sed 's/^/    /')"
     fi
 
@@ -2385,8 +2424,8 @@ $(tail -5 "$clean_log" | sed 's/^/    /')"
     # reads as proof. Each suite says how to count; a suite that cannot say gets
     # no receipt.
     local ran; ran="$(suite_ran "$clean_log")"
-    [ "${ran:-0}" -ge 1 ] || die "'$filter' produced no evidence it ran anything; a vacuous pass proves nothing
-$(tail -3 "$clean_log" | sed 's/^/    /')"
+    [ "${ran:-0}" -ge 1 ] || { ATTEMPT_CLASS="fail"; die "'$filter' produced no evidence it ran anything; a vacuous pass proves nothing
+$(tail -3 "$clean_log" | sed 's/^/    /')"; }
     say "$suite suite: evidence of $ran executed unit(s), passing unmutated"
 
     say "applying the mutation and re-running"
@@ -2400,10 +2439,11 @@ $(tail -3 "$clean_log" | sed 's/^/    /')"
     # with the dereferenced content, so this must never see one.
     local mutated_list
     mutated_list="$(apply_mutation "$work" "$mutation")" \
-        || die "mutation failed to apply, or used a sandboxed sed command (e/w/r are refused)"
+        || { ATTEMPT_CLASS="fail"; die "mutation failed to apply, or used a sandboxed sed command (e/w/r are refused)"; }
     local -a mutated=()
     [ -n "$mutated_list" ] && mapfile -t mutated <<< "$mutated_list"
     if [ "${#mutated[@]}" -lt 1 ]; then
+        ATTEMPT_CLASS="fail"
         die "the mutation changed nothing, so this run says nothing about the guard.
 
   sed matched no line in any file this suite mutates:
@@ -2445,6 +2485,7 @@ $(tail -3 "$clean_log" | sed 's/^/    /')"
             done
         done
         if [ "$diff_has_prod" = 1 ] && [ "$mutation_hit_prod" = 0 ]; then
+            ATTEMPT_CLASS="fail"
             die "the mutation landed only outside production code, so this run says
   nothing about the guard.
 
@@ -2464,6 +2505,7 @@ $(printf '    %s\n' "${mutated[@]}")
         # that added the check above; the check asked only whether the mutation
         # hit production, never whether it hit the diff.
         if [ "$diff_has_prod" = 1 ] && [ "$mutation_hit_changed" = 0 ]; then
+            ATTEMPT_CLASS="fail"
             die "the mutation landed on production code this pull request did not change, so this
   run says nothing about the change.
 
@@ -2479,6 +2521,7 @@ $(printf '    %s\n' ${changed_prod[@]+"${changed_prod[@]}"})
     run_in_container "$mut_log"; local mut_rc=$?
 
     if [ "$mut_rc" = 0 ]; then
+        ATTEMPT_CLASS="fail"
         die "THE GUARD DOES NOT BITE: '$filter' still passes with the mutation applied.
   This is the defect the gate exists for. No receipt written."
     fi
@@ -2486,12 +2529,16 @@ $(printf '    %s\n' ${changed_prod[@]+"${changed_prod[@]}"})
     # non-zero used to count as the guard biting, and a container the memory
     # cap killed would have minted a receipt for a proof that never ran.
     if looks_killed "$mut_rc"; then
+        ATTEMPT_CLASS="env"
         die "the mutated run was KILLED (exit $mut_rc), so nothing was proved.
 
   A killed container is not a guard biting. Raise MAINTAINER_VERIFY_MEMORY or
   lower MAINTAINER_CARGO_JOBS and run it again. No receipt written."
     fi
 
+    # The proof held. What can still stop the receipt is the gate's own: a missing key, a state
+    # directory it cannot write, a receipt it cannot trust.
+    ATTEMPT_CLASS="env"
     mkdir -p "$RECEIPTS"
     # Fold this proof into a receipt already earned at this head, or start one.
     # Only in part mode: a plain `verify` covers the whole diff by construction
@@ -2560,6 +2607,7 @@ json.dump({
 }, open(out, "w"), indent=2)
 PYEOF
     receipt_seal "$RECEIPTS/$pr.json"
+    ATTEMPT_CLASS="pass"
     say "receipt recorded for #$pr at ${real_head:0:8} (observed: clean pass, mutated fail)"
 }
 
@@ -2617,6 +2665,26 @@ looks_killed() {  # $1 = an exit code
     case "${1:-}" in 137|143|124) return 0 ;; *) return 1 ;; esac
 }
 
+# The cases that failed in a clean run, one per line, at most 20, each cut to 200
+# characters. A refusal that showed only `tail -5` named nothing when the run was
+# the whole shell suite, whose last lines are its summary: #391 failed 40 cases and
+# the gate printed none of them, so nobody could tell the container from the pull
+# request (#392). A log with no FAIL line (a cargo run) prints nothing, and the
+# tail still speaks for it.
+failing_cases() {  # $1 = log
+    local n
+    n="$(grep -acE '^ *FAIL ' "$1" 2>/dev/null)" || n=0
+    grep -aE '^ *FAIL ' "$1" 2>/dev/null | head -20 | cut -c1-200
+    [ "${n:-0}" -le 20 ] || printf '  ... and %s more\n' "$((n - 20))"
+}
+
+# What a refusal prints about the failing cases: nothing, or a blank line, a label
+# and the cases (see failing_cases).
+failing_block() {  # $1 = log
+    local f; f="$(failing_cases "$1")"
+    [ -z "$f" ] || printf '\n\n  the failing case(s):\n%s' "$(printf '%s\n' "$f" | sed 's/^/    /')"
+}
+
 looks_environmental() {
     # Built by concatenation. A backslash-newline inside single quotes is
     # literal, so writing this as one wrapped string silently turns the
@@ -2654,8 +2722,15 @@ looks_environmental() {
     # nothing, and named no shape, so deciding whether the gate was right meant
     # reading this function and guessing. A refusal nobody can act on is where
     # --admin comes from.
+    #
+    # A passing case is not evidence about the environment. The shell suite
+    # prints its own test of this function as PASS lines that quote these very
+    # shapes ("PASS  and so does: ERROR: required tool is missing: cargo"), so
+    # every clean run of the full suite held a match, and any failing case in a
+    # magent shell verify was blamed on the container (#392). The filter is the
+    # one first_failure_line applies: a line that starts with PASS is dropped.
     local hit
-    hit="$(grep -aiE "$shapes" "$1" 2>/dev/null | tail -1)"
+    hit="$(grep -avE '^ *PASS ' "$1" 2>/dev/null | grep -aiE "$shapes" | tail -1)"
     [ -n "$hit" ] || return 1
     printf '%s' "$hit"
 }

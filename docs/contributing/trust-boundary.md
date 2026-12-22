@@ -361,7 +361,7 @@ notes two holes found in this class.
 - The scripts that post honour the variable themselves: `cmd_merge` and
   `cmd_update` in `bin/maintainer-merge`, `cmd_prune` and `cmd_fixup` in
   `bin/maintainer-repo`, and `file-issue`, `assign`, `release`, `offer`,
-  `settle` and `deps rebase` in `bin/maintainer`. In `bin/maintainer` anything
+  `settle`, `unclaim`, `edit-body` and `deps rebase` in `bin/maintainer`. In `bin/maintainer` anything
   other than the exact value `on` rehearses (`file-issue` also takes
   `--dry-run`).
 - A prompt may describe what `POST=off` does. It may not say which state is in

@@ -206,6 +206,34 @@ grep -qi 'system library\|custom build command' <<<"$gp" \
     || bad "narrowing the shape lost the case it was written for: '$gp'"
 sc_end; fi
 
+# A failed clean run names its failing cases. The refusal showed `tail -5`, and the
+# tail of the whole shell suite is its summary, so a run with 40 failures named none
+# of them and nobody could tell the container from the pull request (#392).
+if sc_case 5; then
+{ printf '  PASS  one\n'; for i in 1 2 3; do printf '  FAIL  case %s broke\n' "$i"; done; printf '  2 passed, 3 failed\n'; } > "$envd/fails.log"
+fc=$(bash -c 'eval "$(sed -n "/^failing_cases()/,/^}/p" "$1")"; failing_cases "$2"' _ "$env_mg" "$envd/fails.log") || true
+[ "$(printf '%s\n' "$fc" | grep -c '^  FAIL  case')" = 3 ] && ! grep -q PASS <<<"$fc" \
+    && ok "failing_cases lists every FAIL line of a clean run and no PASS line" \
+    || bad "failing_cases did not return exactly the FAIL lines: '$fc'"
+{ for i in $(seq 1 25); do printf '  FAIL  case %s\n' "$i"; done; } > "$envd/many.log"
+fm=$(bash -c 'eval "$(sed -n "/^failing_cases()/,/^}/p" "$1")"; failing_cases "$2"' _ "$env_mg" "$envd/many.log") || true
+[ "$(printf '%s\n' "$fm" | grep -c '^  FAIL')" = 20 ] && grep -q '\.\.\. and 5 more' <<<"$fm" \
+    && ok "a run that broke 25 cases shows 20 and says 5 more" \
+    || bad "failing_cases did not cap at 20 and count the rest: '$(printf '%s' "$fm" | tail -2)'"
+fn=$(bash -c 'eval "$(sed -n "/^failing_cases()/,/^}/p" "$1")"; failing_cases "$2"' _ "$env_mg" "$envd/real.log") || true
+[ -z "$fn" ] \
+    && ok "a log with no FAIL line (a cargo run) prints nothing, so the tail still speaks" \
+    || bad "failing_cases invented lines for a log with no FAIL line: '$fn'"
+fb=$(bash -c 'eval "$(sed -n "/^failing_cases()/,/^}/p" "$1")"; eval "$(sed -n "/^failing_block()/,/^}/p" "$1")"; failing_block "$2"' _ "$env_mg" "$envd/fails.log") || true
+fe=$(bash -c 'eval "$(sed -n "/^failing_cases()/,/^}/p" "$1")"; eval "$(sed -n "/^failing_block()/,/^}/p" "$1")"; failing_block "$2"' _ "$env_mg" "$envd/real.log") || true
+grep -q 'the failing case(s):' <<<"$fb" && grep -q '^    ' <<<"$fb" && [ -z "$fe" ] \
+    && ok "the refusal block is labelled and indented, and empty when no case failed" \
+    || bad "failing_block did not label the cases or did not stay empty for a log without any: '$fb' / '$fe'"
+[ "$(grep -c 'failing_block "\$clean_log"' "$env_mg")" = 2 ] \
+    && ok "both clean-run refusals, environmental or not, print the failing cases" \
+    || bad "a clean-run refusal does not name the failing cases"
+sc_end; fi
+
 echo "== the failure taxonomy is configuration, not a regex buried in a function =="
 # Two instructions met by one change. The shapes that decide whether a run is
 # retried, escalated or left unexplained were an alternation inside a shell

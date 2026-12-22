@@ -4,9 +4,9 @@
 
 use crate::real::{FileLocks, RealGateGit, RealGh, RealHelper, RealIdentity, Runner};
 use crate::{
-    Account, CommitId, GateGit, GhPort, Helper, HelperMissing, HoldersFailure, IdentityPort,
-    IssueNumber, Landing, LeaseAnswer, LockError, LockPort, MergeState, PrNumber, WhoAmI,
-    WindowReleaseFailed, WindowTake,
+    Account, AttemptClass, AttemptNotRecorded, CommitId, GateGit, GhPort, Helper, HelperMissing,
+    HoldersFailure, IdentityPort, IssueNumber, Landing, LeaseAnswer, LockError, LockPort,
+    MergeState, PrNumber, WhoAmI, WindowReleaseFailed, WindowTake,
 };
 use mx_ports::{Effect, EffectLog, FakeProc, ProcEffect, ProcError, Script};
 use std::collections::BTreeMap;
@@ -690,6 +690,57 @@ fn a_missing_helper_is_missing_for_each_window_call() {
     assert_eq!(
         helper.window_release(),
         Err(WindowReleaseFailed {
+            output: "no `maintainer` helper beside maintainer-merge or on PATH".into()
+        })
+    );
+    assert!(argv_of(&log).is_empty(), "nothing was started");
+}
+
+#[test]
+fn an_attempt_record_is_one_call_with_the_pull_request_the_full_head_and_the_class_word() {
+    let head = CommitId::parse(&"ab".repeat(20)).unwrap();
+    for (class, word) in [
+        (AttemptClass::Pass, "pass"),
+        (AttemptClass::Env, "env"),
+        (AttemptClass::NoSuite, "no-suite"),
+        (AttemptClass::Fail, "fail"),
+    ] {
+        let (answer, argv) = ask_helper(
+            &["attempts", "record", "7", head.as_str(), word],
+            0,
+            "recorded #7\n",
+            |h| h.attempt_record(&pr(), &head, class),
+        );
+        assert_eq!(answer, Ok(()), "{word}");
+        assert_eq!(argv.len(), 1, "one call, and it is the one the bash makes");
+    }
+}
+
+#[test]
+fn an_attempt_record_the_helper_refuses_says_what_the_helper_printed() {
+    let head = CommitId::parse(&"ab".repeat(20)).unwrap();
+    let (answer, _) = ask_helper(
+        &["attempts", "record", "7", head.as_str(), "env"],
+        1,
+        "maintainer: cannot write the record\n",
+        |h| h.attempt_record(&pr(), &head, AttemptClass::Env),
+    );
+    assert_eq!(
+        answer,
+        Err(AttemptNotRecorded { output: "maintainer: cannot write the record".into() })
+    );
+}
+
+#[test]
+fn a_missing_helper_records_no_attempt_and_says_where_it_looked() {
+    let log = EffectLog::new();
+    let proc = FakeProc::new(&log);
+    let runner = Runner::new(&proc, &vars());
+    let helper = RealHelper::new(&runner, Path::new("/nonexistent"), "/nonexistent", Vec::new());
+    let head = CommitId::parse(&"ab".repeat(20)).unwrap();
+    assert_eq!(
+        helper.attempt_record(&pr(), &head, AttemptClass::Pass),
+        Err(AttemptNotRecorded {
             output: "no `maintainer` helper beside maintainer-merge or on PATH".into()
         })
     );

@@ -47,3 +47,10 @@ suite_ran() {  # $1 = the clean log
     local n; n="$(sed -n 's/^ *\([0-9]\+\) passed.*/\1/p' "$1" | tail -1)"
     printf '%s' "${n:-0}"
 }
+
+# The suite copies itself to /tmp/w and drives run.sh, which stops below MIN_FREE_GIB (10)
+# free on the state directory. The default 256m tmpfs sat under that floor, so 38 cases
+# failed in every clean run and no pull request earned a receipt (#393). tmpfs is a cap, not
+# a reservation: the suite's real peak is a few hundred MB. Suite 05 checks this stays above
+# the floor in lib/defaults.env.
+suite_tmpfs() { printf '16g'; }
