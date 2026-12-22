@@ -21,6 +21,8 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/mojo-verify/venv UV_PYTHON_DOWNLOADS=never UV_NO
 ARG MOJO_DLLM_COMMIT=e4d24a1a008e9ba07308bb207d7a6e8036959799
 ADD --checksum=sha256:1bebc42990afa1b137c8410607080f93caa4a88ec636287fb60ee983dbddc6f1 https://raw.githubusercontent.com/dllm-labs/mojo-dllm/${MOJO_DLLM_COMMIT}/uv.lock /opt/mojo-verify/lock/uv.lock
 ADD --checksum=sha256:7043b7fa3a8428d90caff623a4480e60c3f0ebcb0218d29ae464040ed3538000 https://raw.githubusercontent.com/dllm-labs/mojo-dllm/${MOJO_DLLM_COMMIT}/pyproject.toml /opt/mojo-verify/lock/pyproject.toml
+# podman writes a URL fetched by ADD as 0600 owned by root; the suite runs as the host user.
+RUN chmod 0644 /opt/mojo-verify/lock/uv.lock /opt/mojo-verify/lock/pyproject.toml
 RUN cd /opt/mojo-verify/lock \
  && uv sync --frozen --no-install-project --only-group test --only-group fixtures --only-group lint \
       --python /usr/local/bin/python3.13 \

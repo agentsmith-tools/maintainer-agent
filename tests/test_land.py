@@ -294,6 +294,82 @@ class Land(unittest.TestCase):
             self.mod.cmd_land(["--dry-run"])
         self.assertEqual(order[:2], ["pin", "list"])
 
+    # --- the author pressed Update branch, or has to -------------------------------------
+
+    def old_approval(self, number, state="APPROVED", **kw):
+        return row(number, approved=False, verdicts=[
+            {"author": {"login": ME}, "state": state, "commit": {"oid": "b" * 40},
+             "submittedAt": "2026-12-10T10:00:00Z"}], **kw)
+
+    def test_an_approval_left_behind_by_an_authors_update_is_carried(self):
+        _, out = self.land([self.old_approval(7)], {("merge", "7", False): OTHER})
+        self.assertEqual(self.carry_calls, [("7", "b" * 40)])
+        self.assertIn("#7: approval carried", out)
+
+    def test_a_head_that_moved_with_new_work_is_left_alone_and_silent(self):
+        self.carry_result = (False, "abc is not a merge of two commits")
+        _, out = self.land([self.old_approval(7)], {})
+        self.assertEqual(len(self.carry_calls), 1)
+        self.assertNotIn("#7", out)
+
+    def test_nothing_is_carried_for_a_change_request_a_draft_dependabot_or_my_own(self):
+        rows = [self.old_approval(1, state="CHANGES_REQUESTED"), self.old_approval(2, draft=True),
+                self.old_approval(3, author=self.mod.DEPENDABOT_APP), self.old_approval(4, author=ME)]
+        self.land(rows, {})
+        self.assertEqual(self.carry_calls, [])
+
+    def test_a_dry_run_carries_nothing(self):
+        self.land([self.old_approval(7)], {}, "--dry-run")
+        self.assertEqual(self.carry_calls, [])
+
+    ASK = (1, "", "maintainer-merge: will not update #7: the author must press Update branch; they have not "
+                  "allowed maintainer edits\n")
+
+    def ask(self, thread, *args):
+        posted = []
+
+        def spawn(argv, **kw):
+            self.assertEqual(argv[:4], ("gh", "api", "-X", "POST"), argv)
+            posted.append([a for a in argv if a.startswith("body=")][0])
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        def lines(*a):
+            if isinstance(thread, BaseException):
+                raise thread
+            return thread
+
+        answers = {("merge", "7", False): BEHIND, ("update", "7", False): self.ASK}
+        with mock.patch.object(self.mod, "_spawn", spawn), mock.patch.object(self.mod, "_gh_lines", lines):
+            _, out = self.land([row(7, state="BEHIND")], answers, *args)
+        return posted, out
+
+    def test_a_fork_i_cannot_push_to_is_asked_once_for_an_update(self):
+        posted, out = self.ask([])
+        self.assertEqual(len(posted), 1, out)
+        self.assertIn("press Update branch", posted[0])
+        self.assertIn(self.mod._LAND_ASK_MARK.format(head=f"{7:040x}"), posted[0])
+        self.assertIn("#7: asked its author", out)
+
+    def test_it_does_not_ask_twice_for_the_same_head(self):
+        thread = [{"user": ME, "body": "x " + self.mod._LAND_ASK_MARK.format(head=f"{7:040x}")}]
+        posted, _ = self.ask(thread)
+        self.assertEqual(posted, [])
+
+    def test_a_marker_somebody_else_wrote_does_not_stop_the_request(self):
+        thread = [{"user": "stranger", "body": self.mod._LAND_ASK_MARK.format(head=f"{7:040x}")}]
+        posted, _ = self.ask(thread)
+        self.assertEqual(len(posted), 1)
+
+    def test_an_unreadable_thread_asks_nothing(self):
+        posted, out = self.ask(SystemExit("no"))
+        self.assertEqual(posted, [])
+        self.assertIn("cannot read the thread", out)
+
+    def test_a_dry_run_asks_nothing_and_says_so(self):
+        posted, out = self.ask([], "--dry-run")
+        self.assertEqual(posted, [])
+        self.assertIn("would ask", out)
+
     def test_an_unknown_argument_is_a_usage_error(self):
         with self.assertRaises(self.mod._Usage):
             self.land([], {}, "--now")

@@ -50,6 +50,10 @@ suite_image() { printf 'localhost/mojo-verify:1'; }
 # and gives check_format.sh its file list.
 suite_needs() { printf 'bash git mojo python3 cc'; }
 
+# What `maintainer repair-images` runs in a fresh build before the live tag moves to it: the compiler
+# starts, and the lock the suite compares is readable by the user it runs as.
+suite_smoke() { printf 'mojo --version && test -r /opt/mojo-verify/lock/uv.lock'; }
+
 suite_mutate_glob() { printf '%s\n' '*.mojo'; }
 
 # Measured over one whole unmutated run of main at 4 CPUs, with a python suite

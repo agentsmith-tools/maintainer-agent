@@ -73,6 +73,23 @@ grep -qE '^ADD --checksum=sha256:[0-9a-f]{64} https://raw\.githubusercontent\.co
     && ok "the docs recipe fetches main's .markdownlint.json by commit and checks its sha256" \
     || bad "the docs recipe does not pin main's .markdownlint.json"
 
+echo "== a file an image fetches by ADD is readable by the user its suite runs as =="
+# podman writes a URL fetched by ADD as 0600 owned by root, and a suite run with --userns=keep-id is
+# not root. The mojo suite reads its image's copy of uv.lock, got EACCES, and no mojo-dllm pull request
+# could earn a receipt (2026-12-22). Every fetched file needs a chmod that names it, or --chmod on the ADD.
+md_total=0; md_unreadable=""
+for md_cf in "$root"/profiles/*/verify.d/*.Containerfile; do
+    md_modes="$(grep -E '^(RUN|[[:space:]]+&&) .*chmod (0644|a\+r) ' "$md_cf" | tr ' \t' '\n\n')"
+    while read -r md_dest; do
+        [ -n "$md_dest" ] || continue
+        md_total=$((md_total+1))
+        grep -qxF -- "$md_dest" <<<"$md_modes" || md_unreadable="$md_unreadable ${md_cf#"$root"/}:$md_dest"
+    done < <(awk '/^ADD / && /https:\/\// && !/--chmod=(0644|644)/ {print $NF}' "$md_cf")
+done
+[ "$md_total" -ge 5 ] && [ -z "$md_unreadable" ] \
+    && ok "every file a verify image fetches by ADD is made readable ($md_total files)" \
+    || bad "a verify image fetches a file its suite user cannot read ($md_total checked):$md_unreadable"
+
 # A pull request that changes a lock must get no receipt from these suites, because the image ran main's
 # lock and not the pull request's. PROD_GLOBS lists pyproject.toml and uv.lock, so a suite that does not
 # claim them cannot write a receipt for a diff that touches them; mojo-dllm.lock is outside PROD_GLOBS,

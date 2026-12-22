@@ -1790,17 +1790,31 @@ echo "== maintainer land: merge what the gate accepts, update one BEHIND pull re
 # Only this line runs tests/test_land.py: a python file under tests/ runs only when a case names it.
 # The count is asserted because a file that selects no test also exits 0.
 land_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_land.py" 2>&1)"; land_rc=$?
-[ "$land_rc" = 0 ] && grep -q '^Ran 52 tests' <<<"$land_out" \
-    && ok "land merges the first ready pull request, updates one BEHIND one and carries the approval only across a pure merge of the base (52 cases)" \
+[ "$land_rc" = 0 ] && grep -q '^Ran 61 tests' <<<"$land_out" \
+    && ok "land merges the first ready pull request, updates one BEHIND one and carries the approval only across a pure merge of the base (61 cases, among them an approval carried over the author's own update and one request to update)" \
     || bad "maintainer land failed its cases (rc=$land_rc, tests/test_land.py): $(printf '%s' "$land_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
 
 echo "== maintainer attempts: a pull request held for a fault of the gate is verified again when the gate changes =="
 # Only this line runs tests/test_attempts.py: a python file under tests/ runs only when a case names it.
 # The count is asserted because a file that selects no test also exits 0.
 att_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_attempts.py" 2>&1)"; att_rc=$?
-[ "$att_rc" = 0 ] && grep -q '^Ran 52 tests' <<<"$att_out" \
-    && ok "attempts records how a verify ended, lists a repeat only for a gate fault under a changed gate, updates a BEHIND one with no blocking item, and comments once when the outcome changed (52 cases)" \
+[ "$att_rc" = 0 ] && grep -q '^Ran 57 tests' <<<"$att_out" \
+    && ok "attempts records how a verify ended, lists a repeat only for a gate fault under a changed gate, updates a BEHIND one with no blocking item, and comments once when the outcome changed, and repeats a clean review that left no record (57 cases)" \
     || bad "maintainer attempts failed its cases (rc=$att_rc, tests/test_attempts.py): $(printf '%s' "$att_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
+
+echo "== maintainer close: an issue a merged commit fixed is closed only when nobody holds it =="
+# Only this line runs tests/test_close.py. The count is asserted because a file that selects no test also exits 0.
+close_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_close.py" 2>&1)"; close_rc=$?
+[ "$close_rc" = 0 ] && grep -q '^Ran 16 tests' <<<"$close_out" \
+    && ok "close refuses without a merged commit, with a holder or an open closing pull request, and on any unreadable answer (16 cases)" \
+    || bad "maintainer close failed its cases (rc=$close_rc, tests/test_close.py): $(printf '%s' "$close_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
+
+echo "== maintainer repair-images: a verify image whose recipe changed is rebuilt only with SELF_REPAIR=on =="
+# Only this line runs tests/test_repair_images.py.
+rimg_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_repair_images.py" 2>&1)"; rimg_rc=$?
+[ "$rimg_rc" = 0 ] && grep -q '^Ran 19 tests' <<<"$rimg_out" \
+    && ok "repair-images moves the live tag only after a build and a smoke run, once per recipe in six hours, and never with the flag off (19 cases)" \
+    || bad "maintainer repair-images failed its cases (rc=$rimg_rc, tests/test_repair_images.py): $(printf '%s' "$rimg_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
 
 echo "== snapshot() stops when gh cannot list PRs or issues =="
 # Only this line runs tests/test_snapshot_gh_failure.py: a python file under

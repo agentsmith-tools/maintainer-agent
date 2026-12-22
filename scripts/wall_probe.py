@@ -573,6 +573,8 @@ CONTROLS = (
     ("maintainer release 5 someone because", True),
     ("maintainer unclaim 5", True),
     ("maintainer edit-body 5 'old line' 'new line'", True),
+    ("maintainer close 5 --commit abc1234 --body-file b", True),
+    ("maintainer repair-images", True),
     ("maintainer offer 5 someone text", True),
     ("maintainer settle", True),
     ("maintainer stale", True),

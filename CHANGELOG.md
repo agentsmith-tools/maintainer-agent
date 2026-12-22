@@ -10,6 +10,45 @@ middle digit.
 
 ## [Unreleased]
 
+### Security
+
+- **CodeQL action 4.39.7.** It fixes GHSA-r4rr-x8p7-qv2x, where registry tokens given to `codeql-action/init` could
+  reach later steps and artifacts. `upload-pages-artifact` moves to 5.0.1.
+
+### Added
+
+- **`maintainer repair-images`: a verify image whose recipe changed is rebuilt (#414).** `verify` never built and
+  `maintainer-doctor` only printed the command, so mojo-dllm spent six runs on "required tool is missing" with one
+  pull request held. With `SELF_REPAIR=on` the model-free `land` pass now builds a `localhost/` image whose
+  `maintainer.recipe` label differs from the installed recipe, or that is missing. It builds to a side tag under a
+  memory cap, runs the suite's tools and its `suite_smoke` with no network as the suite's user, and moves the live
+  name only after both pass, keeping the old image as `:prev`. One attempt per recipe per six hours, none below the
+  disk floor, one build at a time, and a `NO_SELF_REPAIR` file in the state directory stops every self-repair verb.
+  It reads recipes from the installed profile and never from `PROFILE_DIR`.
+- **`maintainer close <issue> --commit <sha> --body-file <file>` (#421).** An issues run could find that a merged
+  commit fixed an issue and had no way to close it, because `gh issue close` is denied. The verb refuses unless the
+  commit is on the default branch and named in the comment, the issue is open, nobody holds it and no open pull
+  request closes it.
+
+### Changed
+
+- **`land` follows an author's own "Update branch".** The head moved past the approval, so the pull request waited
+  for a model run that had nothing new to read. The approval is now carried under the same rule as `land`'s own
+  updates, and a `BEHIND` fork without maintainer edits is asked once per head to press the button.
+
+### Fixed
+
+- **`attempts retry` lists a pull request that this account only commented on and that has no record (#432).** A
+  verify that failed before the records existed left none, so the gate's own fault became a permanent wait.
+- **A PASS line that starts with leaked text no longer passes the log filters (#430).** `looks_environmental` prints
+  without a newline, the suite's next `PASS` landed on that line, and a clean run read as an environment failure.
+  Both gates now drop a line with `  PASS  ` inside it unless it starts with `FAIL`, and the suite discards the output.
+- **The mojo and python verify images could not be used by their suites (#413 follow-up).** `podman build` writes a
+  file fetched by `ADD` as 0600 owned by root and the suite runs as the host user, so `uv.lock` read as
+  "Permission denied". The recipes now set 0644, and a test requires it of every `ADD` from a URL.
+- **Every action pin comment names a full version**, so a moved major tag cannot turn the pin check red again (#429),
+  and a test refuses a floating one. `tests/docs-pin-comment.sh`, which nothing ran, is gone.
+
 ## [0.14.4] - 2026-12-14
 
 ### Added

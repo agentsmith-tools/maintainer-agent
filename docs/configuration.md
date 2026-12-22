@@ -51,6 +51,9 @@ same file, so a number is changed in one place.
 | `DOCTOR_LEASE_HOURS` | 12 | hours since a lease was last renewed before `maintainer-doctor` warns that it was forgotten |
 | `OPENCODE_MODEL` | groq/openai/gpt-oss-120b | model the opencode backend uses when the profile names a Claude model |
 | `DEPS_AUTOMERGE` | minor | which green Dependabot bumps `maintainer deps` sends to `verify`: `none`, `patch` (every member semver-patch) or `minor` (patch or minor). A Docker digest bump that keeps its image and tag has no semver class and passes at `patch` and `minor`. A semver-major member always goes to a person |
+| `IMAGE_RETRY_SECONDS` | 21600 | seconds `maintainer repair-images` waits before it tries the same recipe again |
+| `IMAGE_BUILD_TIMEOUT` | 3600 | seconds one image build of `repair-images` may run before it is killed |
+| `IMAGE_BUILD_MEMORY` | 8g | memory cap of that build, set on the `systemd-run --user --scope` it runs in. Without a user scope the build runs uncapped and says so |
 | `LAND_INFLIGHT_SECONDS` | 3600 | seconds during which a started check of an approved pull request counts as still running for `maintainer land`, which updates no other pull request meanwhile. A pending check counts whatever its age |
 | `DEPS_REBASE_WAIT_HOURS` | 6 | hours an unanswered `@dependabot rebase` may stand before `maintainer deps` stops waiting: the next step is one `@dependabot recreate`, and a recreate unanswered for as long again goes to a person |
 | `DEPS_UNKNOWN_READS` | 3 | reads `maintainer deps` makes of a merge state GitHub answers `UNKNOWN`, before it reports it |
@@ -80,6 +83,13 @@ command that prints the profile's test count, run in the scratch clone by
 It must count statically (`grep -c`, `find | wc -l`), because it runs over a
 contributor's tree: a command that builds or runs their tests runs their code.
 With it unset, a `test-count` item is refused.
+
+`SELF_REPAIR` is the other one: `on` lets the runner repair its own tracker state and verify images (`unclaim`,
+`edit-body`, `repair-images`, the last also run by `land`), and anything else, the default, leaves them to a person.
+It is read from the deployed `profile.env` alone, so an environment variable cannot turn it on. A file named
+`NO_SELF_REPAIR` in the profile's state directory stops all of them at once. `repair-images` builds from the installed
+`verify.d` recipes, never from `PROFILE_DIR`; a suite can declare `suite_smoke`, a command the new image has to pass
+before the live name moves to it.
 
 ## Environment variables that are not defaults
 

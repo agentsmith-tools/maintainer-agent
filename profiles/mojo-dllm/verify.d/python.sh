@@ -52,6 +52,9 @@ suite_needs() { printf 'bash python3 pytest git uv g++ timeout /usr/bin/kill /us
 
 # One glob per shape suite_covers claims. `mojo-dllm` is the extensionless
 # launcher script; tools/ref and the llama stub are C++.
+# What `maintainer repair-images` runs in a fresh build before the live tag moves to it.
+suite_smoke() { printf 'test -r /opt/mojo-verify/lock/uv.lock'; }
+
 suite_mutate_glob() { printf '%s\n' '*.py' '*.sh' 'mojo-dllm' '*.cpp' '*.h' '*.txt'; }
 
 # The tests write fixture trees under /tmp. 256m filled on the first measured

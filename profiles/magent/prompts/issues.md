@@ -10,7 +10,9 @@ the current tree. This repository changes fast and its issues were written
 against a specific state of it.
 
 An issue whose defect has been fixed gets a comment saying which commit fixed
-it and what proves it, then it closes. An issue whose evidence no longer
+it and what proves it, then it closes: write the comment to a file and run
+`maintainer close <issue> --commit <sha> --body-file <file>`, which refuses when
+somebody holds the issue or an open pull request still closes it. An issue whose evidence no longer
 resolves gets corrected, not deleted.
 
 ## 2. File only what you measured

@@ -1338,8 +1338,19 @@ def _writes_held_back() -> str:
     post = _setting("MAINTAINER_POST", "POST", "off").strip().lower()
     if post != "on":
         return f"POST={post or 'off'}"
+    return _repair_off()
+
+
+def _repair_off() -> str:
+    """Why no self-repair lane may act, or "" when one may: the profile's flag, then the kill file.
+
+    `NO_SELF_REPAIR` in the state directory stops every lane at once (umbrella #412), without an edit of
+    profile.env.
+    """
     if not _self_repair():
         return "SELF_REPAIR=off"
+    if (ROOT / "NO_SELF_REPAIR").exists():
+        return f"{ROOT / 'NO_SELF_REPAIR'} exists"
     return ""
 
 
@@ -1455,6 +1466,100 @@ def cmd_unclaim(number: str) -> None:
         looked = f"'{label}' or for:<login>" if label else "for:<login>"
         raise SystemExit(f"maintainer: #{n} carries no claim label ({looked}), so there is nothing to lift.")
     _lift_labels(str(n), labels)
+
+
+def _close_refused(why: str):
+    raise SystemExit(f"maintainer: close: {why}, so nothing was closed.")
+
+
+def _commit_on_default_branch(sha: str) -> tuple[str, str]:
+    """The full id of `sha` and the name of the default branch it is on, or a refusal."""
+    view = gh_json("repo", "view", SLUG, "--json", "defaultBranchRef")
+    ref = (view or {}).get("defaultBranchRef") if isinstance(view, dict) else None
+    branch = str((ref or {}).get("name") or "")
+    if not _LAND_REF.fullmatch(branch):
+        _close_refused("I could not read the default branch")
+    if _land_git("fetch", "-q", "origin", branch).returncode != 0:
+        _close_refused(f"I could not fetch {branch}")
+    got = _land_git("rev-parse", "--verify", "-q", f"{sha}^{{commit}}")
+    full = got.stdout.strip()
+    if got.returncode != 0 or not _LAND_SHA.fullmatch(full):
+        _close_refused(f"there is no such commit as {sha}")
+    on = _land_git("merge-base", "--is-ancestor", full, f"origin/{branch}").returncode
+    if on == 1:
+        _close_refused(f"{full[:8]} is not on {branch}")
+    if on != 0:
+        _close_refused(f"git could not say whether {full[:8]} is on {branch}")
+    return full, branch
+
+
+def _close_holder(n: int) -> None:
+    """Refuse an issue somebody holds: the same reading `offers` uses for "not free"."""
+    issue = gh_json("issue", "view", str(n), "--repo", SLUG, "--json", "state,assignees,labels")
+    if not isinstance(issue, dict):
+        _close_refused(f"I could not read #{n}")
+    if issue.get("state") != "OPEN":
+        _close_refused(f"#{n} is not open")
+    holders = [str(a.get("login")) for a in issue.get("assignees") or []]
+    if holders:
+        _close_refused(f"#{n} is assigned to {', '.join(holders)}")
+    claim = _setting("CLAIM_LABEL", "CLAIM_LABEL", "").strip().lower()
+    held = [str(label.get("name")) for label in issue.get("labels") or []
+            if (claim and str(label.get("name")).lower() == claim) or str(label.get("name")).lower().startswith("for:")]
+    if held:
+        _close_refused(f"#{n} carries {', '.join(held)}")
+    prs = _open_prs()
+    if prs is None:
+        _close_refused("I could not list the open pull requests")
+    closing = [f"#{pr.get('number')}" for pr in prs
+               if str(n) in _CLOSES.findall(f"{pr.get('title') or ''}\n{pr.get('body') or ''}")]
+    if closing:
+        _close_refused(f"{', '.join(closing)} is open and closes #{n}")
+
+
+def cmd_close(args: list[str]) -> None:
+    """Close an issue whose defect a merged commit fixed (#421).
+
+    The issues task is told to close a fixed issue and every wall denies `gh issue close`, so two runs
+    drafted the closing comment and left the close to a person. This is the one way through. It refuses
+    unless it can check every condition: the commit is on the default branch, the comment names it, the
+    issue is open and nobody holds it (no assignee, no claim label, no open pull request that closes it).
+    An answer it cannot get is a refusal. It writes only with POST on.
+    """
+    if not args:
+        raise _Usage
+    n = _issue_number(args[0], "close")
+    opts, rest = {}, args[1:]
+    while rest:
+        if rest[0] not in ("--commit", "--body-file") or len(rest) < 2 or rest[0] in opts:
+            raise _Usage
+        opts[rest[0]], rest = rest[1], rest[2:]
+    if set(opts) != {"--commit", "--body-file"}:
+        raise _Usage
+    sha = opts["--commit"].lower()
+    if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+        _close_refused(f"{opts['--commit']!r} is not a commit id of 7 to 40 hex digits")
+    try:
+        body = Path(opts["--body-file"]).read_text()
+    except (OSError, UnicodeDecodeError) as e:
+        _close_refused(f"I cannot read {opts['--body-file']} ({e})")
+    if sha[:7] not in body.lower():
+        _close_refused(f"the comment does not name {sha[:7]}; say which commit fixed it")
+    full, branch = _commit_on_default_branch(sha)
+    _close_holder(n)
+    if _setting("MAINTAINER_POST", "POST", "off").strip().lower() != "on":
+        print(f"#{n}: POST is off; would comment and close it as completed (fixed by {full[:8]} on {branch})")
+        return
+    # -f, never -F: -F reads a value that starts with `@` as a FILE name.
+    posted = _spawn(("gh", "api", "-X", "POST", f"repos/{SLUG}/issues/{n}/comments", "-f", f"body={body}"), cwd=REPO)
+    if posted.returncode != 0:
+        _close_refused(f"GitHub refused the comment: {_land_first_line(posted.stderr)}")
+    closed = _spawn(("gh", "api", "-X", "PATCH", f"repos/{SLUG}/issues/{n}", "-f", "state=closed",
+                     "-f", "state_reason=completed"), cwd=REPO)
+    back = gh_json("issue", "view", str(n), "--repo", SLUG, "--json", "state")
+    if closed.returncode != 0 or not isinstance(back, dict) or back.get("state") != "CLOSED":
+        raise SystemExit(f"maintainer: close: commented on #{n}, and it is still open or could not be read back.")
+    print(f"#{n} closed as completed: fixed by {full[:8]} on {branch}")
 
 
 def _lift_claim_after_release(number: str) -> None:
@@ -4369,6 +4474,8 @@ LAND_APPROVER_BODY = "Dependency receipt: maintainer-merge verify-deps at {head8
 # What the gate says when a pull request is held back by something an update cures: its base moved
 # (BEHIND) or a required check ended red or cancelled against a tree that main has since changed.
 _LAND_CURABLE = ("is BEHIND its base", "failing check(s)", "cancelled check(s)")
+_LAND_ASK = "the author must press Update branch"      # maintainer-merge's words for a fork it cannot push to
+_LAND_ASK_MARK = "<!-- maintainer-update-request: {head} -->"
 _LAND_PENDING = "pending check(s)"
 
 
@@ -4430,6 +4537,60 @@ def _land_pending_since(row: dict) -> float | None:
             except ValueError:
                 started.append(0.0)
     return min(started) if started else None
+
+
+def _land_approved_head(row: dict, me: str) -> str:
+    """The head this account's latest approving or blocking review approved, "" when it did not approve."""
+    verdict = ("", "")
+    for r in sorted(row.get("reviews") or [], key=lambda r: r.get("submittedAt") or ""):
+        if _land_login(r.get("author")) == me and r.get("state") in ("APPROVED", "CHANGES_REQUESTED"):
+            verdict = (r["state"], str((r.get("commit") or {}).get("oid") or ""))
+    return verdict[1] if verdict[0] == "APPROVED" else ""
+
+
+def _land_follow_authors(rows: list, me: str, post: bool) -> list[str]:
+    """Carry an approval over an "Update branch" the author pressed, which nothing did before.
+
+    The head moves past the approval, so the pull request stops being a candidate until a model run reads
+    a diff that holds none of the author's lines. `_land_carry` carries it only when the new head is the
+    merge of the approved head with the base branch and nothing else.
+    """
+    if not post:
+        return []
+    out = []
+    for row in sorted(rows, key=lambda r: r["number"]):
+        login = (row.get("author") or {}).get("login")
+        if row.get("isDraft") or login == DEPENDABOT_APP or _login(login or "") == me:
+            continue
+        old = _land_approved_head(row, me)
+        if not old or old == row.get("headRefOid"):
+            continue
+        carried, why = _land_carry(str(row["number"]), old)
+        if carried:
+            out.append(f"#{row['number']}: approval carried: {why}")
+    return out
+
+
+def _land_ask_update(row: dict, me: str, post: bool) -> str:
+    """Ask an author once per head to press Update branch, on a fork this account may not push to."""
+    pr, head = str(row["number"]), str(row["headRefOid"])
+    mark = _LAND_ASK_MARK.format(head=head)
+    try:
+        thread = _gh_lines("api", "--paginate", f"repos/{SLUG}/issues/{pr}/comments",
+                           "--jq", ".[] | {user: .user.login, body} | tojson")
+    except SystemExit:
+        return f"#{pr}: cannot read the thread, so I do not ask for an update (it could be a second request)"
+    if any(_login(c.get("user")) == me and mark in str(c.get("body") or "") for c in thread):
+        return ""
+    if not post:
+        return f"#{pr}: would ask its author to press Update branch"
+    body = ("This is approved and only needs the base branch merged in. Your fork does not let me push to it, "
+            f"so please press Update branch.\n\n{mark}\n")
+    # -f, never -F: -F reads a value that starts with `@` as a FILE name.
+    p = _spawn(("gh", "api", "-X", "POST", f"repos/{SLUG}/issues/{pr}/comments", "-f", f"body={body}"), cwd=REPO)
+    if p.returncode != 0:
+        return f"#{pr}: could not ask for an update: {_land_first_line(p.stderr)}"
+    return f"#{pr}: asked its author to press Update branch"
 
 
 def _land_candidates(rows: list, me: str, label: str) -> list:
@@ -4664,6 +4825,9 @@ def cmd_land(args: list[str]) -> None:
         _land_pass(me, post, label)
     finally:
         os.close(lock)
+    # After the lock is gone, so a long build does not stop the next pass from landing.
+    if post and not _repair_off():
+        _repair_images(False)
 
 
 def _land_pass(me: str, post: bool, label: str) -> None:
@@ -4687,6 +4851,10 @@ def _land_pass(me: str, post: bool, label: str) -> None:
         log += did
         if did and post:
             rows = read()            # approvals were posted: read them back before deciding
+    followed = _land_follow_authors(rows, me, post)
+    log += followed
+    if followed:
+        rows = read()
     cands = _land_candidates(rows, me, label)
     if not cands:
         log.append("no pull request carries this account's approval at its head")
@@ -4730,6 +4898,10 @@ def _land_pass(me: str, post: bool, label: str) -> None:
             rc, out, err = _land_gate("update", pr, post=False)
             if rc != 0:
                 log.append(f"#{pr}: not updatable: {_land_first_line(err) or _land_first_line(out)}")
+                if _LAND_ASK in err + out:
+                    asked = _land_ask_update(row, me, post)
+                    if asked:
+                        log.append(asked)
                 continue
             if not post:
                 log.append(f"#{pr}: would update the branch" +
@@ -4758,6 +4930,181 @@ def _land_pass(me: str, post: bool, label: str) -> None:
 
 class _Usage(Exception):
     """Raised by a handler whose arguments do not fit, so main() prints the usage."""
+
+
+# --- Verify images: a recipe that moved is rebuilt (#414, umbrella #412) ---
+# A suite's `localhost/` image is built on this host from <suite>.Containerfile, and the build stamps the
+# recipe's hash on it. `maintainer-doctor` compares the two and, when they differ, prints the build command.
+# Nobody typed it, so a recipe change left a suite that judged pull requests by yesterday's image until a
+# person read the doctor. With SELF_REPAIR=on the model-free `land` pass runs the build. The live tag moves
+# after a build and a smoke run that both passed, so a build that fails leaves the image that was there.
+
+def _suite_fn(suite: Path, name: str, args: str = "") -> str:
+    """What a function of verify.d/<suite>.sh prints, or "" when the suite does not declare it."""
+    p = subprocess.run(("bash", "-c", f'. "$1" >/dev/null 2>&1; declare -F {name} >/dev/null && {name} {args}',
+                        "_", str(suite)), capture_output=True, text=True)
+    return p.stdout
+
+
+def _installed_verify_dir() -> Path | None:
+    """The verify.d the repair builds from: the installed profile's, else this checkout's.
+
+    PROFILE_DIR is not read. These files are sourced and their recipes are built with a network, and an agent
+    can put PROFILE_DIR=/tmp/mine in front of any command it may run.
+    """
+    here = Path(os.path.realpath(__file__)).parent.parent
+    for top in (Path.home() / ".local/share/maintainer", here):
+        d = top / "profiles" / PROFILE / "verify.d"
+        if PROFILE and d.is_dir():
+            return d
+    return None
+
+
+def _short_of_disk(graphroot: str) -> str:
+    floor = _tunable_int("MIN_FREE_GIB")
+    for where in (Path(graphroot) if graphroot else Path.home(), ROOT):
+        while not where.exists():
+            where = where.parent
+        free = shutil.disk_usage(where).free // 2**30
+        if free < floor:
+            return f"{free} GiB free on {where}, below MIN_FREE_GIB={floor}"
+    return ""
+
+
+def _capped(cmd: list[str]) -> list[str]:
+    """The command inside a systemd scope with a memory cap, when this host can make one."""
+    if shutil.which("systemd-run") and subprocess.run(
+            ("systemd-run", "--user", "--scope", "--quiet", "true"), capture_output=True).returncode == 0:
+        # systemd reads 8G and refuses 8g.
+        return ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={_tunable('IMAGE_BUILD_MEMORY').upper()}",
+                "-p", "MemorySwapMax=0", *cmd]
+    print("repair-images: no systemd user scope here, so this build runs without a memory cap")
+    return cmd
+
+
+def _logged(cmd: list[str], log: Path, timeout: int) -> int:
+    """Run with output appended to the log, and say what ran, how it ended and how long it took."""
+    start = time.monotonic()
+    with log.open("ab") as fh:
+        try:
+            rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            rc = 124
+    print(f"repair-images: $ {shlex.join(cmd)}\n               exit {rc} after {time.monotonic() - start:.0f} s")
+    return rc
+
+
+def _repair_one(recipe: Path, graphroot: str, dry: bool) -> tuple[bool, str]:
+    """Rebuild one image when its label is not the recipe's hash.
+
+    Returns (current, why it failed). `current` False with no reason means a repair is still due: a dry run,
+    or an attempt made inside the retry window.
+    """
+    suite = recipe.with_suffix(".sh")
+    image = _suite_fn(suite, "suite_image").strip() if suite.is_file() else ""
+    if not image.startswith("localhost/"):
+        return True, ""
+    fp = hashlib.sha256(recipe.read_bytes()).hexdigest()
+    have = subprocess.run(("podman", "image", "exists", image), capture_output=True).returncode
+    if have not in (0, 1):
+        return False, f"{image}: `podman image exists` exited {have}, so it was left alone"
+    if have == 0:
+        p = subprocess.run(("podman", "image", "inspect", "--format",
+                            '{{index .Config.Labels "maintainer.recipe"}}', image), capture_output=True, text=True)
+        if p.returncode != 0:
+            return False, f"{image}: `podman image inspect` exited {p.returncode}, so it was left alone"
+        if p.stdout.strip() == fp:
+            return True, ""
+    state = ROOT / "image-attempts"
+    stamp = state / f"{suite.stem}-{fp}"
+    retry = _tunable_int("IMAGE_RETRY_SECONDS")
+    if stamp.exists() and time.time() - stamp.stat().st_mtime < retry:
+        print(f"repair-images: {image}: already tried this recipe, next try in "
+              f"{(retry - (time.time() - stamp.stat().st_mtime)) / 3600:.1f} h")
+        return False, ""
+    if dry:
+        print(f"repair-images: {image}: would rebuild from {recipe.name}")
+        return False, ""
+    if short := _short_of_disk(graphroot):
+        return False, f"{image}: not built, {short}"
+    state.mkdir(exist_ok=True)
+    # Written before the build, so a build that takes the process down with it is not repeated at once.
+    stamp.write_text("")
+    log = state / f"{suite.stem}.log"
+    log.write_text("")
+    repo = image.rsplit(":", 1)[0] if ":" in image.rsplit("/", 1)[-1] else image
+    new = f"{repo}:build-{fp[:8]}"
+    rc = _logged(_capped(["podman", "build", "--label", f"maintainer.recipe={fp}", "-t", new,
+                          "-f", str(recipe), str(recipe.parent)]), log, _tunable_int("IMAGE_BUILD_TIMEOUT"))
+    if rc:
+        return False, f"{image}: build failed (exit {rc}), the image that was there is unchanged, see {log}"
+    # The smoke run is what the gate will do with the image: its user, no network, the suite's tools.
+    script = 'for b in "$@"; do command -v "$b" >/dev/null 2>&1 || { echo "missing: $b"; exit 1; }; done'
+    if own := _suite_fn(suite, "suite_smoke").strip():
+        script += "\n" + own
+    extra = [a for a in _suite_fn(suite, "suite_podman_args", 'podman ""').splitlines() if a]
+    rc = _logged(["podman", "run", "--rm", "--network=none", *extra, new, "sh", "-c", script,
+                  "sh", *_suite_fn(suite, "suite_needs").split()], log, _tunable_int("PREFETCH_TIMEOUT"))
+    if rc:
+        subprocess.run(("podman", "rmi", new), capture_output=True)
+        return False, f"{image}: smoke test failed (exit {rc}), so the live tag did not move, see {log}"
+    if have == 0 and subprocess.run(("podman", "tag", image, f"{repo}:prev"), capture_output=True).returncode:
+        return False, f"{image}: could not keep the old image as {repo}:prev, so the live tag did not move"
+    if subprocess.run(("podman", "tag", new, image), capture_output=True).returncode:
+        return False, f"{image}: built and smoked as {new}, and `podman tag` onto the live name failed"
+    subprocess.run(("podman", "rmi", new), capture_output=True)
+    print(f"repair-images: {image}: rebuilt from {recipe.name}")
+    return True, ""
+
+
+def _repair_images(dry: bool) -> int:
+    """0 when every image is current or a repair is waiting, 1 when one failed, 75 when podman cannot say."""
+    if off := _repair_off():
+        print(f"repair-images: {off}, so nothing was asked or built")
+        return 0
+    dry = dry or bool(_writes_held_back())
+    vd = _installed_verify_dir()
+    if vd is None:
+        print(f"repair-images: profile {PROFILE or '(none)'} has no verify.d, so there is nothing to build")
+        return 0
+    import fcntl
+    ROOT.mkdir(parents=True, exist_ok=True)
+    lock = os.open(ROOT / "image-build.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("repair-images: another build holds image-build.lock, so nothing was done")
+            return 0
+        recipes = sorted(vd.glob("*.Containerfile"))
+        info = None
+        if shutil.which("podman"):
+            info = subprocess.run(("podman", "info", "--format", "{{.Store.GraphRoot}}"),
+                                  capture_output=True, text=True)
+        if info is None or info.returncode != 0:
+            print("repair-images: cannot ask podman what it holds, so nothing was built.\n"
+                  "               That is not the same as a missing image.", file=sys.stderr)
+            return 75
+        results = [_repair_one(r, info.stdout.strip(), dry) for r in recipes]
+    finally:
+        os.close(lock)
+    failed = [why for _, why in results if why]
+    for why in failed:
+        print(f"repair-images: {why}", file=sys.stderr)
+    if failed:
+        record_failure("repair-images", "; ".join(failed))
+        return 1
+    if all(current for current, _ in results):
+        clear_failure("repair-images")
+    return 0
+
+
+def cmd_repair_images(args: list[str]) -> None:
+    """Rebuild each verify image whose recipe changed: see the block comment above."""
+    if [a for a in args if a != "--dry-run"]:
+        raise _Usage
+    if rc := _repair_images("--dry-run" in args):
+        raise SystemExit(rc)
 
 
 # --- Verify attempts: a pull request held for a gate fault is verified again when the gate changes ---
@@ -4994,6 +5341,28 @@ def _attempt_review_clear(row: dict, me: str) -> bool:
     return last["state"] != "CHANGES_REQUESTED" and (last.get("commit") or {}).get("oid") == row.get("headRefOid")
 
 
+def _attempt_left_unverified(row: dict, me: str) -> bool:
+    """Did this account only comment on the head it has now, and earn no receipt for it?
+
+    #432. A verify that failed before the records existed left none, so `retry` never listed the pull
+    requests the gate was already holding.
+    """
+    mine = [r for r in row.get("reviews") or []
+            if _land_login(r.get("author")) == me and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "COMMENTED")]
+    if not mine:
+        return False
+    last = max(mine, key=lambda r: r.get("submittedAt") or "")
+    if last["state"] != "COMMENTED" or (last.get("commit") or {}).get("oid") != row.get("headRefOid"):
+        return False
+    try:
+        receipt = json.loads((ROOT / "receipts" / f"{row['number']}.json").read_text())
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False                     # a receipt nobody can read is not proof of none
+    return not isinstance(receipt, dict) or receipt.get("head") != row.get("headRefOid")
+
+
 def _attempt_update(row: dict, me: str, post: bool, lines: list[str]) -> str | None:
     """Update one BEHIND pull request through the gate. Returns the new head, or None when none was made."""
     pr, old = str(row["number"]), str(row["headRefOid"])
@@ -5044,11 +5413,12 @@ def _attempts_retry(args: list[str]) -> None:
         if row.get("isDraft") or (row.get("author") or {}).get("login") == DEPENDABOT_APP:
             continue
         pr, head = str(row["number"]), str(row.get("headRefOid") or "")
+        unreadable = False
         try:
             rec = _attempt_read(pr)
         except _Unreadable as e:
             lines.append(f"#{pr}: its attempt record cannot be read ({e}), so nothing is repeated")
-            rec = None
+            rec, unreadable = None, True
         here = rec is not None and rec["head"] == head
         owes = here and rec["class"] == "behind"
         due = here and rec["class"] in ATTEMPT_FAULTS and rec.get("gate_fp") != fp
@@ -5062,6 +5432,8 @@ def _attempts_retry(args: list[str]) -> None:
         elif due:
             lines.append(f"verify #{pr} {head} (its last attempt was {rec['class']} under gate "
                          f"{str(rec.get('gate_fp') or 'unrecorded')[:8]}; the gate is {fp[:8]} now)")
+        elif rec is None and not unreadable and _attempt_left_unverified(row, me):
+            lines.append(f"verify #{pr} {head} (no attempt on record)")
     print("\n".join(lines))
 
 
@@ -5145,6 +5517,8 @@ COMMANDS = {
                    lambda a: cmd_unclaim(a[0]), 1, 1),
     "edit-body": Cmd("edit-body <issue> <old> <new>", "replace one exact line in the body of an issue this account wrote (needs SELF_REPAIR=on)",
                      lambda a: cmd_edit_body(a[0], a[1], a[2]), 3, 3),
+    "close": Cmd("close <issue> --commit <sha> --body-file <file>",
+                 "close an issue a merged commit fixed, when nobody holds it", cmd_close, 5, 5),
     "offer": Cmd("offer <issue> <user> <text> [--second]", "offer one issue to one person, on its own thread",
                  _offer, 3, 4),
     "settle": Cmd("settle", "assign every answered offer to its holder",
@@ -5176,6 +5550,8 @@ COMMANDS = {
                     cmd_attempts, 1),
     "land": Cmd("land [--dry-run]", "merge what the gate accepts, update one BEHIND pull request and carry the approval",
                 cmd_land),
+    "repair-images": Cmd("repair-images [--dry-run]", "rebuild a verify image whose recipe changed (needs SELF_REPAIR=on)",
+                         cmd_repair_images),
     "log": Cmd("log [n]", "the last n lines of the run index (default 10)",
                lambda a: cmd_log(int(a[0]) if a else 10)),
     "start": Cmd("start <task>", "refresh, diff against the last run, open a report",
