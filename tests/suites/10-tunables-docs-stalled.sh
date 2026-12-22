@@ -183,8 +183,14 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$lw/bin/claude"; chmod +x "$lw/bin/cla
 ln -sf "$(PATH=/usr/local/bin:/usr/bin:/bin command -v flock)" "$lw/bin/flock"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "$LW_GH_LOG"\nexit 1\n' > "$lw/bin/gh"; chmod +x "$lw/bin/gh"
 export LW_GH_LOG="$lw/gh.log"
+# XDG_RUNTIME_DIR is this block's own: run.sh keeps its host slot there. Without it the slot went to
+# $HOME/.local/state, which does not exist where the gate runs this suite (a read-only root and
+# HOME=/root), so run.sh refused to start before it asked gh anything and the two gh-count cases
+# below failed in every magent shell verify (#393). On a host it also queued the block behind a live run.
+mkdir -p "$lw/run"
 lw_run() {  # env assignments as arguments
     env PATH="$lw/bin:$PATH" MAINTAINER_STATE_DIR="$lw/state" MAINTAINER_REPO_PATH="$lw/repo" \
+        XDG_RUNTIME_DIR="$lw/run" \
         MAINTAINER_SETTINGS="$lw/settings.json" MAINTAINER_GH_BACKOFF=0 "$@" \
         timeout 60 bash "$root/lib/run.sh" sysknife review 2>&1; }
 exec 8>"$lw/state/run.lock"; flock 8

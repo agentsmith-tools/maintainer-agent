@@ -331,6 +331,65 @@ class Land(unittest.TestCase):
         self.assertEqual(spawn.call_args_list[0].args[0][1:], ("deps", "rebase", "12"))
         self.assertEqual(gate.real(), [])
 
+    def test_recreate_is_asked_through_deps_recreate_and_never_as_a_rebase(self):
+        r = row(12, approved=False, author=self.mod.DEPENDABOT_APP, state="BEHIND")
+        gate, out, spawn = self.deps_pass("recreate", [r])
+        self.assertEqual([c.args[0][1:] for c in spawn.call_args_list], [("deps", "recreate", "12")])
+        self.assertEqual(gate.real(), [])
+
+    def test_a_dry_run_names_the_recreate_and_posts_nothing(self):
+        r = row(12, approved=False, author=self.mod.DEPENDABOT_APP, state="BEHIND")
+        with mock.patch.object(self.mod, "_deps_level", return_value="minor"), \
+                mock.patch.object(self.mod, "_deps_block", return_value=["#12 x", "  next: recreate"]), \
+                mock.patch.object(self.mod, "_spawn") as spawn:
+            gate, out = self.land([r], {}, "--dry-run")
+        self.assertEqual(spawn.call_args_list, [])
+        self.assertIn("#12: would ask Dependabot to recreate", out)
+
+    # --- receipts of merged pull requests -----------------------------------------------------
+
+    def receipts(self, *numbers):
+        d = self.mod.ROOT / "receipts"
+        d.mkdir(parents=True, exist_ok=True)
+        for n in numbers:
+            (d / f"{n}.json").write_text("{}")
+        return d
+
+    def land_with_states(self, rows, states, *args):
+        with mock.patch.object(self.mod, "gh_json", side_effect=lambda *a, **k: (
+                {"state": states[a[2]]} if states.get(a[2]) else None)):
+            return self.land(rows, {}, *args)
+
+    def test_a_receipt_of_a_merged_pull_request_is_removed_and_the_report_says_so(self):
+        d = self.receipts(893, 897)
+        gate, out = self.land_with_states([], {"893": "MERGED", "897": "MERGED"})
+        self.assertEqual(sorted(p.name for p in d.glob("*.json")), [])
+        self.assertIn("#893: removed its receipt, the pull request is MERGED", out)
+        self.assertIn("#897: removed its receipt, the pull request is MERGED", out)
+
+    def test_a_receipt_of_an_open_closed_or_unreadable_pull_request_stays(self):
+        d = self.receipts(5, 6, 7)
+        gate, out = self.land_with_states([row(5, approved=False)], {"6": "CLOSED"})   # 7: gh answers nothing
+        self.assertEqual(sorted(p.name for p in d.glob("*.json")), ["5.json", "6.json", "7.json"])
+        self.assertNotIn("removed its receipt", out)
+
+    def test_the_open_pull_request_is_not_even_asked_about(self):
+        self.receipts(5)
+        with mock.patch.object(self.mod, "gh_json") as asked:
+            self.land([row(5, approved=False)], {})
+        asked.assert_not_called()
+
+    def test_a_dry_run_says_what_it_would_remove_and_removes_nothing(self):
+        d = self.receipts(893)
+        gate, out = self.land_with_states([], {"893": "MERGED"}, "--dry-run")
+        self.assertTrue((d / "893.json").exists())
+        self.assertIn("#893: would remove its receipt, the pull request is MERGED", out)
+
+    def test_a_file_that_is_not_a_pull_request_number_is_left_alone(self):
+        d = self.receipts("notes")
+        gate, out = self.land_with_states([], {"notes": "MERGED"})
+        self.assertTrue((d / "notes.json").exists())
+
     def test_wait_and_human_do_nothing(self):
         for word in ("wait", "human", "investigate"):
             r = row(13, approved=False, author=self.mod.DEPENDABOT_APP)

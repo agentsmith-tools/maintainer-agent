@@ -376,7 +376,12 @@ exec 8>"$rh/run.lock"
 flock 8
 # `timeout` so a release that does not happen costs a minute rather than the
 # profile's a-hour LOCK_WAIT.
+# XDG_RUNTIME_DIR is this case's own. take_host_slot keeps its slot files there, and with the
+# real one this run queued behind whatever scheduled run was working, for up to an hour, and
+# held the slot against a real timer run in the other direction (#388). Moving the whole suite
+# breaks rootless podman, so only the run.sh launched here moves.
 ( PATH="$rbin:$PATH" MAINTAINER_STATE_DIR="$rh" MAINTAINER_REPO_PATH="$rh/repo" \
+  XDG_RUNTIME_DIR="$rh/run" \
   MAINTAINER_SETTINGS="$race_settings" MAINTAINER_GH_TRIES=1 MAINTAINER_GH_BACKOFF=0 \
   timeout 60 bash "$root/lib/run.sh" sysknife review > "$rh/out" 2>&1 ) &
 race_pid=$!
@@ -398,11 +403,19 @@ grep -q '^skipped: review last ran' <<<"$race_out" \
 # for exactly the runs that need it.
 touch "$rh/state/last-review.json"
 out=$(PATH="$rbin:$PATH" MAINTAINER_STATE_DIR="$rh" MAINTAINER_REPO_PATH="$rh/repo" \
+      XDG_RUNTIME_DIR="$rh/run" \
       MAINTAINER_SETTINGS="$race_settings" MAINTAINER_GH_TRIES=1 MAINTAINER_GH_BACKOFF=0 MAINTAINER_FORCE=1 \
       bash "$root/lib/run.sh" sysknife review 2>&1)
 grep -q '^skipped: review last ran' <<<"$out" \
     && bad "MAINTAINER_FORCE is defeated by the second gate check" \
     || ok "MAINTAINER_FORCE still overrides both checks"
+# Only the forced run reaches take_host_slot: the superseded one above leaves at the cadence
+# re-check, before it. The forced run is the one that queued behind a live run for up to an hour
+# (#388), so its slot is what has to be in this case's own runtime directory. Hold it back to the
+# real directory and this goes red.
+[ -e "$rh/run/maintainer-host/host-run.1.lock" ] \
+    && ok "the forced run takes its host slot in its own runtime directory, not the live one (#388)" \
+    || bad "the forced run did not take its host slot under its own XDG_RUNTIME_DIR, so it shares the live run's slot"
 
 echo "== a coverage refusal names the suites that would have covered it =="
 # The gate refused sysknife#370 because no single suite covers *.md + *.py +

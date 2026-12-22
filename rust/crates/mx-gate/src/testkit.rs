@@ -183,6 +183,7 @@ impl World {
         world.helper.script_window_take(Script::always(Ok(WindowTake::Took)));
         world.helper.script_window_release(Script::always(Ok(())));
         world.helper.script_holders(Script::always(Ok(Vec::new())));
+        world.helper.script_attempt_record(Script::always(Ok(())));
         world.gh.script_head(Script::always(Ok(HEAD.into())));
         world.gh.script_merge_state(Script::always(Ok("CLEAN".into())));
         world.gh.script_review_decision(Script::always(Ok("APPROVED".into())));

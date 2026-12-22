@@ -354,6 +354,7 @@ fn a_clean_failure_that_names_a_missing_binary_is_the_suite_environment_not_the_
         &w,
         &VerifyRefusal::FailedOnSuiteEnvironment {
             env_hit: "sh: git: command not found".into(),
+            failing: String::new(),
             clean_log_tail: "b\nc\nline 1\nsh: git: command not found\nlast".into(),
             pr: pr("7"),
         },
@@ -369,7 +370,53 @@ fn a_clean_failure_with_its_own_assertion_is_the_contributors_and_shows_the_last
         &w,
         &VerifyRefusal::DoesNotPassUnmutated {
             clean_rc: "101".into(),
+            failing: String::new(),
             clean_log_tail: "3\n4\n5\n6\n7".into(),
+        },
+    );
+}
+
+#[test]
+fn a_clean_failure_names_its_failing_cases_before_the_tail() {
+    // #392: the last lines of the shell suite are its summary, so a run that failed 3 cases named none.
+    let w = world();
+    w.sandbox.script_run(Script::always(Ok(ContainerExit(1))));
+    w.fs.put(
+        format!("{WORK}/clean.log"),
+        b"  PASS  a\n  FAIL  case x broke\n  FAIL  case y broke\n  1 passed, 2 failed\n".to_vec(),
+        0,
+    );
+    refuse(
+        &w,
+        &VerifyRefusal::DoesNotPassUnmutated {
+            clean_rc: "1".into(),
+            failing:
+                "\n\n  the failing case(s):\n      FAIL  case x broke\n      FAIL  case y broke"
+                    .into(),
+            clean_log_tail:
+                "  PASS  a\n  FAIL  case x broke\n  FAIL  case y broke\n  1 passed, 2 failed".into(),
+        },
+    );
+}
+
+#[test]
+fn a_failing_case_in_a_log_full_of_passing_environmental_quotes_is_the_pull_requests() {
+    let w = world();
+    w.sandbox.script_run(Script::always(Ok(ContainerExit(1))));
+    w.fs.put(
+        format!("{WORK}/clean.log"),
+        b"  PASS  and so does: ERROR: required tool is missing: cargo\n  FAIL  case x broke\n"
+            .to_vec(),
+        0,
+    );
+    refuse(
+        &w,
+        &VerifyRefusal::DoesNotPassUnmutated {
+            clean_rc: "1".into(),
+            failing: "\n\n  the failing case(s):\n      FAIL  case x broke".into(),
+            clean_log_tail:
+                "  PASS  and so does: ERROR: required tool is missing: cargo\n  FAIL  case x broke"
+                    .into(),
         },
     );
 }
@@ -836,4 +883,317 @@ fn a_machine_with_only_docker_is_refused_by_name_before_the_tree_is_extracted() 
     );
     assert!(w.sandbox.calls().is_empty(), "nothing was extracted, mutated or run");
     assert!(w.stage.calls().is_empty());
+}
+
+// ----- how a verify ended, for the retry rule (issue 416) ----------------------------------------
+// Each ending that reached a verdict is handed to `maintainer attempts record` with its class: a
+// receipt is `pass`, a fault of this gate is `env` or `no-suite`, and a verdict about the pull request
+// is `fail`. The class is set where the verdict is given and nowhere earlier, so a refusal before any
+// verdict records nothing, and the record is written once per verify.
+
+use crate::{AttemptClass, AttemptNotRecorded, HelperCall};
+
+fn attempts(w: &World) -> Vec<(String, AttemptClass)> {
+    w.helper
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HelperCall::AttemptRecord { pr, head, class } => Some((format!("{pr}@{head}"), class)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn recorded(w: &World, class: AttemptClass) {
+    assert_eq!(attempts(w), vec![(format!("7@{HEAD}"), class)]);
+}
+
+fn go_at(w: &World, sha: &str, part: bool, named: Option<&str>) -> Result<crate::Printed, Exit> {
+    let named = named.map(|n| SuiteName::parse(n).unwrap());
+    w.gate().verify(
+        part,
+        &pr("7"),
+        &HeadArg::parse(sha).unwrap(),
+        &TestFilter::parse("guard").unwrap(),
+        &SedExpression::parse("s/a/b/").unwrap(),
+        named.as_ref(),
+    )
+}
+
+#[test]
+fn a_receipt_is_recorded_as_a_pass_at_the_real_head_once() {
+    let w = world();
+    go(&w, false, None).unwrap();
+    recorded(&w, AttemptClass::Pass);
+    assert!(w.receipt_on_disk(7).is_some());
+}
+
+#[test]
+fn the_pass_is_recorded_after_the_receipt_is_on_disk() {
+    let w = world();
+    w.fs.remove(std::path::Path::new("/k/receipt.key")).unwrap();
+    go(&w, false, None).unwrap_err();
+    assert!(!attempts(&w).iter().any(|(_, c)| *c == AttemptClass::Pass), "no receipt, no pass");
+}
+
+#[test]
+fn a_part_that_wrote_its_receipt_is_a_pass_too() {
+    let w = world();
+    go(&w, true, Some("rust")).unwrap();
+    recorded(&w, AttemptClass::Pass);
+}
+
+#[test]
+fn a_killed_clean_run_is_recorded_as_the_gates_fault() {
+    for code in [137, 143, 124] {
+        let w = world();
+        w.sandbox.script_run(Script::always(Ok(ContainerExit(code))));
+        go(&w, false, None).unwrap_err();
+        recorded(&w, AttemptClass::Env);
+    }
+}
+
+#[test]
+fn a_clean_failure_that_names_a_missing_binary_is_recorded_as_the_gates_fault() {
+    let w = world();
+    w.sandbox.script_run(Script::always(Ok(ContainerExit(127))));
+    w.fs.put(format!("{WORK}/clean.log"), b"sh: git: command not found\n".to_vec(), 0);
+    go(&w, false, None).unwrap_err();
+    recorded(&w, AttemptClass::Env);
+}
+
+#[test]
+fn a_container_the_runtime_could_not_run_is_recorded_as_the_gates_fault() {
+    let w = world();
+    w.sandbox.script_run(Script::always(Ok(ContainerExit(125))));
+    go(&w, false, None).unwrap_err();
+    recorded(&w, AttemptClass::Env);
+}
+
+#[test]
+fn a_failed_prefetch_is_recorded_as_the_gates_fault() {
+    let w = prefetching_world();
+    w.sandbox.script_run(Script::always(Ok(ContainerExit(101))));
+    go(&w, false, None).unwrap_err();
+    recorded(&w, AttemptClass::Env);
+}
+
+#[test]
+fn a_killed_mutated_run_is_recorded_as_the_gates_fault() {
+    for code in [137, 143, 124] {
+        let w = world();
+        w.sandbox.script_run(Script::sequence([Ok(ContainerExit(0)), Ok(ContainerExit(code))]));
+        go(&w, false, None).unwrap_err();
+        recorded(&w, AttemptClass::Env);
+    }
+}
+
+#[test]
+fn a_gate_that_cannot_write_the_receipt_after_the_proof_held_is_recorded_as_its_own_fault() {
+    let w = world();
+    w.fs.remove(std::path::Path::new("/k/receipt.key")).unwrap();
+    go(&w, false, None).unwrap_err();
+    recorded(&w, AttemptClass::Env);
+}
+
+#[test]
+fn a_clean_failure_with_its_own_assertion_is_recorded_as_a_fail() {
+    for code in [1, 101] {
+        let w = world();
+        w.sandbox.script_run(Script::always(Ok(ContainerExit(code))));
+        w.fs.put(format!("{WORK}/clean.log"), b"1\n2\nassertion failed: x\n".to_vec(), 0);
+        go(&w, false, None).unwrap_err();
+        recorded(&w, AttemptClass::Fail);
+    }
+}
+
+#[test]
+fn a_filter_that_ran_nothing_is_recorded_as_a_fail() {
+    let mut w = world();
+    w.suites = FakeSuiteHost::new(
+        "/verify.d",
+        vec![FakeSuite::new("rust", "rust:1").covering(&["bin/a"]).mutating(&["*.rs"]).ran(0)],
+    );
+    go(&w, false, None).unwrap_err();
+    recorded(&w, AttemptClass::Fail);
+}
+
+#[test]
+fn a_mutation_that_did_not_apply_is_recorded_as_a_fail() {
+    let w = world();
+    w.sandbox.script_mutation(Script::always(Err(SandboxError::MutationFailed)));
+    go(&w, false, None).unwrap_err();
+    recorded(&w, AttemptClass::Fail);
+}
+
+#[test]
+fn a_mutation_that_changed_nothing_is_recorded_as_a_fail() {
+    let w = world();
+    w.sandbox.script_mutation(Script::always(Ok(Vec::new())));
+    go(&w, false, None).unwrap_err();
+    recorded(&w, AttemptClass::Fail);
+}
+
+#[test]
+fn a_mutation_that_landed_outside_production_is_recorded_as_a_fail() {
+    let w = world();
+    w.sandbox.script_mutation(Script::always(Ok(vec!["tests/t.rs".into()])));
+    go(&w, false, None).unwrap_err();
+    recorded(&w, AttemptClass::Fail);
+}
+
+#[test]
+fn a_mutation_that_landed_on_unchanged_production_is_recorded_as_a_fail() {
+    let w = world();
+    w.sandbox.script_mutation(Script::always(Ok(vec!["lib/b".into()])));
+    go(&w, false, None).unwrap_err();
+    recorded(&w, AttemptClass::Fail);
+}
+
+#[test]
+fn a_guard_that_does_not_bite_is_recorded_as_a_fail() {
+    let w = world();
+    w.sandbox.script_run(Script::always(Ok(ContainerExit(0))));
+    go(&w, false, None).unwrap_err();
+    recorded(&w, AttemptClass::Fail);
+}
+
+#[test]
+fn a_suite_pick_that_is_refused_is_recorded_as_no_suite_at_the_full_head() {
+    let w = world();
+    w.selector.script_pick(Script::always(Err(mx_suite::PickRefusal::NoSingleSuite {
+        dir: "/verify.d".into(),
+        map: "m".into(),
+        suites: "none".into(),
+        orphans: 1,
+    })));
+    go_at(&w, HEAD, false, None).unwrap_err();
+    recorded(&w, AttemptClass::NoSuite);
+}
+
+#[test]
+fn a_profile_with_no_suite_directory_is_recorded_as_no_suite_in_both_modes() {
+    let w = world();
+    w.selector.script_pick(Script::always(Err(mx_suite::PickRefusal::Suite(
+        mx_suite::SuiteError::NoSuiteDir,
+    ))));
+    go_at(&w, HEAD, false, None).unwrap_err();
+    recorded(&w, AttemptClass::NoSuite);
+
+    let mut w = world();
+    w.suites = FakeSuiteHost::without_dir();
+    go_at(&w, HEAD, true, Some("rust")).unwrap_err();
+    recorded(&w, AttemptClass::NoSuite);
+
+    let mut w = world();
+    w.suites = FakeSuiteHost::without_dir();
+    go_at(&w, HEAD, true, None).unwrap_err();
+    recorded(&w, AttemptClass::NoSuite);
+}
+
+#[test]
+fn a_build_without_a_suite_host_is_recorded_as_no_suite() {
+    let mut w = world();
+    w.cfg.has_suite_host = false;
+    go_at(&w, HEAD, false, None).unwrap_err();
+    recorded(&w, AttemptClass::NoSuite);
+}
+
+#[test]
+fn an_abbreviated_head_is_never_written_into_a_record() {
+    let w = world();
+    w.selector.script_pick(Script::always(Err(mx_suite::PickRefusal::NoSingleSuite {
+        dir: "/verify.d".into(),
+        map: "m".into(),
+        suites: "none".into(),
+        orphans: 1,
+    })));
+    go_at(&w, "0123456", false, None).unwrap_err();
+    assert_eq!(attempts(&w), Vec::new(), "an abbreviation could name another commit");
+}
+
+#[test]
+fn a_part_refused_before_any_verdict_records_nothing() {
+    let w = world();
+    go_at(&w, HEAD, true, None).unwrap_err();
+    assert_eq!(attempts(&w), Vec::new(), "a part with no suite named is the caller's mistake");
+    let w = world();
+    go_at(&w, HEAD, true, Some("docs")).unwrap_err();
+    assert_eq!(attempts(&w), Vec::new(), "a part that runs no production is the caller's mistake");
+}
+
+/// One way to make a verify refuse before any verdict: a name and what to change in the world.
+type Arrange = fn(&mut World);
+
+#[test]
+fn a_refusal_before_the_run_began_records_nothing() {
+    let cases: [(&str, Arrange); 7] = [
+        ("lease held", |w| {
+            w.helper.script_lease(Script::always(Ok(LeaseAnswer::Held { output: "x".into() })));
+        }),
+        ("no runtime", |w| w.runtime.0 = None),
+        ("verify lock held", |w| w.locks.hold(std::path::Path::new("/s/receipts/.verify-7.lock"))),
+        ("changed files unreadable", |w| {
+            w.gh.script_changed_files(Script::always(Ok(Vec::new())));
+        }),
+        ("head is not the pull request's", |w| {
+            w.git.script_rev_parse(Script::always(Ok("f".repeat(40))));
+        }),
+        ("cannot fetch", |w| {
+            w.git.script_fetch_ref(Script::always(Err(GitError {
+                command: "fetch".into(),
+                reason: "no network".into(),
+            })));
+        }),
+        ("only docker", |w| w.runtime.0 = Some(mx_suite::Runtime::Docker)),
+    ];
+    for (name, arrange) in cases {
+        let mut w = world();
+        arrange(&mut w);
+        go_at(&w, HEAD, false, None).unwrap_err();
+        assert_eq!(attempts(&w), Vec::new(), "{name}");
+    }
+}
+
+#[test]
+fn a_run_that_ended_without_a_verdict_records_nothing() {
+    let w = world();
+    w.sandbox.script_run(Script::always(Err(SandboxError::Run { reason: "interrupted".into() })));
+    go_at(&w, HEAD, false, None).unwrap_err();
+    assert_eq!(attempts(&w), Vec::new(), "no verdict was reached, so there is nothing to retry");
+}
+
+#[test]
+fn a_record_the_helper_would_not_write_is_said_after_the_refusal_and_the_verdict_stands() {
+    let w = world();
+    w.sandbox.script_run(Script::always(Ok(ContainerExit(0))));
+    w.helper.script_attempt_record(Script::always(Err(AttemptNotRecorded {
+        output: "cannot write".into(),
+    })));
+    let exit = go(&w, false, None).unwrap_err();
+    assert!(
+        exit.stderr.ends_with(
+            "maintainer-merge: could not record this attempt of #7 (fail), so a fix of the gate will not repeat it\n"
+        ),
+        "{exit:?}"
+    );
+    assert!(exit.stderr.starts_with("maintainer-merge: THE GUARD DOES NOT BITE"), "{exit:?}");
+    assert_eq!(
+        exit.code,
+        Exit::from(&VerifyRefusal::GuardDoesNotBite { filter: "guard".into() }).code
+    );
+}
+
+#[test]
+fn a_record_the_helper_would_not_write_is_said_on_a_verify_that_succeeded_too() {
+    let w = world();
+    w.helper.script_attempt_record(Script::always(Err(AttemptNotRecorded {
+        output: "cannot write".into(),
+    })));
+    let printed = go(&w, false, None).unwrap();
+    assert_eq!(
+        printed.stderr,
+        "maintainer-merge: could not record this attempt of #7 (pass), so a fix of the gate will not repeat it\n"
+    );
+    assert!(w.receipt_on_disk(7).is_some(), "the receipt stands");
 }

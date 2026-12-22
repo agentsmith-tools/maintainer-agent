@@ -141,8 +141,8 @@ the tree for #\0 contains symlink(s) pointing outside itself, and the\n  mutatio
 the dependency fetch was refused before it got a network:\n\n\0
 the dependency fetch failed. That is my container's network or a\n  lockfile that does not match the manifests, not the pull request's test:\n\n\0
 the unmutated run was KILLED (exit \0), so it never reached a verdict.\n\n  That is my container hitting its memory cap or its timeout, not #\0. Raise\n  MAINTAINER_VERIFY_MEMORY or lower MAINTAINER_CARGO_JOBS and run it again.\n  Do NOT report the contributor as failing their own test.
-the unmutated test failed on my suite environment, not the pull request.\n\n  the line that says so:\n\0\n\n  the last of the run:\n\0\n\n  That is a missing binary or an unexecutable path inside the verify\n  container, so it says nothing about #\0. Fix the suite in\n  profiles/*/verify.d/ (suite_image, suite_needs, the mount flags) and run\n  this again. Do NOT report the contributor as failing their own test.
-the test does not pass unmutated (rc=\0); nothing to prove yet\n\0
+the unmutated test failed on my suite environment, not the pull request.\n\n  the line that says so:\n\0\0\n\n  the last of the run:\n\0\n\n  That is a missing binary or an unexecutable path inside the verify\n  container, so it says nothing about #\0. Fix the suite in\n  profiles/*/verify.d/ (suite_image, suite_needs, the mount flags) and run\n  this again. Do NOT report the contributor as failing their own test.
+the test does not pass unmutated (rc=\0); nothing to prove yet\0\n\n  the last of the run:\n\0
 '\0' produced no evidence it ran anything; a vacuous pass proves nothing\n\0
 mutation failed to apply, or used a sandboxed sed command (e/w/r are refused)
 the mutation changed nothing, so this run says nothing about the guard.\n\n  sed matched no line in any file this suite mutates:\n    \0\n  Either the expression matches nothing, or the file it targets is outside that\n  list. Re-run with a mutation that lands inside it. This is not a verdict about\n  #\0.

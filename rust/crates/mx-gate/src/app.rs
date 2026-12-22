@@ -601,6 +601,18 @@ mod tests {
     }
 
     #[test]
+    fn a_helper_finds_the_gates_recipes_through_home_and_profile_dir() {
+        // `maintainer attempts record` fingerprints the verify.d recipes; it finds them through the
+        // same variables `suite_dir` reads, so a child must receive both.
+        let env = child_env(&vars(&[
+            ("HOME", "/h"),
+            ("MAINTAINER_PROFILE", "magent"),
+            ("PROFILE_DIR", "/p"),
+        ]));
+        assert_eq!(names(&env), ["HOME", "MAINTAINER_PROFILE", "PROFILE_DIR"]);
+    }
+
+    #[test]
     fn a_credential_is_kept_out_of_the_base_environment_so_only_gh_and_git_get_it() {
         let env = child_env(&vars(&[("GH_TOKEN", "t"), ("GITHUB_TOKEN", "t"), ("GH_HOST", "h")]));
         assert_eq!(names(&env), ["GH_HOST"]);
