@@ -223,7 +223,7 @@ check "no code line of a prompt is denied by its profile's live wall ($(grep '^d
     "$(sed -n 's/^code_lines=[0-9]* denied=\([0-9]*\)$/\1/p' <<<"$denied")" "0"
 
 echo "== every profile's rendered wall denies every write route and allows every control =="
-want_verdicts=13284   # pinned: the table grows only on purpose
+want_verdicts=13504   # pinned: the table grows only on purpose
 for wp_name in _template magent mojo-dllm sysknife; do
     out="$(python3 -B "$wp" "$root/profiles/$wp_name" /home/fakeuser 2>&1)"; rc=$?
     check "$wp_name: the wall probe exits 0 (${out%%$'\n'*})" "$rc" "0"
@@ -242,6 +242,7 @@ families = {
     "field": lambda v: any(f in v for f in ("-f", "-F", "--field", "--raw-field", "--input")) and v.startswith("gh api"),
     "graphql": lambda v: "graphql" in v and "update" not in v,
     "pr-edit": lambda v: v == "gh pr edit",
+    "issue-edit": lambda v: v == "gh issue edit",
     "graphql-flags": lambda v: v in ("gh api * graphql*", "gh api * /graphql*"),
     "method": lambda v: v.startswith("gh api") and ("-X" in v or "--method" in v),
 }
@@ -264,9 +265,13 @@ strip_case "without the field-flag family" field "gh api repos/o/r/git/refs -f r
 strip_case "without the GraphQL rules" graphql "gh api graphql"
 strip_case "without the gh pr edit rule" pr-edit "gh pr edit 5 --add-label ready-to-merge"
 strip_case "without the method spellings" method "gh api -X POST repos/o/r/issues/5/lock"
+# #417: `maintainer unclaim` and `maintainer edit-body` are the allowed routes to a label and a body, and
+# `gh issue edit` is the denied one. Opening the verbs must never open the command.
+strip_case "without the gh issue edit rule" issue-edit "gh issue edit 5 --add-label claimed"
 # One profile at a time: a removal from a single profile must fail that profile's probe.
 for strip_profile in _template magent mojo-dllm sysknife; do
     strip_case "$strip_profile without the gh pr edit rule" pr-edit "gh pr edit 5 --add-label ready-to-merge"
+    strip_case "$strip_profile without the gh issue edit rule" issue-edit "gh issue edit 5 --add-label claimed"
     strip_case "$strip_profile without the GraphQL rules that take a flag first" graphql-flags "gh api --paginate graphql"
 done
 unset strip_profile

@@ -5,9 +5,9 @@
 # against its sha256, so the image is a function of this recipe and
 # maintainer-doctor's recipe fingerprint covers the toolchain. pyproject.toml pins
 # mojo==1.1.0 and max-core==26.6.0, and `uv sync --frozen` with no group is what
-# CI runs to install them. mojo.sh refuses a tree whose uv.lock pins another
-# toolchain than the image holds. When main moves its lock, move the commit and
-# both checksums together; python.Containerfile pins the same commit.
+# CI runs to install them. mojo.sh refuses a tree whose uv.lock asks for other
+# packages than mojo and max-core need in the image's copy of it. When main
+# moves the toolchain in its lock, move the commit and both checksums together; python.Containerfile pins the same commit.
 #
 # mojo links through the system C compiler, so gcc and libc6-dev; git gives
 # scripts/check_format.sh its file list. MOJO points the repository's scripts at
@@ -20,12 +20,11 @@
 FROM docker.io/library/python:3.13-slim
 RUN pip install --no-cache-dir uv==0.9.7
 ENV UV_PROJECT_ENVIRONMENT=/opt/mojo-verify/venv UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1
-ARG MOJO_DLLM_COMMIT=af20e01a7da0b5fceb86a1076bba3abbfbd2a82c
-ADD --checksum=sha256:1ba46e82659bd876e4c86b879480e1c2995b020a50a56f594129bee5b4ebcdda https://raw.githubusercontent.com/dllm-labs/mojo-dllm/${MOJO_DLLM_COMMIT}/uv.lock /opt/mojo-verify/lock/uv.lock
-ADD --checksum=sha256:3cfc9bd8ba72820611b333925ec771fcfb0da3bcb11130ce9dac683ed1eb7aca https://raw.githubusercontent.com/dllm-labs/mojo-dllm/${MOJO_DLLM_COMMIT}/pyproject.toml /opt/mojo-verify/lock/pyproject.toml
+ARG MOJO_DLLM_COMMIT=e4d24a1a008e9ba07308bb207d7a6e8036959799
+ADD --checksum=sha256:1bebc42990afa1b137c8410607080f93caa4a88ec636287fb60ee983dbddc6f1 https://raw.githubusercontent.com/dllm-labs/mojo-dllm/${MOJO_DLLM_COMMIT}/uv.lock /opt/mojo-verify/lock/uv.lock
+ADD --checksum=sha256:7043b7fa3a8428d90caff623a4480e60c3f0ebcb0218d29ae464040ed3538000 https://raw.githubusercontent.com/dllm-labs/mojo-dllm/${MOJO_DLLM_COMMIT}/pyproject.toml /opt/mojo-verify/lock/pyproject.toml
 RUN cd /opt/mojo-verify/lock \
  && uv sync --frozen --no-install-project --python /usr/local/bin/python3.13 \
- && uv export --frozen --no-header --no-emit-project > /opt/mojo-verify/mojo.requirements \
  && printf '%s\n' "${MOJO_DLLM_COMMIT}" > /opt/mojo-verify/commit
 RUN apt-get update -y \
  && apt-get install -y --no-install-recommends git gcc libc6-dev \

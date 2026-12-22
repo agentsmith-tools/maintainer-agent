@@ -344,7 +344,7 @@ error: failed to run custom build command for `glib-sys v0.18.1`
 warning: build failed, waiting for other jobs to finish...
 LOG
 # shellcheck disable=SC1090
-if sc_case 9; then
+if sc_case 11; then
 ( . "$mg" 2>/dev/null; looks_environmental "$envlog" ) \
     && ok "a missing system library reads as the suite environment" \
     || bad "a dependency build failure is reported as the pull request failing its own test"
@@ -374,6 +374,32 @@ printf 'FAIL: docs.yml action is not pinned to a 40-hex SHA\n' > "$envlog"
 ( . "$mg" 2>/dev/null; looks_environmental "$envlog" ) \
     && bad "a real pin failure was excused as an environment problem" \
     || ok "and a real supply-chain failure is still the pull request's"
+# The shell suite prints its own test of the function above as PASS lines that
+# carry the very shapes it looks for ("PASS  and so does: ERROR: required tool is
+# missing: cargo"), so every clean run of the full suite held a match, and any
+# failing case in a magent shell verify was blamed on the container (#392). A
+# passing case is never evidence about the environment, as in first_failure_line.
+cat > "$envlog" <<'LOG'
+  PASS  a missing system library reads as the suite environment
+  PASS  and so does: bash: git: command not found
+  PASS  and so does: /tmp/x.sh: Permission denied
+  PASS  and so does: ERROR: required tool is missing: cargo
+  FAIL  uninstall leaves installed artifacts when systemctl is unavailable
+  2737 passed, 1 failed, 12 skipped (383 source-coupled cases)
+LOG
+# shellcheck disable=SC1090
+( . "$mg" 2>/dev/null; looks_environmental "$envlog" ) \
+    && bad "the suite's own PASS lines about environmental shapes excused a real FAIL (#392)" \
+    || ok "a PASS line that quotes an environmental shape is not evidence about the environment"
+# A FAIL line that really is environmental stays excused, with the PASS lines around it.
+cat > "$envlog" <<'LOG'
+  PASS  and so does: ERROR: required tool is missing: cargo
+  FAIL  release rehearsal: ERROR: required tool is missing: cargo
+LOG
+# shellcheck disable=SC1090
+( . "$mg" 2>/dev/null; looks_environmental "$envlog" >/dev/null ) \
+    && ok "and a FAIL line that is environmental is still read as the environment" \
+    || bad "the PASS filter also dropped a genuinely environmental FAIL line"
 cat > "$envlog" <<'LOG'
 test result: FAILED. 1 passed; 1 failed
 assertion `left == right` failed: GetAptPins: Ubuntu-only description must match
@@ -889,6 +915,138 @@ if grep -q "head is $sv_pinned, not the deadbee you named" <<<"$out" && [ ! -e "
 else
     bad "a wrong head was not refused as one: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-160)"
 fi
+
+echo "== every verify that ran leaves a record of how it ended, for the retry rule =="
+# A pull request held for a gate fault (#392, #393) was skipped for ever, because nothing said which
+# faults were the gate's. `verify` hands its class to `maintainer attempts record`: pass, env (the gate's
+# own container or tools failed), no-suite (no suite covers the paths) or fail (the suite ran and the
+# change did not pass). The same cases run against the Rust gate when MX_TREE holds one.
+sv_attempt() {  # $1 = state suffix, $2 = pr, $3 = field
+    python3 - "$sv/state$1/verify-attempts/$2.json" "$3" <<'PYEOF2'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1]))[sys.argv[2]])
+except (OSError, ValueError, KeyError):
+    print("<none>")
+PYEOF2
+}
+[ "$(sv_attempt a 51 class)" = pass ] && [ "$(sv_attempt a 51 head)" = "$sv_pinned" ] \
+    && ok "a verify that earned a receipt records class pass at the full head" \
+    || bad "the pass left no record, or the wrong one: $(sv_attempt a 51 class) $(sv_attempt a 51 head)"
+sv_fp="$(sv_attempt a 51 gate_fp)"
+grep -qE '^[0-9a-f]{64}$' <<<"$sv_fp" && [ -n "$(sv_attempt a 51 at)" ] && [ "$(sv_attempt a 51 at)" != "<none>" ] \
+    && ok "the record carries the gate fingerprint and the time" \
+    || bad "the record has no fingerprint or no time: '$sv_fp'"
+[ "$(sv_attempt b 52 class)" = fail ] && [ "$(sv_attempt b 52 head)" = "$sv_unpinned" ] \
+    && ok "a guard that does not bite records class fail: the pull request's own test, not the gate" \
+    || bad "a guard that does not bite recorded '$(sv_attempt b 52 class)'"
+[ "$(sv_attempt c 51 class)" = "<none>" ] \
+    && ok "a verify refused before anything ran records nothing" \
+    || bad "a head that is not the pull request's head left a record: $(sv_attempt c 51 class)"
+# A clean run that fails on the container's own tools is env: the gate's fault, the one a fix cures.
+printf '#!/usr/bin/env bash\necho "ERROR: required tool is missing: cargo"\nexit 1\n' > "$sr/check.sh"
+git -C "$sr" add -A; git -C "$sr" commit -qm envfault
+sv_envhead="$(git -C "$sr" rev-parse HEAD)"; git -C "$sr" update-ref refs/pull/53/head "$sv_envhead"
+out="$(sv_run 53 "$sv_envhead" d)"
+grep -q 'failed on my suite environment' <<<"$out" && [ "$(sv_attempt d 53 class)" = env ] \
+    && ok "a clean run that failed on the gate's own tools records class env" \
+    || bad "an environmental refusal recorded '$(sv_attempt d 53 class)': $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-140)"
+# A clean run that fails on the pull request's own assertion is the change's, not the gate's.
+printf '#!/usr/bin/env bash\necho "assertion failed: left != right"\nexit 1\n' > "$sr/check.sh"
+git -C "$sr" add -A; git -C "$sr" commit -qm ownfault
+sv_ownhead="$(git -C "$sr" rev-parse HEAD)"; git -C "$sr" update-ref refs/pull/54/head "$sv_ownhead"
+out="$(sv_run 54 "$sv_ownhead" e)"
+grep -q 'does not pass unmutated' <<<"$out" && [ "$(sv_attempt e 54 class)" = fail ] \
+    && ok "a clean run that failed on the change's own assertion records class fail" \
+    || bad "an ordinary failure recorded '$(sv_attempt e 54 class)'"
+# A container the runtime killed is the gate's memory cap, not the pull request.
+printf '#!/usr/bin/env bash\nGUARD=on\nif [ "$GUARD" = on ]; then echo "guard held"; exit 0; fi\necho "guard gone"; exit 1\n' > "$sr/check.sh"
+git -C "$sr" add -A; git -C "$sr" commit -qm killed
+sv_killhead="$(git -C "$sr" rev-parse HEAD)"; git -C "$sr" update-ref refs/pull/55/head "$sv_killhead"
+mkdir -p "$sv/killbin"; printf '#!/usr/bin/env bash\nexit 137\n' > "$sv/killbin/podman"; chmod +x "$sv/killbin/podman"
+out="$(PATH="$sv/killbin:$sv/bin:$stub_dir:$PATH" MAINTAINER_STATE="$sv/statef" MAINTAINER_ACCOUNT=testuser \
+       MAINTAINER_SLUG=o/r MAINTAINER_REPO="$sr" PROFILE_DIR="$sv/profile" PROD_GLOBS=check.sh \
+       bash "$mg" verify 55 "$sv_killhead" guard 's/GUARD=on/GUARD=off/' stub 2>&1)"
+grep -q 'was KILLED' <<<"$out" && [ "$(sv_attempt f 55 class)" = env ] \
+    && ok "a killed container records class env" \
+    || bad "a killed clean run recorded '$(sv_attempt f 55 class)'"
+# A pull request no suite covers: the gate says which suite would, and the record says no-suite.
+mkdir -p "$sv/nosuitebin"
+printf '#!/usr/bin/env bash\ncase "$*" in\n  *"auth switch"*) exit 0;;\n  *"api user"*) echo testuser;;\n  *files*) echo uncovered.txt;;\nesac\n' > "$sv/nosuitebin/gh"
+chmod +x "$sv/nosuitebin/gh"
+out="$(PATH="$sv/nosuitebin:$sv/bin:$stub_dir:$PATH" MAINTAINER_STATE="$sv/stateg" MAINTAINER_ACCOUNT=testuser \
+       MAINTAINER_SLUG=o/r MAINTAINER_REPO="$sr" PROFILE_DIR="$sv/profile" PROD_GLOBS=check.sh \
+       bash "$mg" verify 55 "$sv_killhead" guard 's/GUARD=on/GUARD=off/' 2>&1)"
+grep -q 'covers every changed path' <<<"$out" && [ "$(sv_attempt g 55 class)" = no-suite ] && [ "$(sv_attempt g 55 head)" = "$sv_killhead" ] \
+    && ok "a pull request no suite covers records class no-suite at the head it was given" \
+    || bad "a path no suite covers recorded '$(sv_attempt g 55 class)': $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-140)"
+# The head in a no-suite record is one the gate was told, so an abbreviation is not written as a head.
+out="$(PATH="$sv/nosuitebin:$sv/bin:$stub_dir:$PATH" MAINTAINER_STATE="$sv/stateh" MAINTAINER_ACCOUNT=testuser \
+       MAINTAINER_SLUG=o/r MAINTAINER_REPO="$sr" PROFILE_DIR="$sv/profile" PROD_GLOBS=check.sh \
+       bash "$mg" verify 55 "${sv_killhead:0:12}" guard 's/GUARD=on/GUARD=off/' 2>&1)"
+[ "$(sv_attempt h 55 class)" = "<none>" ] && ! grep -q 'could not record' <<<"$out" \
+    && ok "an abbreviated head is not recorded as one, and the gate does not even offer it to the helper" \
+    || bad "an abbreviated head was recorded or offered: $(sv_attempt h 55 head)"
+# The head of a verify that ran is the one read from the repository, whatever length the caller gave.
+out="$(sv_run 51 "${sv_pinned:0:12}" l)"
+[ "$(sv_attempt l 51 class)" = pass ] && [ "$(sv_attempt l 51 head)" = "$sv_pinned" ] \
+    && ok "a verify given an abbreviated head records the full head it verified" \
+    || bad "an abbreviated head of a verify that earned a receipt recorded '$(sv_attempt l 51 class)' at '$(sv_attempt l 51 head)'"
+# A receipt key that is missing stops the gate after the proof held: its own fault, and no receipt.
+out="$(PATH="$sv/bin:$stub_dir:$PATH" MAINTAINER_STATE="$sv/statei" MAINTAINER_ACCOUNT=testuser \
+       MAINTAINER_SLUG=o/r MAINTAINER_REPO="$sr" PROFILE_DIR="$sv/profile" PROD_GLOBS=check.sh \
+       MAINTAINER_RECEIPT_KEY="$sv/no-such-key" bash "$mg" verify 51 "$sv_pinned" guard 's/GUARD=on/GUARD=off/' stub 2>&1)"
+grep -q 'no receipt key' <<<"$out" && ! grep -q '"signature"' "$sv/statei/receipts/51.json" 2>/dev/null \
+    && [ "$(sv_attempt i 51 class)" = env ] \
+    && ok "a gate with no receipt key records class env after a proof that held, and signs no receipt" \
+    || bad "a missing receipt key recorded '$(sv_attempt i 51 class)': $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-140)"
+# 125 is the runtime failing to run the image at all: this host, never the pull request.
+mkdir -p "$sv/rt125"; printf '#!/usr/bin/env bash\nexit 125\n' > "$sv/rt125/podman"; chmod +x "$sv/rt125/podman"
+out="$(PATH="$sv/rt125:$sv/bin:$stub_dir:$PATH" MAINTAINER_STATE="$sv/statej" MAINTAINER_ACCOUNT=testuser \
+       MAINTAINER_SLUG=o/r MAINTAINER_REPO="$sr" PROFILE_DIR="$sv/profile" PROD_GLOBS=check.sh \
+       bash "$mg" verify 51 "$sv_pinned" guard 's/GUARD=on/GUARD=off/' stub 2>&1)"
+[ "$(sv_attempt j 51 class)" = env ] \
+    && ok "a runtime that could not run the image records class env" \
+    || bad "a runtime that could not run the image recorded '$(sv_attempt j 51 class)': $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-140)"
+# A mutated run the runtime killed proves nothing about the guard and is the gate's cap, not the change.
+mkdir -p "$sv/rtmk"
+printf '#!/usr/bin/env bash\nn="$(cat "%s/n" 2>/dev/null || echo 0)"; echo $((n+1)) > "%s/n"\n[ "$n" -ge 1 ] && exit 137\nwork=""; prev=""; cmd=""\nfor a in "$@"; do case "$prev" in -v) case "$a" in *:/repo:z) work="${a%%:/repo:z}" ;; esac ;; esac; prev="$a"; cmd="$a"; done\ncd "$work" || exit 125\nexec sh -c "$cmd"\n' "$sv/rtmk" "$sv/rtmk" > "$sv/rtmk/podman"
+chmod +x "$sv/rtmk/podman"
+out="$(PATH="$sv/rtmk:$sv/bin:$stub_dir:$PATH" MAINTAINER_STATE="$sv/statek" MAINTAINER_ACCOUNT=testuser \
+       MAINTAINER_SLUG=o/r MAINTAINER_REPO="$sr" PROFILE_DIR="$sv/profile" PROD_GLOBS=check.sh \
+       bash "$mg" verify 51 "$sv_pinned" guard 's/GUARD=on/GUARD=off/' stub 2>&1)"
+grep -q 'mutated run was KILLED' <<<"$out" && [ "$(sv_attempt k 51 class)" = env ] \
+    && ok "a killed mutated run records class env" \
+    || bad "a killed mutated run recorded '$(sv_attempt k 51 class)': $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-140)"
+# A record the helper cannot write is said after the verdict, and the verdict stands.
+mkdir -p "$sv/statem"; : > "$sv/statem/verify-attempts"
+out="$(sv_run 51 "$sv_pinned" m)"; rc=$?
+[ "$rc" = 0 ] && grep -q 'receipt recorded for #51' <<<"$out" \
+    && grep -q 'maintainer-merge: could not record this attempt of #51 (pass), so a fix of the gate will not repeat it' <<<"$out" \
+    && ok "a record that cannot be written is said, and the receipt still stands" \
+    || bad "a record that cannot be written was not said, or stopped the verify (rc=$rc): $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-160)"
+# A second attempt at the same head says what the first one ended in.
+out="$(sv_run 51 "$sv_pinned" a)"
+[ "$(sv_attempt a 51 class)" = pass ] && [ "$(sv_attempt a 51 was)" = pass ] \
+    && ok "a second attempt at the same head remembers what the first ended in" \
+    || bad "the second record does not name the first: $(sv_attempt a 51 was)"
+# A class that is set ahead of a call that can fail is held while that call runs, and a signal that ends the run
+# in that time makes the EXIT hook record a verdict nobody reached. The pick of a suite takes seconds under load.
+# So the no-suite class is named in the failure branch, below 128, and the source says it that way.
+if sc_case 3; then
+mm_src="$root/bin/maintainer-merge"
+[ "$(grep -cE '^[[:space:]]*ATTEMPT_CLASS="?no-suite"?[[:space:]]*$' "$mm_src")" = 0 ] \
+    && [ "$(grep -c 'attempt_unless_signalled \$? no-suite' "$mm_src")" = 2 ] \
+    && ok "the no-suite class is named in the branch of the failure, never on a line of its own ahead of the call" \
+    || bad "bin/maintainer-merge sets the no-suite class ahead of the suite pick, so a signal in it records a verdict"
+mm_fn="$(grep -m1 '^attempt_unless_signalled()' "$mm_src")"
+[ -n "$mm_fn" ] && [ "$(ATTEMPT_CLASS=""; eval "$mm_fn"; attempt_unless_signalled 143 no-suite; printf '%s' "$ATTEMPT_CLASS")" = "" ] \
+    && ok "a status of 128 and up (a signal's) names no class" \
+    || bad "a signalled failure was given a class: '$mm_fn'"
+[ -n "$mm_fn" ] && [ "$(ATTEMPT_CLASS=""; eval "$mm_fn"; attempt_unless_signalled 1 no-suite; printf '%s' "$ATTEMPT_CLASS")" = no-suite ] \
+    && ok "and a status below it names the class" \
+    || bad "a failure with status 1 was not given its class: '$mm_fn'"
+sc_end; fi
 echo "== a dependency bump can earn a receipt, and the test run still has no network =="
 # #437, #438 and #439 sat six days each. The rust suite runs `cargo test
 # --offline` against the host cache, and a lockfile bump is by definition a

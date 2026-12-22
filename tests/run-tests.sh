@@ -217,6 +217,7 @@ mx_parts=(
     12-approve-runs.sh
     13-mojo-dllm-suites.sh
     14-wall-write-routes.sh
+    15-magent-rust-suite.sh
 )
 # Every file whose text the suite reads about itself: this driver and each part.
 suite_files=("$suite_root/tests/run-tests.sh")

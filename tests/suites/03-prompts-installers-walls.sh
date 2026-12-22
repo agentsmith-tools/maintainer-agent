@@ -251,6 +251,29 @@ for wp in _template magent mojo-dllm sysknife; do
     esac
 done
 
+echo "== the review prompts verify again a pull request the gate could not verify, once the gate changed =="
+# Issue 416. A review run skipped a pull request whose head it had reviewed, so a pull request held for a
+# fault of the gate (a killed container, a missing tool, no suite) stayed held after the gate was fixed.
+# The skip rule now has one exception, the `verify` lines of `maintainer attempts retry`, and each prompt
+# says so in the same words, names both verbs, and no longer carries the unconditional rule.
+for wp in _template magent mojo-dllm sysknife; do
+    f="$root/profiles/$wp/prompts/review.md"
+    flat="$(tr '\n' ' ' <"$f" | tr -s ' ')"
+    grep -qF 'unless `maintainer attempts retry` lists a `verify` line for it' <<<"$flat" \
+        && ok "$wp: the skip rule has the one exception, a verify line of maintainer attempts retry" \
+        || bad "$wp: review.md does not except a pull request that maintainer attempts retry lists from the skip rule"
+    [ "$(grep -cF 'Run `maintainer attempts retry` once' "$f")" = 1 ] && grep -qF '`maintainer attempts settle`' "$f" \
+        && ok "$wp: the prompt runs retry once, first, and settles at the end" \
+        || bad "$wp: review.md does not say to run maintainer attempts retry once, first, and maintainer attempts settle at the end"
+    grep -qF 'is never listed: the head has to move first' <<<"$flat" \
+        && ok "$wp: the prompt says a verdict about the change is not repeated until the head moves" \
+        || bad "$wp: review.md does not say that a pull request whose last verify ended on a verdict is not listed"
+    # The old rule, without the exception, must not survive anywhere in the prompt.
+    grep -qE "(whose head you already reviewed \(the context block says which heads moved\)|whose head SHA you already reviewed \(the context block says which moved\)|since you reviewed it gets nothing)\.? *(Run|Re-pin|$)" <<<"$flat" \
+        && bad "$wp: review.md still skips a reviewed head with no exception for maintainer attempts retry" \
+        || ok "$wp: no unconditional skip of a reviewed head is left in the prompt"
+done
+
 # `update` and `merge` exit 3 for a held merge window as well as for a fork whose
 # author has not allowed maintainer edits (#315). A prompt that reads exit 3 only
 # as the second would send a run to tell an author to press a button for a pull

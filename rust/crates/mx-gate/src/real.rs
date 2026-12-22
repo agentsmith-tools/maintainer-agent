@@ -6,11 +6,11 @@
 //! because the black-box suites record the argv of every stub.
 
 use crate::{
-    Account, ApprovableRun, BaseRef, Bypass, CommitId, DiffFailure, Dirs, GateGit, GateStage,
-    GhFailure, GhPort, Helper, HelperMissing, HoldersFailure, IdentityPort, IssueNumber, Landing,
-    LeaseAnswer, LockError, LockGuard, LockPort, MergeState, PROGRAM, PrNumber, Progress, Review,
-    RuntimeProbe, Say, Sha40, SpendToken, StampSource, UpdateFacts, WhoAmI, WindowReleaseFailed,
-    WindowTake, WorkflowName,
+    Account, ApprovableRun, AttemptClass, AttemptNotRecorded, BaseRef, Bypass, CommitId,
+    DiffFailure, Dirs, GateGit, GateStage, GhFailure, GhPort, Helper, HelperMissing,
+    HoldersFailure, IdentityPort, IssueNumber, Landing, LeaseAnswer, LockError, LockGuard,
+    LockPort, MergeState, PROGRAM, PrNumber, Progress, Review, RuntimeProbe, Say, Sha40,
+    SpendToken, StampSource, UpdateFacts, WhoAmI, WindowReleaseFailed, WindowTake, WorkflowName,
 };
 use mx_core::Fact;
 use mx_ports::{Clock, Fs, FsError, GitError, Proc, ProcExit, ProcSpec};
@@ -872,6 +872,26 @@ impl Helper for RealHelper<'_> {
         } else {
             Err(HoldersFailure::Failed { output: ran.merged() })
         }
+    }
+
+    fn attempt_record(
+        &self,
+        pr: &PrNumber,
+        head: &CommitId,
+        class: AttemptClass,
+    ) -> Result<(), AttemptNotRecorded> {
+        let Some(program) = self.program.as_ref() else {
+            return Err(AttemptNotRecorded {
+                output: format!("no `maintainer` helper beside {PROGRAM} or on PATH"),
+            });
+        };
+        let ran = self.runner.run(
+            &program.to_string_lossy(),
+            &["attempts", "record", pr.as_arg(), head.as_str(), class.as_str()],
+            GH_TIMEOUT,
+            &self.env,
+        );
+        if ran.ok() { Ok(()) } else { Err(AttemptNotRecorded { output: ran.merged() }) }
     }
 }
 

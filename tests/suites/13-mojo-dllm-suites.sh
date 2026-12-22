@@ -195,7 +195,7 @@ md_needs() {  # $1 = suite, $2... = tools its suite_needs must name
 # call /usr/bin/time and look up kill with shutil.which, so the paths are what the probe has to find.
 md_needs python bash python3 pytest git uv g++ /usr/bin/kill /usr/bin/time
 md_needs docs bash node markdownlint-cli2 python3 grep sed find sha256sum
-md_needs mojo bash git mojo uv cc
+md_needs mojo bash git mojo python3 cc
 
 echo "== each mojo-dllm suite counts what ran, and a log with nothing in it counts 0 =="
 md_ran() {  # $1 = suite, $2 = log text -> the count
@@ -383,7 +383,119 @@ echo "RUN TESTS RAN"
 echo "OK: 3 tests passed (pinned 3)"
 SH
 printf 'guard on\n' > "$md_mx/src/lib.mojo"; printf 'test\n' > "$md_mx/tests/test_ops.mojo"
-printf 'lock one\n' > "$md_mx/uv.lock"; printf 'lock one\n' > "$md_home/mojo.requirements"
+# The image keeps main's uv.lock at /opt/mojo-verify/lock/uv.lock, and the suite compares the packages that
+# mojo and max-core need in it with the same packages in the tree's uv.lock. This writes a lock shaped like the
+# real one: both roots, a dependency three deep (mojo, mojo-compiler, mojo-compiler-mojo-libs, which needs
+# mojo-compiler back: locks hold cycles), a package that
+# is only reached through an extra (ipython, by way of mblack[jupyter]), a package with two entries, a source
+# distribution hash, and huggingface-hub with its filelock, which no root needs. The variables a case sets for
+# one call move one thing: FL/FLH filelock, HF huggingface-hub, MJ/MJH mojo, MC/MCH max-core, MMLV max-mojo-libs,
+# SDH its sdist hash, ML3 mojo-compiler-mojo-libs, IP ipython, PS2 the second pathspec entry, SHMEM adds
+# max-shmem-libs under max-core, NOMC leaves max-core out.
+md_mklock() {
+    local mcdeps='{ name = "max-mojo-libs" }'
+    [ -z "${SHMEM:-}" ] || mcdeps="$mcdeps, { name = \"max-shmem-libs\" }"
+    cat <<EOF
+version = 1
+requires-python = ">=3.13"
+
+[[package]]
+name = "filelock"
+version = "${FL:-4.2.4}"
+source = { registry = "https://pypi.org/simple" }
+wheels = [{ url = "https://example.invalid/filelock.whl", hash = "sha256:${FLH:-f1}", size = 1 }]
+
+[[package]]
+name = "huggingface-hub"
+version = "${HF:-1.0.0}"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [{ name = "filelock" }]
+wheels = [{ url = "https://example.invalid/hf.whl", hash = "sha256:h1", size = 1 }]
+
+[[package]]
+name = "ipython"
+version = "${IP:-8.0.0}"
+source = { registry = "https://pypi.org/simple" }
+wheels = [{ url = "https://example.invalid/ipython.whl", hash = "sha256:i1", size = 1 }]
+
+[[package]]
+name = "max-mojo-libs"
+version = "${MMLV:-26.6.0}"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://example.invalid/mml.tar.gz", hash = "sha256:${SDH:-s1}", size = 1 }
+wheels = [{ url = "https://example.invalid/mml.whl", hash = "sha256:w1", size = 1 }]
+
+[[package]]
+name = "mblack"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [{ name = "pathspec" }]
+wheels = [{ url = "https://example.invalid/mblack.whl", hash = "sha256:b1", size = 1 }]
+
+[package.optional-dependencies]
+jupyter = [{ name = "ipython" }]
+
+[[package]]
+name = "mojo"
+version = "${MJ:-1.1.0}"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [{ name = "mojo-compiler" }, { name = "mblack", extra = ["jupyter"] }]
+wheels = [{ url = "https://example.invalid/mojo.whl", hash = "sha256:${MJH:-j1}", size = 1 }]
+
+[[package]]
+name = "mojo-compiler"
+version = "1.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [{ name = "mojo-compiler-mojo-libs" }]
+wheels = [{ url = "https://example.invalid/mc.whl", hash = "sha256:c1", size = 1 }]
+
+[[package]]
+name = "mojo-compiler-mojo-libs"
+version = "${ML3:-1.1.0}"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [{ name = "mojo-compiler" }]
+wheels = [{ url = "https://example.invalid/mcml.whl", hash = "sha256:l1", size = 1 }]
+
+[[package]]
+name = "mojo-dllm"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [{ name = "huggingface-hub" }, { name = "max-core" }, { name = "mojo" }]
+
+[[package]]
+name = "pathspec"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = ["python_full_version < '3.14'"]
+wheels = [{ url = "https://example.invalid/ps1.whl", hash = "sha256:p1", size = 1 }]
+
+[[package]]
+name = "pathspec"
+version = "${PS2:-1.1.0}"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = ["python_full_version >= '3.14'"]
+wheels = [{ url = "https://example.invalid/ps2.whl", hash = "sha256:p2", size = 1 }]
+EOF
+    [ -n "${NOMC:-}" ] || cat <<EOF
+
+[[package]]
+name = "max-core"
+version = "${MC:-26.6.0}"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [$mcdeps]
+wheels = [{ url = "https://example.invalid/max-core.whl", hash = "sha256:${MCH:-m1}", size = 1 }]
+EOF
+    [ -z "${SHMEM:-}" ] || cat <<EOF
+
+[[package]]
+name = "max-shmem-libs"
+version = "26.6.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [{ url = "https://example.invalid/shmem.whl", hash = "sha256:z1", size = 1 }]
+EOF
+}
+mkdir -p "$md_home/lock"
+md_mklock > "$md_home/lock/uv.lock"; md_mklock > "$md_mx/uv.lock"
 md_seed() {  # seeds an index over the fixture the way cmd_verify does
     rm -rf "$md_mx/.git"
     git -c init.defaultBranch=main -c core.hooksPath=/dev/null -c init.templateDir= init -q "$md_mx" \
@@ -440,11 +552,76 @@ md_mojorun tests/test_ops.mojo
     && grep -q 'cannot tell whether the mutation is applied' <<<"$md_out" \
     && ok "mojo: a tree with no index is refused rather than guessed at" \
     || bad "mojo: a tree with no index ran (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
-md_seed; printf 'lock two\n' > "$md_mx/uv.lock"; md_seed
+
+echo "== the mojo suite compares the toolchain's packages, not the whole lock =="
+# The image holds mojo, max-core and everything they need. A package nothing in that closure needs can move in
+# the tree's lock without the image being wrong: a Dependabot bump of filelock (mojo-dllm#326; huggingface-hub
+# needs it, the toolchain does not) marked the image stale when the whole export was compared (issue #413). A
+# package the closure does need, a version, a hash, or a new dependency, still means the image is not
+# what the tree asks for. The refusal says `required tool is missing`, the shape maintainer-merge classes as the
+# environment, and names the first package that differs so a person sees which side moved.
+md_lockcase() {  # $1 = what the case shows, $2 = pass, or the refusal text that must follow "in package "
+    local label="$1" want="$2"
+    md_mklock > "$md_mx/uv.lock"; md_seed
+    md_mojorun tests/test_ops.mojo
+    if [ "$want" = pass ]; then
+        [ "$md_rc" = 0 ] && grep -q 'RUN TESTS RAN' <<<"$md_out" \
+            && ok "mojo: $label" \
+            || bad "mojo: $label, but the run was refused or failed (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-240)"
+    else
+        [ "$md_rc" != 0 ] && ! grep -q 'RUN TESTS RAN' <<<"$md_out" && grep -q 'required tool is missing' <<<"$md_out" \
+            && grep -qF "differs from it in package $want" <<<"$md_out" \
+            && ok "mojo: $label" \
+            || bad "mojo: $label, but the run was not refused with 'in package $want' (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-240)"
+    fi
+}
+md_lockcase "a tree with the image's own lock runs" pass
+FL=4.3.0 FLH=f2 HF=1.1.0 md_lockcase "a tree whose lock differs only in filelock and huggingface-hub, which no root needs, runs" pass
+MJ=1.2.0 md_lockcase "a tree that pins another mojo is refused and the refusal names it" 'mojo (image: 1.1.0, tree: 1.2.0)'
+MJH=j2 md_lockcase "a tree whose mojo has the same version and other hashes is refused" 'mojo (image: 1.1.0, tree: 1.1.0 with other hashes)'
+SDH=s2 md_lockcase "a tree whose only change is a source distribution hash is refused" 'max-mojo-libs (image: 26.6.0, tree: 26.6.0 with other hashes)'
+SHMEM=1 md_lockcase "a tree where max-core gains a dependency the image lacks is refused and names it" 'max-shmem-libs (image: absent, tree: 26.6.0)'
+MMLV=26.7.0 md_lockcase "a package one step below a root is checked" 'max-mojo-libs (image: 26.6.0, tree: 26.7.0)'
+ML3=1.2.0 md_lockcase "a package two steps below a root is checked" 'mojo-compiler-mojo-libs (image: 1.1.0, tree: 1.2.0)'
+IP=9.0.0 md_lockcase "a package that only an extra of a dependency brings in is checked" 'ipython (image: 8.0.0, tree: 9.0.0)'
+PS2=1.2.0 md_lockcase "a package with two entries is checked in both" 'pathspec (image: 1.0.0 + 1.1.0, tree: 1.0.0 + 1.2.0)'
+NOMC=1 md_lockcase "a tree whose lock has no max-core is refused and the refusal names it" 'max-core (image: 26.6.0, tree: absent)'
+MJ=1.2.0 MC=26.7.0 md_lockcase "when two packages differ the refusal names the first by name" 'max-core (image: 26.6.0, tree: 26.7.0)'
+# A lock the suite cannot read is an answer of its own, never an empty comparison that matches.
+printf 'this is not a lock [[\n' > "$md_mx/uv.lock"; md_seed
 md_mojorun tests/test_ops.mojo
-[ "$md_rc" != 0 ] && grep -q 'required tool is missing' <<<"$md_out" && ! grep -q 'RUN TESTS RAN' <<<"$md_out" \
-    && ok "mojo: a tree that pins another toolchain than the image is refused as the image's fault" \
-    || bad "mojo: a lock the image does not hold was not refused (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-200)"
+[ "$md_rc" != 0 ] && ! grep -q 'RUN TESTS RAN' <<<"$md_out" && grep -q 'required tool is missing' <<<"$md_out" \
+    && grep -qF 'could not read' <<<"$md_out" && grep -qF 'uv.lock' <<<"$md_out" \
+    && ok "mojo: a tree whose uv.lock is not a lock is refused, and the refusal says it could not read it" \
+    || bad "mojo: an unreadable uv.lock did not refuse (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-240)"
+printf 'version = 1\n\n[[package]]\nversion = "1.0.0"\n' > "$md_mx/uv.lock"; md_seed
+md_mojorun tests/test_ops.mojo
+[ "$md_rc" != 0 ] && ! grep -q 'RUN TESTS RAN' <<<"$md_out" && grep -q 'required tool is missing' <<<"$md_out" \
+    && ! grep -q 'Traceback' <<<"$md_out" && grep -qF 'could not read' <<<"$md_out" \
+    && ok "mojo: a lock with a package that has no name is refused, not a traceback" \
+    || bad "mojo: a malformed uv.lock did not refuse cleanly (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-240)"
+rm -f "$md_mx/uv.lock"; md_seed
+md_mojorun tests/test_ops.mojo
+[ "$md_rc" != 0 ] && ! grep -q 'RUN TESTS RAN' <<<"$md_out" && grep -q 'required tool is missing' <<<"$md_out" \
+    && grep -qF 'could not read' <<<"$md_out" \
+    && ok "mojo: a tree with no uv.lock is refused" \
+    || bad "mojo: a tree with no uv.lock ran (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-240)"
+md_mklock > "$md_mx/uv.lock"; mv "$md_home/lock/uv.lock" "$md_scratch/image-uv.lock.away"; md_seed
+md_mojorun tests/test_ops.mojo
+[ "$md_rc" != 0 ] && ! grep -q 'RUN TESTS RAN' <<<"$md_out" && grep -q 'required tool is missing' <<<"$md_out" \
+    && grep -qF 'could not read' <<<"$md_out" \
+    && ok "mojo: an image with no copy of main's lock refuses every tree" \
+    || bad "mojo: an image without a lock copy judged a tree (rc=$md_rc): $(tr '\n' ' ' <<<"$md_out" | cut -c1-240)"
+mv "$md_scratch/image-uv.lock.away" "$md_home/lock/uv.lock"
+# The suite runs in the tree it judges, and python puts the working directory first on its path unless it is
+# told not to, so a tomllib.py in the tree would run as the suite's own parser. -I keeps the tree out of it.
+md_marker="$md_scratch/tomllib-ran"; rm -f "$md_marker"
+printf 'open("%s", "w").close()\n' "$md_marker" > "$md_mx/tomllib.py"
+md_lockcase "a tomllib.py in the tree is not the parser the suite uses" pass
+[ ! -e "$md_marker" ] \
+    && ok "mojo: and the planted module never ran" \
+    || bad "mojo: the tree's own tomllib.py ran inside the suite's lock check"
+rm -f "$md_mx/tomllib.py" "$md_marker"
 
 echo "== maintainer-doctor names the build for a missing mojo-dllm image, and the tool an image lacks =="
 md_dh="$md_scratch/doctorhome"; md_dp="$md_dh/.local/share/maintainer/profiles/mojo-dllm"

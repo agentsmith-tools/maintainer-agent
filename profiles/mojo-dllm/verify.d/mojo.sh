@@ -38,15 +38,17 @@ suite_covers() {  # $1 = a path from the pull request
 }
 
 # The toolchain is installed from main's uv.lock at the commit mojo.Containerfile
-# names, never from the pull request's lock, and the command below refuses a tree
-# whose lock pins anything else. Built from mojo.Containerfile beside this file;
-# maintainer-doctor prints the build when the image is missing.
+# names, never from the pull request's lock. The command below compares the
+# packages that mojo and max-core need, in the image's copy of that lock and in
+# the tree's, and refuses a tree that asks for others. Built from
+# mojo.Containerfile beside this file; maintainer-doctor prints the build when
+# the image is missing.
 suite_image() { printf 'localhost/mojo-verify:1'; }
 
-# mojo builds and formats; it links through the system C compiler, so cc too. uv
-# compares the tree's lock with the image's; git asks which run this is and gives
-# check_format.sh its file list.
-suite_needs() { printf 'bash git mojo uv cc'; }
+# mojo builds and formats; it links through the system C compiler, so cc too.
+# python3 compares the tree's lock with the image's; git asks which run this is
+# and gives check_format.sh its file list.
+suite_needs() { printf 'bash git mojo python3 cc'; }
 
 suite_mutate_glob() { printf '%s\n' '*.mojo'; }
 
@@ -86,17 +88,83 @@ suite_command() {  # $1 = the test file
     cat <<'SH'
 set -u
 v="${MOJO_VERIFY_HOME:-/opt/mojo-verify}"
-# The image holds main's lock at the commit its recipe names. A tree that pins
-# anything else would be judged by a toolchain it does not use.
-if ! uv export --frozen --offline --no-header --no-emit-project > /tmp/mojo-verify.req 2>/tmp/mojo-verify.err; then
-    cat /tmp/mojo-verify.err
-    echo "mojo suite: required tool is missing: uv could not read this tree's lock, so nothing says the image holds its toolchain."
-    exit 1
-fi
-if ! cmp -s /tmp/mojo-verify.req "$v/mojo.requirements"; then
-    echo "mojo suite: required tool is missing: this image holds the toolchain uv.lock pinned at $(cat "$v/commit" 2>/dev/null), and this tree's uv.lock pins another. Move the pin in profiles/mojo-dllm/verify.d/mojo.Containerfile to main's lock and rebuild."
-    exit 1
-fi
+# The image holds main's lock at the commit its recipe names, and the toolchain
+# is what mojo and max-core need in it: their packages, the packages those need,
+# and so on, with each package's versions and file hashes. A tree that asks for a
+# different set would be judged by a toolchain it does not use. A package outside
+# that set (a Dependabot bump of filelock, which huggingface-hub needs and the
+# compiler does not) changes nothing the image holds, so it does not count; with
+# the whole export compared it marked the image stale (issue #413).
+# -I keeps the working directory off python's path: the tree is the pull
+# request's, and a tomllib.py in it would otherwise be the parser.
+python3 -I - "$v/lock/uv.lock" uv.lock "$(cat "$v/commit" 2>/dev/null || echo unknown)" <<'PY' || exit 1
+import sys
+import tomllib
+
+ROOTS = ("mojo", "max-core")
+image_path, tree_path, commit = sys.argv[1:4]
+
+
+def refuse(text):
+    print("mojo suite: required tool is missing: " + text)
+    sys.exit(1)
+
+
+def closure(path, what):
+    """name -> sorted (version, sorted file hashes) per entry, for what the roots need."""
+    try:
+        with open(path, "rb") as f:
+            lock = tomllib.load(f)
+        entries = {}
+        for p in lock.get("package", []):
+            entries.setdefault(p["name"], []).append(p)
+        names, seen, todo = set(), set(), [(r, ()) for r in ROOTS]
+        while todo:
+            item = todo.pop()
+            if item in seen:
+                continue
+            seen.add(item)
+            name, extras = item
+            if name not in entries:
+                continue
+            names.add(name)
+            for p in entries[name]:
+                deps = list(p.get("dependencies", []))
+                for extra in extras:
+                    deps += p.get("optional-dependencies", {}).get(extra, [])
+                for d in deps:
+                    todo.append((d["name"], tuple(d.get("extra", []))))
+        result = {}
+        for name in names:
+            sig = []
+            for p in entries[name]:
+                hashes = [w["hash"] for w in p.get("wheels", [])]
+                if "sdist" in p:
+                    hashes.append(p["sdist"]["hash"])
+                sig.append((p.get("version", ""), sorted(hashes)))
+            result[name] = sorted(sig)
+        return result
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        refuse("could not read %s (%s), so nothing says the image holds this tree's toolchain." % (what, e))
+
+
+def versions(sig):
+    return "absent" if sig is None else " + ".join(v for v, _ in sig)
+
+
+image = closure(image_path, "the image's copy of main's uv.lock")
+tree = closure(tree_path, "this tree's uv.lock")
+for name in sorted(set(image) | set(tree)):
+    a, b = image.get(name), tree.get(name)
+    if a != b:
+        same = a is not None and b is not None and versions(a) == versions(b)
+        refuse(
+            "this image holds the toolchain uv.lock pinned at %s, and this tree's uv.lock differs from it "
+            "in package %s (image: %s, tree: %s%s). Move the pin in "
+            "profiles/mojo-dllm/verify.d/mojo.Containerfile to main's lock and rebuild."
+            % (commit, name, versions(a), versions(b), " with other hashes" if same else "")
+        )
+PY
 if [ ! -f "$f" ]; then
     echo "mojo suite: $f is not in this tree, so there is no test to prove."
     exit 1

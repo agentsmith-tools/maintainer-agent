@@ -57,14 +57,49 @@ fn shape_matches(line: &str) -> bool {
     false
 }
 
+/// A passing case of the shell suite: `PASS ` after any number of spaces (bash `grep -avE '^ *PASS '`).
+fn is_passing_case(line: &str) -> bool {
+    line.trim_start_matches(' ').starts_with("PASS ")
+}
+
 /// bash `looks_environmental`: the last line of the log that matches one of the shapes of a gate
 /// that could not run (a missing binary, an unexecutable path, a toolchain that cannot link, an
 /// `EPERM` under dropped capabilities, a repository preflight naming a missing tool), or `None`.
 /// The shapes are short and specific on purpose: a classifier that calls everything environmental
-/// would excuse a real failure.
+/// would excuse a real failure. A passing case is never evidence about the environment: the shell
+/// suite prints its own test of this function as `PASS` lines that quote the shapes, so every clean
+/// run of the whole suite held a match and any failing case was blamed on the container (#392).
 #[must_use]
 pub fn looks_environmental(log: &str) -> Option<String> {
-    log.lines().rfind(|line| shape_matches(line)).map(str::to_string)
+    log.lines().rfind(|line| !is_passing_case(line) && shape_matches(line)).map(str::to_string)
+}
+
+/// bash `failing_cases`: the `FAIL` lines of a run (`^ *FAIL `), at most 20, each cut to 200
+/// characters, then `  ... and N more` when there were more. A log with none (a cargo run) gives
+/// an empty string and the tail of the log still speaks for it.
+#[must_use]
+pub fn failing_cases(log: &str) -> String {
+    const SHOWN: usize = 20;
+    let fails: Vec<&str> =
+        log.lines().filter(|line| line.trim_start_matches(' ').starts_with("FAIL ")).collect();
+    let mut out: Vec<String> =
+        fails.iter().take(SHOWN).map(|line| line.chars().take(200).collect()).collect();
+    if fails.len() > SHOWN {
+        out.push(format!("  ... and {} more", fails.len() - SHOWN));
+    }
+    out.join("\n")
+}
+
+/// bash `failing_block`: what a refusal prints about the failing cases, which is nothing, or two
+/// newlines, a label and the cases indented by four spaces.
+#[must_use]
+pub fn failing_block(log: &str) -> String {
+    let cases = failing_cases(log);
+    if cases.is_empty() {
+        return String::new();
+    }
+    let indented: Vec<String> = cases.lines().map(|line| format!("    {line}")).collect();
+    format!("\n\n  the failing case(s):\n{}", indented.join("\n"))
 }
 
 /// A line of runtime logfmt: `time="..." level=(debug|info|warning|error)`.
@@ -134,6 +169,69 @@ mod tests {
         }
         let log = "a: command not found\nfine\nb: Permission denied\nmore";
         assert_eq!(looks_environmental(log), Some("b: Permission denied".into()));
+    }
+
+    #[test]
+    fn a_passing_case_that_quotes_an_environmental_shape_is_not_evidence_about_the_environment() {
+        // The shell suite prints its own test of `looks_environmental` as PASS lines (#392).
+        let log = "  PASS  and so does: bash: git: command not found\n\
+                   PASS  and so does: ERROR: required tool is missing: cargo\n\
+                   \x20 FAIL  uninstall leaves installed artifacts\n\
+                   2737 passed, 1 failed";
+        assert_eq!(looks_environmental(log), None);
+        // A FAIL line that really is environmental is still found, whatever PASS lines surround it.
+        let log = "  PASS  and so does: ERROR: required tool is missing: cargo\n\
+                   \x20 FAIL  release rehearsal: ERROR: required tool is missing: cargo\n\
+                   \x20 PASS  later";
+        assert_eq!(
+            looks_environmental(log),
+            Some("  FAIL  release rehearsal: ERROR: required tool is missing: cargo".into())
+        );
+        // `PASS` is matched after spaces only and followed by a space, as `^ *PASS ` is.
+        assert!(looks_environmental("\tPASS x: command not found").is_some());
+        assert!(looks_environmental("PASSED: x: command not found").is_some());
+    }
+
+    #[test]
+    fn failing_cases_lists_the_fail_lines_and_nothing_else() {
+        let log = "  PASS  one\n  FAIL  case a\nFAIL case b\nnot a FAIL line\n  2 passed, 2 failed";
+        assert_eq!(failing_cases(log), "  FAIL  case a\nFAIL case b");
+        assert_eq!(failing_cases("Compiling x\ntest result: FAILED. 1 passed; 1 failed"), "");
+        assert_eq!(failing_cases(""), "");
+    }
+
+    fn fail_lines(n: usize) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        for i in 1..=n {
+            writeln!(out, "  FAIL  case {i}").unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn failing_cases_shows_twenty_and_counts_the_rest() {
+        let log = fail_lines(25);
+        let shown = failing_cases(&log);
+        assert_eq!(shown.lines().filter(|l| l.starts_with("  FAIL")).count(), 20);
+        assert_eq!(shown.lines().last(), Some("  ... and 5 more"));
+        let twenty = fail_lines(20);
+        assert!(!failing_cases(&twenty).contains("more"));
+    }
+
+    #[test]
+    fn a_failing_case_is_cut_to_two_hundred_characters() {
+        let log = format!("  FAIL  {}", "x".repeat(400));
+        assert_eq!(failing_cases(&log).chars().count(), 200);
+    }
+
+    #[test]
+    fn the_failing_block_is_empty_without_a_case_and_labelled_with_one() {
+        assert_eq!(failing_block("a\nb"), "");
+        assert_eq!(
+            failing_block("  FAIL  case a\n  FAIL  case b"),
+            "\n\n  the failing case(s):\n      FAIL  case a\n      FAIL  case b"
+        );
     }
 
     #[test]
