@@ -1496,7 +1496,7 @@ def _commit_on_default_branch(sha: str) -> tuple[str, str]:
 
 
 def _close_holder(n: int) -> None:
-    """Refuse an issue somebody holds: the same reading `offers` uses for "not free"."""
+    """Refuse an issue somebody holds: assignee, claim label, offer in the thread or open pull request."""
     issue = gh_json("issue", "view", str(n), "--repo", SLUG, "--json", "state,assignees,labels")
     if not isinstance(issue, dict):
         _close_refused(f"I could not read #{n}")
@@ -1510,6 +1510,12 @@ def _close_holder(n: int) -> None:
             if (claim and str(label.get("name")).lower() == claim) or str(label.get("name")).lower().startswith("for:")]
     if held:
         _close_refused(f"#{n} carries {', '.join(held)}")
+    parties = _issue_parties(n)
+    if parties["comments"] is None:
+        _close_refused(f"I could not read the comments on #{n}")
+    if parties["holders"]:
+        who = ", ".join("@" + h for h in sorted(parties["holders"]))
+        _close_refused(f"#{n} is held by {who}: the maintainer pointed at them and never released them")
     prs = _open_prs()
     if prs is None:
         _close_refused("I could not list the open pull requests")
@@ -4828,7 +4834,8 @@ def cmd_land(args: list[str]) -> None:
         _land_pass(me, post, label)
     finally:
         os.close(lock)
-    # After the lock is gone, so a long build does not stop the next pass from landing.
+    # After the merges, so a build never delays this pass. The timer's unit is Type=oneshot, so a build does
+    # delay the next one: systemd starts no second copy while this one runs.
     if post and not _repair_off():
         _repair_images(False)
 

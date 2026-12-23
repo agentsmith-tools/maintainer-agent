@@ -55,6 +55,14 @@ unset MAINTAINER_FORCE MAINTAINER_POST MAINTAINER_PROFILE MAINTAINER_SETTINGS \
       MAINTAINER_STATE MAINTAINER_STATE_DIR MAINTAINER_SLUG MAINTAINER_REPO \
       MAINTAINER_TASKS MAINTAINER_SKILL MAINTAINER_IN_RUN MAINTAINER_SCRIPTS \
       MAINTAINER_BACKEND MAINTAINER_PROSE_STYLE MAINTAINER_ACCOUNT
+# >> clean-env: suite 01 runs these lines with the variables set.
+# A run also exports its settings, and systemd gives a timer run the time its timer was set for. With
+# that one, each run.sh a case starts reads itself as a late catch-up and sleeps (#438).
+# shellcheck disable=SC2046  # setting names, one per word
+unset TRIGGER_TIMER_REALTIME_USEC PROFILE_DIR REPO_PATH PROD_GLOBS CLAIM_LABEL MAINTAINER_TASK \
+      MAINTAINER_VERSION MAINTAINER_COMMIT MAINTAINER_RUN_BUDGET_USD \
+      $(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$suite_root"/lib/defaults.env "$suite_root"/profiles/*/profile.env | sort -u)
+# << clean-env
 pass=0; fail=0; skip=0
 ok()   { printf '  PASS  %s\n' "$1"; pass=$((pass+1)); sc_count; }
 bad()  { printf '  FAIL  %s\n' "$1" >&2; fail=$((fail+1)); sc_count; }

@@ -1037,3 +1037,11 @@ else
 fi
 rm -rf "$ins_dir"
 
+echo "== nothing a timer run exports reaches the suite =="
+# The lines of run-tests.sh itself, so deleting them or a name in them turns this red (#438).
+ce="$(sed -n '/^# >> clean-env/,/^# << clean-env/p' "$suite_root/tests/run-tests.sh")"
+ce_left="$(TRIGGER_TIMER_REALTIME_USEC=1 PROFILE_DIR=/nonexistent HOST_MAX_RUNS=7 suite_root="$suite_root" \
+    bash -c "$ce"$'\n''printf %s "${TRIGGER_TIMER_REALTIME_USEC-}${PROFILE_DIR-}${HOST_MAX_RUNS-}"' 2>&1)"
+[ -n "$ce" ] && [ -z "$ce_left" ] \
+    && ok "the timer's trigger time, PROFILE_DIR and a profile setting are unset before any case runs" \
+    || bad "a run's environment reaches the suite: '${ce_left:-no clean-env block in run-tests.sh}'"

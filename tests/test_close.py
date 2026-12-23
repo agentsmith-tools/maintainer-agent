@@ -73,6 +73,7 @@ class Close(unittest.TestCase):
         self.writes = []
         self.fail = set()
         self.stays_open = False
+        self.comments = []
 
         def gh_json(*args):
             if args[:2] == ("repo", "view"):
@@ -94,7 +95,11 @@ class Close(unittest.TestCase):
             rc = 1 if ("comment" in self.fail and "POST" in cmd) else 0
             return subprocess.CompletedProcess(cmd, rc, "{}", "boom\n" if rc else "")
 
+        def gh_ndjson(*args):
+            return None if "comments" in self.fail else list(self.comments)
+
         for name, value in (("gh_json", gh_json), ("_spawn", spawn),
+                            ("_gh_ndjson", gh_ndjson), ("_owner", lambda: "boss"),
                             ("_open_prs", lambda: None if "prs" in self.fail else list(self.prs))):
             p = mock.patch.object(self.mod, name, value)
             p.start()
@@ -125,6 +130,21 @@ class Close(unittest.TestCase):
         self.assertIn("repos/o/r/issues/12/comments", self.writes[0])
         self.assertIn("state_reason=completed", self.writes[1])
         self.assertIn("#12 closed", text)
+
+    def test_an_issue_offered_in_a_comment_is_refused(self):
+        # No assignee and no label: only the thread says who holds it.
+        self.comments = [{"u": "boss", "b": "@Friend this one is yours if you want it", "at": "2026-12-01T00:00:00Z"}]
+        self.refused("is held by @friend")
+
+    def test_a_released_offer_does_not_hold_the_issue(self):
+        self.comments = [{"u": "boss", "b": "@friend this one is yours", "at": "2026-12-01T00:00:00Z"},
+                         {"u": "boss", "b": f"@friend released {self.mod.RELEASE_MARKER}", "at": "2026-12-09T00:00:00Z"}]
+        code, text = self.close()
+        self.assertEqual(code, 0, text)
+
+    def test_comments_nobody_can_read_refuse(self):
+        self.fail.add("comments")
+        self.refused("could not read the comments")
 
     def test_a_commit_that_is_not_on_the_default_branch_is_refused(self):
         self.body.write_text(f"Fixed by {self.unmerged[:8]}.\n")

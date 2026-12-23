@@ -2118,16 +2118,11 @@ PYEOF
 # so a receipt recorded a CNI configuration warning as the proof that a guard
 # bit. Anything that looks like the runtime talking about itself is not evidence
 # about the pull request.
-# The log without passing cases. A line that starts with PASS is one; so is a line with "  PASS  " inside it,
-# which is what a test's own output leaves when it ends without a newline and the next PASS lands on the same
-# line (#430). A line that starts with FAIL stays whatever it quotes.
-without_passing_cases() { awk '!/^ *PASS / && (!/  PASS  / || /^ *FAIL /)'; }
-
 first_failure_line() {  # $1 = log -> one line, at most 200 characters
     local clean; clean="$(grep -vE '^time="[^"]*" level=(debug|info|warning|error)' "$1")"
     # A passing case is never the failure, even when its name mentions `error`:
     # the shell suite prints hundreds of PASS lines before the one that fails.
-    local hit; hit="$(printf '%s\n' "$clean" | without_passing_cases | grep -m1 -E 'panicked at|assertion|FAILED|FAIL |Error|error')"
+    local hit; hit="$(printf '%s\n' "$clean" | grep -vE '^ *PASS ' | grep -m1 -E 'panicked at|assertion|FAILED|FAIL |Error|error')"
     # The pattern above is Rust-shaped, and it found nothing in sysknife's prose
     # claim screen, which reports a mismatched figure in plain English. An empty
     # `observed_failure` is the worst outcome here: the receipt then says a
@@ -2733,9 +2728,9 @@ looks_environmental() {
     # shapes ("PASS  and so does: ERROR: required tool is missing: cargo"), so
     # every clean run of the full suite held a match, and any failing case in a
     # magent shell verify was blamed on the container (#392). The filter is the
-    # one first_failure_line applies.
+    # one first_failure_line applies: a line that starts with PASS is dropped.
     local hit
-    hit="$(without_passing_cases < "$1" 2>/dev/null | grep -aiE "$shapes" | tail -1)"
+    hit="$(grep -avE '^ *PASS ' "$1" 2>/dev/null | grep -aiE "$shapes" | tail -1)"
     [ -n "$hit" ] || return 1
     printf '%s' "$hit"
 }

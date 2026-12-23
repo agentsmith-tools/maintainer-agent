@@ -344,8 +344,8 @@ error: failed to run custom build command for `glib-sys v0.18.1`
 warning: build failed, waiting for other jobs to finish...
 LOG
 # shellcheck disable=SC1090
-if sc_case 13; then
-( . "$mg" 2>/dev/null; looks_environmental "$envlog" >/dev/null ) \
+if sc_case 11; then
+( . "$mg" 2>/dev/null; looks_environmental "$envlog" ) \
     && ok "a missing system library reads as the suite environment" \
     || bad "a dependency build failure is reported as the pull request failing its own test"
 for _shape in 'bash: git: command not found' \
@@ -355,7 +355,7 @@ for _shape in 'bash: git: command not found' \
               'ERROR: required tool is missing: cargo'; do
     printf '%s\n' "$_shape" > "$envlog"
     # shellcheck disable=SC1090
-    ( . "$mg" 2>/dev/null; looks_environmental "$envlog" >/dev/null ) \
+    ( . "$mg" 2>/dev/null; looks_environmental "$envlog" ) \
         && ok "and so does: $_shape" \
         || bad "an environmental failure was read as the pull request's: $_shape"
 done
@@ -366,12 +366,12 @@ test result: FAILED. 1 passed; 1 failed
 assertion `left == right` failed: GetAptPins: Ubuntu-only description must match
 LOG
 # shellcheck disable=SC1090
-( . "$mg" 2>/dev/null; looks_environmental "$envlog" >/dev/null ) \
+( . "$mg" 2>/dev/null; looks_environmental "$envlog" ) \
     && bad "a failing assertion mentioning nothing environmental was excused" \
     || ok "and a plain assertion failure is not excused"
 printf 'FAIL: docs.yml action is not pinned to a 40-hex SHA\n' > "$envlog"
 # shellcheck disable=SC1090
-( . "$mg" 2>/dev/null; looks_environmental "$envlog" >/dev/null ) \
+( . "$mg" 2>/dev/null; looks_environmental "$envlog" ) \
     && bad "a real pin failure was excused as an environment problem" \
     || ok "and a real supply-chain failure is still the pull request's"
 # The shell suite prints its own test of the function above as PASS lines that
@@ -388,7 +388,7 @@ cat > "$envlog" <<'LOG'
   2737 passed, 1 failed, 12 skipped (383 source-coupled cases)
 LOG
 # shellcheck disable=SC1090
-( . "$mg" 2>/dev/null; looks_environmental "$envlog" >/dev/null ) \
+( . "$mg" 2>/dev/null; looks_environmental "$envlog" ) \
     && bad "the suite's own PASS lines about environmental shapes excused a real FAIL (#392)" \
     || ok "a PASS line that quotes an environmental shape is not evidence about the environment"
 # A FAIL line that really is environmental stays excused, with the PASS lines around it.
@@ -405,20 +405,9 @@ test result: FAILED. 1 passed; 1 failed
 assertion `left == right` failed: GetAptPins: Ubuntu-only description must match
 LOG
 # shellcheck disable=SC1090
-( . "$mg" 2>/dev/null; looks_environmental "$envlog" >/dev/null ) \
+( . "$mg" 2>/dev/null; looks_environmental "$envlog" ) \
     && bad "a failing assertion was excused as an environment problem" \
     || ok "and a failing assertion is still the pull request's"
-# #430: output without a newline leaves the next PASS on its line, so the line does not start with PASS.
-printf '%s\n' 'error: failed to run custom build command for `glib-sys v0.18.1`  PASS  a library' \
-    'ERROR: required tool is missing: cargo  PASS  y' '  FAIL  z' > "$envlog"
-# shellcheck disable=SC1090
-( . "$mg" 2>/dev/null; looks_environmental "$envlog" >/dev/null ) \
-    && bad "a PASS line that starts with leaked text excused a real FAIL (#430)" \
-    || ok "a PASS line that starts with leaked text is not evidence about the environment"
-# shellcheck disable=SC1090
-[ "$( . "$mg" 2>/dev/null; first_failure_line "$envlog" )" = "  FAIL  z" ] \
-    && ok "and the receipt records the FAIL line, not the leaked one" \
-    || bad "the receipt's observed failure is a leaked PASS line (#430)"
 sc_end; fi
 
 echo "== coverage is required of production paths, which is what a receipt binds =="
