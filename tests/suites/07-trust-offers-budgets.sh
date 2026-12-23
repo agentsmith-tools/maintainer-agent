@@ -954,7 +954,7 @@ case "\$*" in
   *'issue list'*) echo '[{"number":60,"labels":[],"assignees":[]}]';;
   *'-X POST'*issues/60/assignees*) touch "$std4/assigned60"; echo '{}';;
   *collaborators/kim*) [ -f "$std4/collab" ];;
-  *issues/60/comments*) echo '[]';;
+  *issues/60/comments*) :;;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
