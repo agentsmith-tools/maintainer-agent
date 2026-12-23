@@ -1088,3 +1088,9 @@ grep -q 'COST_DAY_MAX_USD has no # reason: comment' <<<"$cg_m" \
     && ok "a limit whose reason line is gone is named" \
     || bad "the reason check passed a limit with no reason: $(head -2 <<<"$cg_m" | tr '\n' ' ')"
 rm -f "$cg_copy"
+echo "== settle takes only --dry-run and refuses other arguments =="
+# Only this line runs tests/test_settle_args.py. The count is asserted because a file that selects no test also exits 0.
+settle_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_settle_args.py" 2>&1)"; settle_rc=$?
+[ "$settle_rc" = 0 ] && grep -q '^Ran 2 tests' <<<"$settle_out" \
+    && ok "settle --dry-run posts nothing and --help is refused (2 cases)" \
+    || bad "settle argument cases failed (rc=$settle_rc, tests/test_settle_args.py): $(printf '%s' "$settle_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
