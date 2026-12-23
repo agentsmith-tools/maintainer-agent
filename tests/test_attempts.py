@@ -369,6 +369,37 @@ class Attempts(unittest.TestCase):
         self.assertEqual([c for c in gate.calls if c[0] == "update"], [], gate.calls)
         self.assertEqual(self.verify_lines(out), [f"verify #7 {HEAD} (no attempt on record)"], out)
 
+    def test_a_behind_comment_only_pull_request_whose_verify_ended_env_says_its_author_must_merge_main(self):
+        # The verify at this head ended env under the gate as it is now: nothing repeats it, and `update`
+        # is not asked for, so the run is told the branch needs main before it can be verified.
+        self.write_old(7, HEAD, "env", fp=self.mod._gate_fp())
+        rows = [row(7, state="BEHIND", head=HEAD, verdict="COMMENTED")]
+        gate, out = self.retry(rows, {("update", "7", False): REHEARSED, ("update", "7", True): updated(7)})
+        self.assertEqual([c for c in gate.calls if c[0] == "update"], [], gate.calls)
+        self.assertEqual(self.verify_lines(out), [], out)
+        self.assertIn("#7: its verify ended env and it is BEHIND, so its author has to merge main first", out)
+        self.assertEqual(out.count("#7:"), 1, out)
+
+    def test_a_clean_comment_only_pull_request_whose_verify_ended_env_gets_no_merge_main_line(self):
+        self.write_old(7, HEAD, "env", fp=self.mod._gate_fp())
+        _, out = self.retry([row(7, state="CLEAN", head=HEAD, verdict="COMMENTED")])
+        self.assertNotIn("merge main first", out)
+
+    def test_a_behind_comment_only_pull_request_whose_verify_passed_gets_no_merge_main_line(self):
+        self.write_old(7, HEAD, "pass", fp=self.mod._gate_fp())
+        _, out = self.retry([row(7, state="BEHIND", head=HEAD, verdict="COMMENTED")])
+        self.assertNotIn("merge main first", out)
+
+    def test_a_behind_approved_pull_request_whose_verify_ended_env_gets_no_merge_main_line(self):
+        # An approval at the head is the case `update` is for. When the gate refuses that update, the
+        # run is told why the update was refused, and the line about main is not added for an approval.
+        self.write_old(7, HEAD, "env", fp=self.mod._gate_fp())
+        rows = [row(7, state="BEHIND", head=HEAD, verdict="APPROVED")]
+        gate, out = self.retry(rows, {})
+        self.assertEqual([c[0] for c in gate.calls], ["update"], gate.calls)
+        self.assertIn("#7: not updated:", out)
+        self.assertNotIn("merge main first", out)
+
     def test_the_new_head_is_marked_as_owing_a_verify(self):
         rows = [row(7, state="BEHIND", head=HEAD, verdict="APPROVED")]
         self.heads["7"] = HEAD2

@@ -5072,6 +5072,10 @@ def _attempts_retry(args: list[str]) -> None:
         # with no record and no receipt is a pull request the gate never answered for: list it once.
         unrecorded = (rec is None and not unreadable and _attempt_commented_here(row, me)
                       and not (ROOT / "receipts" / f"{pr}.json").exists())
+        # A BEHIND pull request that a COMMENTED review holds back from `update`, and whose verify at
+        # this head ended in a gate fault under the gate as it is now: nothing repeats it, so say why.
+        behind_fault = (here and rec["class"] in ATTEMPT_FAULTS and row.get("mergeStateStatus") == "BEHIND"
+                        and _attempt_commented_here(row, me))
         new = None
         if row.get("mergeStateStatus") == "BEHIND" and not owes and _attempt_review_clear(row, me):
             new = _attempt_update(row, me, post, lines)
@@ -5084,6 +5088,8 @@ def _attempts_retry(args: list[str]) -> None:
                          f"{str(rec.get('gate_fp') or 'unrecorded')[:8]}; the gate is {fp[:8]} now)")
         elif unrecorded:
             lines.append(f"verify #{pr} {head} (no attempt on record)")
+        elif behind_fault:
+            lines.append(f"#{pr}: its verify ended {rec['class']} and it is BEHIND, so its author has to merge main first")
     print("\n".join(lines))
 
 
