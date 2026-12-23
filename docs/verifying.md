@@ -251,9 +251,12 @@ is not listed again, and a `pass` or a `fail` is never listed: the first has a r
 the change that only a new head can alter.
 
 A `BEHIND` pull request is brought up to date through `maintainer-merge update` when this account's last review is of
-the head it has now and is `APPROVED` or `COMMENTED`. A last review of `CHANGES_REQUESTED` is a blocking item, and so
-is a review of an older head or none at all. `update` keeps every condition it has (an approval at the head, a fresh
-receipt, the merge window, the lease). The new head has no receipt, so the record says `behind` and the next `retry`
+the head it has now and is `APPROVED`. A `COMMENTED` review is not enough: on a base that requires one review, `update`
+needs an approval at the head, so it would refuse and the pull request would wait for a verify it cannot get. A `COMMENTED`
+pull request that is `BEHIND` is left as it is, and `retry` lists it for its verify at the head it has (`no attempt on
+record`) when it has no record and no receipt; `land` updates it after the approval. A last review of
+`CHANGES_REQUESTED` is a blocking item, and so is a review of an older head or none at all. `update` keeps every condition
+it has (an approval at the head, a fresh receipt, the merge window, the lease). The new head has no receipt, so the record says `behind` and the next `retry`
 lists that head to be verified. A refusal by the gate is printed with its reason and the pull request is left as it
 was.
 

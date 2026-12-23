@@ -4983,18 +4983,30 @@ def _attempts_settle(rows: list, only: str | None, post: bool, me: str) -> list[
 
 
 def _attempt_review_clear(row: dict, me: str) -> bool:
-    """Did this account's latest review of the pull request, at the head it has now, leave nothing blocking?
+    """Is this account's latest review of the pull request an APPROVED one at the head it has now?
 
-    COMMENTED and APPROVED say so; CHANGES_REQUESTED is a blocking item. A review of an older head
-    says nothing about the commits since, a dismissed one says nothing at all, and no review is not
-    a review with nothing in it.
+    Only an approval lets `update` run: on a base that requires a review, `maintainer-merge update`
+    wants an approval at the head, and a COMMENTED review never gives one, so that update refuses
+    and the pull request waits for a verify it cannot get. A review of an older head says nothing
+    about the commits since, a dismissed one says nothing at all, and no review is not a review
+    with nothing in it.
     """
     mine = [r for r in row.get("reviews") or []
             if _land_login(r.get("author")) == me and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "COMMENTED")]
     if not mine:
         return False
     last = max(mine, key=lambda r: r.get("submittedAt") or "")
-    return last["state"] != "CHANGES_REQUESTED" and (last.get("commit") or {}).get("oid") == row.get("headRefOid")
+    return last["state"] == "APPROVED" and (last.get("commit") or {}).get("oid") == row.get("headRefOid")
+
+
+def _attempt_commented_here(row: dict, me: str) -> bool:
+    """Is this account's latest review of the pull request a COMMENTED one at the head it has now?"""
+    mine = [r for r in row.get("reviews") or []
+            if _land_login(r.get("author")) == me and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "COMMENTED")]
+    if not mine:
+        return False
+    last = max(mine, key=lambda r: r.get("submittedAt") or "")
+    return last["state"] == "COMMENTED" and (last.get("commit") or {}).get("oid") == row.get("headRefOid")
 
 
 def _attempt_update(row: dict, me: str, post: bool, lines: list[str]) -> str | None:
@@ -5047,14 +5059,19 @@ def _attempts_retry(args: list[str]) -> None:
         if row.get("isDraft") or (row.get("author") or {}).get("login") == DEPENDABOT_APP:
             continue
         pr, head = str(row["number"]), str(row.get("headRefOid") or "")
+        rec, unreadable = None, False
         try:
             rec = _attempt_read(pr)
         except _Unreadable as e:
             lines.append(f"#{pr}: its attempt record cannot be read ({e}), so nothing is repeated")
-            rec = None
+            unreadable = True
         here = rec is not None and rec["head"] == head
         owes = here and rec["class"] == "behind"
         due = here and rec["class"] in ATTEMPT_FAULTS and rec.get("gate_fp") != fp
+        # A verify that failed before the record existed left none. A COMMENTED review at this head
+        # with no record and no receipt is a pull request the gate never answered for: list it once.
+        unrecorded = (rec is None and not unreadable and _attempt_commented_here(row, me)
+                      and not (ROOT / "receipts" / f"{pr}.json").exists())
         new = None
         if row.get("mergeStateStatus") == "BEHIND" and not owes and _attempt_review_clear(row, me):
             new = _attempt_update(row, me, post, lines)
@@ -5065,6 +5082,8 @@ def _attempts_retry(args: list[str]) -> None:
         elif due:
             lines.append(f"verify #{pr} {head} (its last attempt was {rec['class']} under gate "
                          f"{str(rec.get('gate_fp') or 'unrecorded')[:8]}; the gate is {fp[:8]} now)")
+        elif unrecorded:
+            lines.append(f"verify #{pr} {head} (no attempt on record)")
     print("\n".join(lines))
 
 

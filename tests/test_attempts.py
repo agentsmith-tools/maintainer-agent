@@ -9,8 +9,10 @@ lines it may print. The rule under test:
   - a pull request at an unchanged head is verified again when its last attempt had class
     env or no-suite and the gate fingerprint has changed since, once per head and fingerprint;
   - a pass record never repeats, and neither does a failure of the pull request's own test;
-  - a BEHIND pull request whose last review has no blocking item goes through
-    `maintainer-merge update`, and the new head is verified;
+  - a BEHIND pull request whose last review is an approval at its head goes through
+    `maintainer-merge update`, and the new head is verified; a COMMENTED one is not updated
+    (that update refuses on a base that requires a review), and a COMMENTED one with no record
+    is listed once for its verify;
   - one comment says what was fixed when a repeat changed the outcome, and none when it did not.
 
 Run: python3 -B tests/test_attempts.py
@@ -304,7 +306,27 @@ class Attempts(unittest.TestCase):
         _, out = self.retry([row(7, head=HEAD2)])
         self.assertEqual(self.verify_lines(out), [], out)
 
-    def test_a_pull_request_with_no_record_is_left_to_the_ordinary_review(self):
+    def test_a_comment_only_review_with_no_record_gets_one_verify_line(self):
+        _, out = self.retry([row(7, head=HEAD)])
+        self.assertEqual(len(self.verify_lines(out)), 1, out)
+        self.assertIn(f"verify #7 {HEAD} (no attempt on record)", out)
+        self.record(7, HEAD, "fail")
+        _, again = self.retry([row(7, head=HEAD)])
+        self.assertEqual(self.verify_lines(again), [], again)
+
+    def test_an_approval_with_no_record_is_left_to_the_ordinary_review(self):
+        _, out = self.retry([row(7, head=HEAD, verdict="APPROVED")])
+        self.assertEqual(self.verify_lines(out), [], out)
+
+    def test_a_receipt_with_no_record_is_left_alone(self):
+        (self.mod.ROOT / "receipts").mkdir(parents=True)
+        (self.mod.ROOT / "receipts" / "7.json").write_text("{}")
+        _, out = self.retry([row(7, head=HEAD)])
+        self.assertEqual(self.verify_lines(out), [], out)
+
+    def test_a_record_that_cannot_be_read_is_not_taken_for_no_record(self):
+        self.mod.ATTEMPTS.mkdir(parents=True)
+        (self.mod.ATTEMPTS / "7.json").write_text("{not json")
         _, out = self.retry([row(7, head=HEAD)])
         self.assertEqual(self.verify_lines(out), [], out)
 
@@ -331,15 +353,24 @@ class Attempts(unittest.TestCase):
     # --- BEHIND ---------------------------------------------------------------------------
 
     def test_a_behind_pull_request_with_no_blocking_item_goes_through_the_gates_update(self):
-        rows = [row(7, state="BEHIND", head=HEAD, verdict="COMMENTED")]
+        rows = [row(7, state="BEHIND", head=HEAD, verdict="APPROVED")]
         self.heads["7"] = HEAD2
         gate, out = self.retry(rows, {("update", "7", False): REHEARSED, ("update", "7", True): updated(7)})
         self.assertEqual(gate.real(), [("update", "7", True)])
         self.assertEqual(len(self.verify_lines(out)), 1, out)
         self.assertIn(f"verify #7 {HEAD2}", out)
 
+    def test_a_behind_comment_only_pull_request_is_not_updated_and_gets_its_verify(self):
+        # `update` refuses a COMMENTED review on a base that requires one, so the update is never asked
+        # for; the pull request is listed for its verify at the head it has, once.
+        rows = [row(7, state="BEHIND", head=HEAD, verdict="COMMENTED")]
+        self.heads["7"] = HEAD2
+        gate, out = self.retry(rows, {("update", "7", False): REHEARSED, ("update", "7", True): updated(7)})
+        self.assertEqual([c for c in gate.calls if c[0] == "update"], [], gate.calls)
+        self.assertEqual(self.verify_lines(out), [f"verify #7 {HEAD} (no attempt on record)"], out)
+
     def test_the_new_head_is_marked_as_owing_a_verify(self):
-        rows = [row(7, state="BEHIND", head=HEAD)]
+        rows = [row(7, state="BEHIND", head=HEAD, verdict="APPROVED")]
         self.heads["7"] = HEAD2
         self.retry(rows, {("update", "7", False): REHEARSED, ("update", "7", True): updated(7)})
         rec = self.read(7)
@@ -358,7 +389,7 @@ class Attempts(unittest.TestCase):
         self.assertEqual(gate.calls, [])
 
     def test_a_review_of_an_older_head_does_not_clear_a_newer_one(self):
-        rows = [row(7, state="BEHIND", head=HEAD2, verdict="COMMENTED", reviewed_at=HEAD)]
+        rows = [row(7, state="BEHIND", head=HEAD2, verdict="APPROVED", reviewed_at=HEAD)]
         gate, _ = self.retry(rows)
         self.assertEqual(gate.calls, [])
 
@@ -378,7 +409,7 @@ class Attempts(unittest.TestCase):
 
     def test_a_pull_request_that_is_not_behind_is_never_updated(self):
         for state in ("CLEAN", "BLOCKED", "DIRTY", "UNSTABLE", "UNKNOWN"):
-            gate, _ = self.retry([row(7, state=state, head=HEAD, verdict="COMMENTED")])
+            gate, _ = self.retry([row(7, state=state, head=HEAD, verdict="APPROVED")])
             self.assertEqual(gate.calls, [], state)
 
     def test_dependabot_is_never_updated_and_neither_is_a_draft(self):
@@ -387,7 +418,7 @@ class Attempts(unittest.TestCase):
         self.assertEqual(gate.calls, [])
 
     def test_a_refused_update_is_reported_with_the_gates_reason_and_changes_nothing(self):
-        rows = [row(7, state="BEHIND", head=HEAD)]
+        rows = [row(7, state="BEHIND", head=HEAD, verdict="APPROVED")]
         gate, out = self.retry(rows, {("update", "7", False): NOT_APPROVED})
         self.assertEqual(gate.real(), [])
         self.assertIn("#7: not updated: #7 reviewDecision is '', not APPROVED", out)
@@ -395,14 +426,14 @@ class Attempts(unittest.TestCase):
 
     def test_a_refused_update_still_lets_a_due_repeat_verify_go_ahead(self):
         self.write_old(7, HEAD, "env", fp="1" * 64)
-        rows = [row(7, state="BEHIND", head=HEAD)]
+        rows = [row(7, state="BEHIND", head=HEAD, verdict="APPROVED")]
         _, out = self.retry(rows, {("update", "7", False): NOT_APPROVED})
         self.assertEqual(len(self.verify_lines(out)), 1, out)
         self.assertIn(f"verify #7 {HEAD}", out)
 
     def test_an_update_the_gate_says_is_not_needed_is_not_a_landed_update(self):
         nothing = (0, "  #7 is CLEAN: nothing to update\n", "")
-        rows = [row(7, state="BEHIND", head=HEAD)]
+        rows = [row(7, state="BEHIND", head=HEAD, verdict="APPROVED")]
         gate, out = self.retry(rows, {("update", "7", False): REHEARSED, ("update", "7", True): nothing})
         self.assertIn("#7: update did not land", out)
         self.assertEqual(self.verify_lines(out), [])
@@ -410,14 +441,14 @@ class Attempts(unittest.TestCase):
 
     def test_an_update_whose_new_head_cannot_be_read_back_is_not_recorded(self):
         self.heads["7"] = HEAD          # GitHub still answers the old head
-        rows = [row(7, state="BEHIND", head=HEAD)]
+        rows = [row(7, state="BEHIND", head=HEAD, verdict="APPROVED")]
         gate, out = self.retry(rows, {("update", "7", False): REHEARSED, ("update", "7", True): updated(7)})
         self.assertIn("#7: update did not land", out)
         self.assertFalse((self.mod.ATTEMPTS / "7.json").exists())
 
     def test_a_pull_request_updated_and_still_unverified_is_not_updated_again(self):
         self.write_old(7, HEAD, "behind")
-        gate, out = self.retry([row(7, state="BEHIND", head=HEAD, verdict="COMMENTED")])
+        gate, out = self.retry([row(7, state="BEHIND", head=HEAD, verdict="APPROVED")])
         self.assertEqual([c for c in gate.calls if c[0] == "update"], [])
         self.assertEqual(len(self.verify_lines(out)), 1, "the verify it owes goes first")
 
@@ -436,7 +467,7 @@ class Attempts(unittest.TestCase):
 
     def test_a_rehearsal_updates_nothing_and_records_nothing(self):
         self.write_old(9, HEAD, "env", fp="1" * 64)
-        rows = [row(7, state="BEHIND", head=HEAD), row(9, head=HEAD)]
+        rows = [row(7, state="BEHIND", head=HEAD, verdict="APPROVED"), row(9, head=HEAD)]
         for flag, post in (("--dry-run", "on"), (None, "off")):
             os.environ["MAINTAINER_POST"] = post
             gate, out = self.retry(rows, {("update", "7", False): REHEARSED}, *([flag] if flag else []))
