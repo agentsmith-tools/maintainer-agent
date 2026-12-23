@@ -10,6 +10,8 @@ middle digit.
 
 ## [Unreleased]
 
+## [0.14.5] - 2026-12-23
+
 ### Added
 
 - **`maintainer repair-images`: a verify image whose recipe changed is rebuilt (#414).** `verify` never built and
@@ -33,6 +35,14 @@ middle digit.
 
 ### Fixed
 
+- **`install --rollback` refuses when an installed program or its saved original cannot be read (#283).** It names the
+  file and leaves it and `RUST_STAMP` as they are.
+- **A `uv.lock` fork whose two entries of one package both move goes to a person (#401).** The classifier kept one
+  version per name, so a semver-major move could drop out before the `DEPS_AUTOMERGE` check.
+- **`settle` skips a holder whose only answer is an open pull request (#402).** GitHub drops that assignee, so every
+  run printed `NOT assigned` and exited 1 until the pull request merged.
+- **`attempts retry` lists a held pull request that has no attempt record, and no longer asks `update` for a
+  `BEHIND` one with only a `COMMENTED` review (#432).** It says when the author has to merge `main` first.
 - **The suite inherited a timer run's environment (#438).** With `TRIGGER_TIMER_REALTIME_USEC` set, each `run.sh`
   a case started slept 930 s as a late catch-up, and exported settings failed other cases. `run-tests.sh` unsets
   them, and suite 01 runs those lines with the variables set.
@@ -2344,7 +2354,8 @@ since 2026-09-02 and this repository since 2026-09-03.
 - `maintainer-repo prune` and `maintainer-merge merge` honour `POST=off`. Both
   write from inside a script, where no deny rule can see them.
 
-[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.14.4...HEAD
+[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.14.5...HEAD
+[0.14.5]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.5
 [0.14.4]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.4
 [0.14.3]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.3
 [0.14.2]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.2
