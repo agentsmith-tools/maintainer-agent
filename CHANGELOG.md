@@ -48,6 +48,14 @@ middle digit.
   "Permission denied". The recipes now set 0644, and a test requires it of every `ADD` from a URL.
 - **Every action pin comment names a full version**, so a moved major tag cannot turn the pin check red again (#429),
   and a test refuses a floating one. `tests/docs-pin-comment.sh`, which nothing ran, is gone.
+- **Every reader of an issue thread reads all of it (#291).** GitHub answers an issue's comments with the first 30
+  unless the caller pages, and six readers in `bin/maintainer` did not: `holders`, the ledger behind `offers` and
+  `offer`, `stale`, the idle time `claims` falls back to, and the read-backs in `offer` and `release`. An offer posted
+  as comment 31 or later was invisible to all of them, so `maintainer holders` printed nobody and `maintainer-merge`
+  went past its claim check on exactly the long threads most likely to hold an offer. A release or offer posted on
+  such a thread reported "could not read it back". Each now passes `--paginate` with a per-row `--jq`, read through
+  `_gh_ndjson`, because an array-building `--jq` prints one array per page. `maintainer-merge` is unchanged; what it
+  is told by `maintainer holders` is now the whole thread.
 
 ## [0.14.4] - 2026-12-14
 
