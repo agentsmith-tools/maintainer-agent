@@ -10,8 +10,18 @@ middle digit.
 
 ## [Unreleased]
 
+### Security
+
+- **CodeQL action 4.39.7.** It fixes GHSA-r4rr-x8p7-qv2x, where registry tokens given to `codeql-action/init` could
+  reach later steps and artifacts. `upload-pages-artifact` moves to 5.0.1.
+
 ### Fixed
 
+- **A PASS line that starts with leaked text no longer passes the log filters (#430).** `looks_environmental` prints
+  without a newline, the suite's next `PASS` landed on that line, and a clean run read as an environment failure.
+  Both gates now drop a line with `  PASS  ` inside it unless it starts with `FAIL`, and the suite discards the output.
+- **Every action pin comment names a full version**, so a moved major tag cannot turn the pin check red again (#429),
+  and a test refuses a floating one. `tests/docs-pin-comment.sh`, which nothing ran, is gone.
 - **Every reader of an issue thread reads all of it (#291).** GitHub answers an issue's comments with the first 30
   unless the caller pages, and six readers in `bin/maintainer` did not: `holders`, the ledger behind `offers` and
   `offer`, `stale`, the idle time `claims` falls back to, and the read-backs in `offer` and `release`. An offer posted
