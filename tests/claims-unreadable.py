@@ -1,8 +1,8 @@
 """`claims` must not count an unreadable comment thread as an idle claim.
 
-Offline: gh_json is replaced in the loaded module, so nothing touches GitHub.
-The issue list answers with #9 held by bob, and the comments of #9 cannot be
-read (gh exits non-zero, which gh_json reports as None).
+Offline: gh_json and _gh_ndjson are replaced in the loaded module, so nothing
+touches GitHub. The issue list answers with #9 held by bob, and the comments of
+#9 cannot be read (gh exits non-zero, which both report as None).
 
 Run from the repository root:  python tests/claims-unreadable.py
 run-tests.sh calls it with MX_TREE set, so the tree under test is the one judged.
@@ -38,6 +38,7 @@ def fake_gh_json(*args):
 
 
 mod.gh_json = fake_gh_json
+mod._gh_ndjson = fake_gh_json   # the thread is read page by page since #291
 mod._owner = lambda: "maintainer"
 mod._open_prs = lambda: None
 

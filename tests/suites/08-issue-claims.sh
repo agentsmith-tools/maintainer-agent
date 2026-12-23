@@ -29,9 +29,9 @@ case "$*" in
   *'pr list'*'--state merged'*) echo '[{"author":{"login":"carla"}},{"author":{"login":"carla"}},{"author":{"login":"veteran"}},{"author":{"login":"veteran"}},{"author":{"login":"owner"}},{"author":{"login":"app/dependabot"}}]';;
   *'pr list'*) echo '[{"number":88,"author":{"login":"carla"},"title":"fix","body":"Closes #40"}]';;
   *'issue list'*) echo '[{"number":40,"labels":[{"name":"claimed"}],"assignees":[{"login":"carla"}]},{"number":43,"labels":[],"assignees":[{"login":"selfclaim"}]},{"number":44,"labels":[],"assignees":[]}]';;
-  *issues/40/comments*) echo '[{"u":"carla","b":"I will take this one"}]';;
-  *issues/43/comments*) echo '[{"u":"selfclaim","b":"mine"}]';;
-  *issues/44/comments*) echo '[]';;
+  *issues/40/comments*) printf '%s\n' '{"u":"carla","b":"I will take this one"}';;
+  *issues/43/comments*) printf '%s\n' '{"u":"selfclaim","b":"mine"}';;
+  *issues/44/comments*) :;;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -83,7 +83,7 @@ case "$*" in
   *'pr list'*'--state merged'*) echo 'gh: rate limited' >&2; exit 1;;
   *'pr list'*) echo '[]';;
   *'issue list'*) echo '[{"number":50,"labels":[],"assignees":[]}]';;
-  *issues/50/comments*) echo '[]';;
+  *issues/50/comments*) :;;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -110,7 +110,7 @@ case "$*" in
   *'pr list'*'--state merged'*) echo '[{"author":{"login":"first"},"mergedAt":"2026-09-08T00:00:00Z"}]';;
   *'pr list'*) echo '[]';;
   *'issue list'*) echo '[{"number":60,"labels":[{"name":"claimed"}],"assignees":[{"login":"second"}]}]';;
-  *issues/60/comments*) echo '[{"u":"owner","b":"@first this one is yours"},{"u":"first","b":"looking"},{"u":"owner","b":"@second holding this for you"},{"u":"second","b":"taking it"}]';;
+  *issues/60/comments*) printf '%s\n' '{"u":"owner","b":"@first this one is yours"}' '{"u":"first","b":"looking"}' '{"u":"owner","b":"@second holding this for you"}' '{"u":"second","b":"taking it"}';;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -331,7 +331,7 @@ cat > "$stub_dir/gh" <<'GHEOF'
 case "$*" in
   *'pr list'*) exit 1;;
   *'issue list'*) echo '[{"number":40,"labels":[]}]';;
-  *issues/40/comments*) echo '[]';;
+  *issues/40/comments*) :;;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -356,9 +356,9 @@ cat > "$stub_dir/gh" <<'GHEOF'
 case "$*" in
   *'issue list'*) echo '[{"number":40,"labels":[]},{"number":41,"labels":[]}]';;
   # 40: ana holds it and answered; bruno turns up independently.
-  *issues/40/comments*) echo '[{"u":"owner","b":"@ana this one is yours"},{"u":"ana","b":"taking it"},{"u":"bruno","b":"I have this implemented now"}]';;
+  *issues/40/comments*) printf '%s\n' '{"u":"owner","b":"@ana this one is yours"}' '{"u":"ana","b":"taking it"}' '{"u":"bruno","b":"I have this implemented now"}';;
   # 41: ana holds it and answered; nobody else has posted.
-  *issues/41/comments*) echo '[{"u":"owner","b":"@ana yours"},{"u":"ana","b":"on it"}]';;
+  *issues/41/comments*) printf '%s\n' '{"u":"owner","b":"@ana yours"}' '{"u":"ana","b":"on it"}';;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -383,11 +383,11 @@ cat > "$stub_dir/gh" <<'GHEOF'
 case "$*" in
   *'issue list'*) echo '[{"number":42,"labels":[]}]';;
   *issues/42/comments*) cat <<'J'
-[{"u":"owner","b":"@early this one is yours"},
- {"u":"early","b":"on it"},
- {"u":"owner","b":"@early releasing this, no hard feelings <!-- maintainer: claim-released -->"},
- {"u":"owner","b":"@later reserved for you"},
- {"u":"later","b":"taking it"}]
+{"u":"owner","b":"@early this one is yours"}
+{"u":"early","b":"on it"}
+{"u":"owner","b":"@early releasing this, no hard feelings <!-- maintainer: claim-released -->"}
+{"u":"owner","b":"@later reserved for you"}
+{"u":"later","b":"taking it"}
 J
     ;;
 esac
@@ -438,8 +438,8 @@ case "$*" in
  {"number":229,"title":"u","assignees":[],"updatedAt":"${CLAIMS_NOW}","labels":[]}]
 J
     ;;
-  *issues/272/comments*) echo "[{\"u\":\"atanishka308\",\"at\":\"${CLAIMS_CLAIMANT_AT}\"}]";;
-  *issues/229/comments*) echo "[{\"u\":\"someone\",\"at\":\"${CLAIMS_OTHER_AT}\"}]";;
+  *issues/272/comments*) echo "{\"u\":\"atanishka308\",\"at\":\"${CLAIMS_CLAIMANT_AT}\"}";;
+  *issues/229/comments*) echo "{\"u\":\"someone\",\"at\":\"${CLAIMS_OTHER_AT}\"}";;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -485,8 +485,8 @@ J
  {"number":391,"title":"u","assignees":[],"updatedAt":"2026-09-07T19:00:00Z","labels":[]}]
 J
     ;;
-  *issues/390/comments*) echo '[{"u":"maint","b":"@georgefifth this one is yours","at":"2026-09-01T10:00:00Z"}]';;
-  *issues/391/comments*) echo '[{"u":"maint","b":"@driveby this one is yours","at":"2026-09-01T10:00:00Z"}]';;
+  *issues/390/comments*) printf '%s\n' '{"u":"maint","b":"@georgefifth this one is yours","at":"2026-09-01T10:00:00Z"}';;
+  *issues/391/comments*) printf '%s\n' '{"u":"maint","b":"@driveby this one is yours","at":"2026-09-01T10:00:00Z"}';;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -521,7 +521,7 @@ case "$*" in
 [{"number":390,"title":"t","assignees":[],"updatedAt":"2026-09-07T19:00:00Z","labels":[]}]
 J
     ;;
-  *issues/390/comments*) echo '[{"u":"maint","b":"@georgefifth this one is yours","at":"2026-09-01T10:00:00Z"}]';;
+  *issues/390/comments*) printf '%s\n' '{"u":"maint","b":"@georgefifth this one is yours","at":"2026-09-01T10:00:00Z"}';;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -568,7 +568,7 @@ case "\$*" in
   *'pr view'*author*) echo newcomer;;
   # The gate asks \`maintainer holders\` before it looks at the label. These
   # cases measure the LABEL path, so the thread says nobody was pointed here.
-  *issues/355/comments*) echo '[]';;
+  *issues/355/comments*) :;;
   # gh --jq prints NOTHING for a JSON null, and an index when the label is
   # present. Echoing the literal "null" is a shape gh never produces.
   *'issue view'*labels*) [ "$1" = null ] || echo $1;;
@@ -649,9 +649,9 @@ case "$*" in
 J
     ;;
   # 50: offered, silence. 51: offered, and they answered.
-  *issues/50/comments*) echo '[{"u":"owner","b":"@quiet this one is yours","at":"2026-09-01T00:00:00Z"}]';;
-  *issues/51/comments*) echo '[{"u":"owner","b":"@keen this one is yours","at":"2026-09-01T00:00:00Z"},{"u":"keen","b":"taking it","at":"2026-09-02T00:00:00Z"}]';;
-  *comments*) echo '[]';;
+  *issues/50/comments*) printf '%s\n' '{"u":"owner","b":"@quiet this one is yours","at":"2026-09-01T00:00:00Z"}';;
+  *issues/51/comments*) printf '%s\n' '{"u":"owner","b":"@keen this one is yours","at":"2026-09-01T00:00:00Z"}' '{"u":"keen","b":"taking it","at":"2026-09-02T00:00:00Z"}';;
+  *comments*) :;;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -701,7 +701,7 @@ case "\$*" in
   */reviews*) echo '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"$clsha"}';;
   *closingIssuesReferences*) echo 355;;
   *'pr view'*author*) echo ${2:-newcomer};;
-  *issues/355/comments*) echo '$1';;
+  *issues/355/comments*) printf '%s' '$1' | python3 -c 'import json,sys;[print(json.dumps(r)) for r in json.load(sys.stdin)]';;
   *'issue view'*labels*) echo null;;
   *'issue view'*comments*) echo 0;;
   *headRefOid*) echo $clsha;;
@@ -824,7 +824,7 @@ case "\$*" in
   */reviews*) echo '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"$clsha"}';;
   *closingIssuesReferences*) echo 355;;
   *'pr view'*author*) echo newcomer;;
-  *issues/355/comments*) echo '[]';;
+  *issues/355/comments*) :;;
   *'issue view'*labels*) echo 0;;
   *'issue view'*assignees*) echo $1;;
   *'issue view'*comments*) echo 0;;
@@ -904,7 +904,7 @@ case "\$*" in
   */reviews*) echo '{"user":{"login":"testuser"},"state":"APPROVED","commit_id":"$clsha"}';;
   *closingIssuesReferences*) echo 355;;
   *'pr view'*author*) echo newcomer;;
-  *issues/355/comments*) echo '[]';;
+  *issues/355/comments*) :;;
   *'issue view'*labels*) echo 0;;
   *'issue view'*assignees*) echo "";;
   *'issue view'*comments*) printf '%s\n' claimant;;
@@ -1155,7 +1155,11 @@ elif which == "author":
 elif which == "body":
     print(json.dumps({"body": open(f"{d}/body.txt", newline="").read()}))
 elif which == "bodies":
-    print(json.dumps([c["b"] for c in json.load(open(f"{d}/comments.json"))]))
+    for c in json.load(open(f"{d}/comments.json")):
+        print(json.dumps({"b": c["b"]}))
+elif which == "comments":
+    for c in json.load(open(f"{d}/comments.json")):
+        print(json.dumps(c))
 PYEOF
 cat > "$stub_dir/gh" <<'GHEOF'
 #!/usr/bin/env bash
@@ -1164,8 +1168,8 @@ printf '%s\n' "$*" >> "$d/calls"
 case "$*" in
   *'pr list'*) [ -f "$d/prs-unreadable" ] && { echo 'gh: rate limited' >&2; exit 1; }; cat "$d/prs.json";;
   *'-X POST'*issues/60/comments*) python3 "$d/post-comment.py" "$d/comments.json" "${@: -1}"; echo '{}';;
-  *issues/60/comments*'[.[].body]'*) python3 "$d/issue-json.py" "$d" bodies;;
-  *issues/60/comments*) [ -f "$d/comments-unreadable" ] && exit 1; cat "$d/comments.json";;
+  *issues/60/comments*'{b:.body}'*) python3 "$d/issue-json.py" "$d" bodies;;
+  *issues/60/comments*) [ -f "$d/comments-unreadable" ] && exit 1; python3 "$d/issue-json.py" "$d" comments;;
   *'issue edit 60 '*'--body-file -'*)
       [ -f "$d/edit-fails" ] && { echo 'edit refused' >&2; exit 1; }
       cat > "$d/body.written"
@@ -1492,49 +1496,49 @@ asn_offers() {
 asn_row() { grep -E "^$1 " <<<"$out" | head -1; }
 asn_marker='<!-- maintainer: claim-assigned -->'
 asn_gh '[{"number":60,"labels":[{"name":"claimed"}],"assignees":[]}]' <<GHEOF
-  *issues/60/comments*) echo '[{"u":"owner","b":"@jo It is yours. ${asn_marker}"}]';;
+  *issues/60/comments*) printf '%s\n' '{"u":"owner","b":"@jo It is yours. ${asn_marker}"}';;
 GHEOF
 out="$(asn_offers)"
 grep -qE '^jo .*working on #60' <<<"$out" && ! grep -q 'never answered' <<<"$out" \
     && ok "a reply with the assignment marker reads as working, not as an offer nobody answered" \
     || bad "a marked reply is still read as an unanswered offer: $(asn_row jo)"
 asn_gh '[{"number":60,"labels":[{"name":"claimed"}],"assignees":[]}]' <<GHEOF
-  *issues/60/comments*) echo '[{"u":"owner","b":"@jo It is yours."}]';;
+  *issues/60/comments*) printf '%s\n' '{"u":"owner","b":"@jo It is yours."}';;
 GHEOF
 out="$(asn_offers)"
 grep -qE '^jo .*#60 offered and never answered' <<<"$out" \
     && ok "the same reply without the marker is still an offer" \
     || bad "an unmarked reply was read as an assignment: $(asn_row jo)"
 asn_gh '[{"number":61,"labels":[{"name":"claimed"}],"assignees":[{"login":"jo"}]}]' <<GHEOF
-  *issues/61/comments*) echo '[{"u":"owner","b":"@jo Good catch. It is yours, and I have assigned it to you."}]';;
+  *issues/61/comments*) printf '%s\n' '{"u":"owner","b":"@jo Good catch. It is yours, and I have assigned it to you."}';;
 GHEOF
 out="$(asn_offers)"
 grep -qE '^jo .*working on #61' <<<"$out" && ! grep -q 'never answered' <<<"$out" \
     && ok "a person GitHub lists as the assignee is working even if they never posted (the #928 shape)" \
     || bad "the assignee of #61 reads as an unanswered offer: $(asn_row jo)"
 asn_gh '[{"number":62,"labels":[],"assignees":[]}]' <<GHEOF
-  *issues/62/comments*) echo '[{"u":"owner","b":"@jo It is yours. ${asn_marker}"},{"u":"owner","b":"@jo freeing this <!-- maintainer: claim-released -->"}]';;
+  *issues/62/comments*) printf '%s\n' '{"u":"owner","b":"@jo It is yours. ${asn_marker}"}' '{"u":"owner","b":"@jo freeing this <!-- maintainer: claim-released -->"}';;
 GHEOF
 out="$(asn_offers)"
 ! grep -qE '^jo ' <<<"$out" && grep -qE 'free to offer:.*#62' <<<"$out" \
     && ok "a later release ends the assignment: the person holds nothing and the issue is free" \
     || bad "a released assignment still holds the issue: $(asn_row jo)"
 asn_gh '[{"number":60,"labels":[{"name":"claimed"}],"assignees":[]}]' <<GHEOF
-  *issues/60/comments*) echo '[{"u":"owner","b":"@jo It is yours. ${asn_marker}"},{"u":"owner","b":"@jo any news?"}]';;
+  *issues/60/comments*) printf '%s\n' '{"u":"owner","b":"@jo It is yours. ${asn_marker}"}' '{"u":"owner","b":"@jo any news?"}';;
 GHEOF
 out="$(asn_offers)"
 grep -qE '^jo .*working on #60' <<<"$out" \
     && ok "a later plain mention does not turn the assignment back into an offer" \
     || bad "a follow-up mention undid the assignment: $(asn_row jo)"
 asn_gh '[{"number":60,"labels":[{"name":"claimed"}],"assignees":[]}]' <<GHEOF
-  *issues/60/comments*) echo '[{"u":"owner","b":"@jo and @kay one of you takes it. ${asn_marker}"}]';;
+  *issues/60/comments*) printf '%s\n' '{"u":"owner","b":"@jo and @kay one of you takes it. ${asn_marker}"}';;
 GHEOF
 out="$(asn_offers)"
 ! grep -qE '^(jo|kay) .*working on' <<<"$out" && grep -q 'AMBIGUOUS #60' <<<"$out" \
     && ok "a marker on a comment that names two people assigns neither, and the issue stays ambiguous" \
     || bad "a marker on a two-name comment assigned somebody: $(asn_row jo) $(asn_row kay)"
 asn_gh '[{"number":60,"labels":[{"name":"claimed"}],"assignees":[]}]' <<GHEOF
-  *issues/60/comments*) echo '[{"u":"stranger","b":"@jo It is yours. ${asn_marker}"}]';;
+  *issues/60/comments*) printf '%s\n' '{"u":"stranger","b":"@jo It is yours. ${asn_marker}"}';;
 GHEOF
 out="$(asn_offers)"
 ! grep -qE '^jo ' <<<"$out" \
@@ -1550,7 +1554,7 @@ case "\$*" in
   *'pr list'*'--state merged'*) echo '[]';;
   *'pr list'*) echo '[{"number":91,"author":{"login":"jo"},"title":"fix","body":"Closes #66"}]';;
   *'issue list'*) echo '[{"number":66,"labels":[{"name":"claimed"}],"assignees":[]}]';;
-  *issues/66/comments*) echo '[{"u":"owner","b":"@jo and @kay one of you takes it. ${asn_marker}"}]';;
+  *issues/66/comments*) printf '%s\n' '{"u":"owner","b":"@jo and @kay one of you takes it. ${asn_marker}"}';;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -1560,7 +1564,7 @@ grep -qE '^jo .*working on #66' <<<"$out" && grep -qE '^kay .*#66 offered and ne
     || bad "a marker on a two-name comment assigned the second person: $(asn_row jo) $(asn_row kay)"
 # A release ends the assignment for good. A later plain mention is a fresh offer, and it must read as one.
 asn_gh '[{"number":60,"labels":[{"name":"claimed"}],"assignees":[]}]' <<GHEOF
-  *issues/60/comments*) echo '[{"u":"owner","b":"@jo It is yours. ${asn_marker}"},{"u":"owner","b":"@jo freeing this <!-- maintainer: claim-released -->"},{"u":"owner","b":"@jo would you like it back?"}]';;
+  *issues/60/comments*) printf '%s\n' '{"u":"owner","b":"@jo It is yours. ${asn_marker}"}' '{"u":"owner","b":"@jo freeing this <!-- maintainer: claim-released -->"}' '{"u":"owner","b":"@jo would you like it back?"}';;
 GHEOF
 out="$(asn_offers)"
 grep -qE '^jo .*#60 offered and never answered' <<<"$out" \
@@ -1578,9 +1582,9 @@ case "\$*" in
   *'-X POST'*issues/64/assignees*) touch "$std3/assigned64"; echo '{}';;
   *'-X POST'*issues/65/assignees*) touch "$std3/assigned65"; echo '{}';;
   *issues/63*'.assignees'*) [ -f "$std3/assigned63" ] && echo '["kay"]' || echo '[]';;
-  *issues/63/comments*) echo '[{"u":"owner","b":"@kay It is yours. ${asn_marker}"}]';;
-  *issues/64/comments*) echo '[{"u":"owner","b":"@lou It is yours."}]';;
-  *issues/65/comments*) echo '[{"u":"owner","b":"@max It is yours. ${asn_marker}"}]';;
+  *issues/63/comments*) printf '%s\n' '{"u":"owner","b":"@kay It is yours. ${asn_marker}"}';;
+  *issues/64/comments*) printf '%s\n' '{"u":"owner","b":"@lou It is yours."}';;
+  *issues/65/comments*) printf '%s\n' '{"u":"owner","b":"@max It is yours. ${asn_marker}"}';;
 esac
 GHEOF
 chmod +x "$stub_dir/gh"
@@ -1596,3 +1600,141 @@ out=$(PATH="$stub_dir:$PATH" MAINTAINER_STATE="$std3" MAINTAINER_SLUG=o/r MAINTA
 [ ! -f "$std3/assigned65" ] \
     && ok "a marked reply whose holder is already the assignee is not assigned again" \
     || bad "settle re-assigned an issue that already had its holder"
+
+echo "== every reader of an issue thread walks all of its pages =="
+# Issue #291. GitHub answers `repos/{slug}/issues/N/comments` with its first 30
+# comments unless the caller pages, and six readers did not: `holders` (the merge
+# gate's claim check), the ledger behind `offers` and `offer`, `stale`, the idle
+# time `claims` falls back to, and the read-backs in `offer` and `release`. An
+# offer posted as comment 31 was invisible to all of them, so the gate was told
+# nobody held a long-running issue.
+#
+# The stub below is GitHub's paging, not a canned answer per jq string: it holds
+# raw comments, serves 30 a page, and walks past the first page only when
+# --paginate is passed. A per-row --jq prints one line per row, and an
+# array-building one prints one array per page, which is what real gh does.
+pgd="$stub_dir/paging"; rm -rf "$pgd"; mkdir -p "$pgd"
+cat > "$stub_dir/gh" <<GHEOF
+#!/usr/bin/env python3
+import json, os, re, sys
+d = "$pgd"
+a = sys.argv[1:]
+s = " ".join(a)
+def load(name, default):
+    p = os.path.join(d, name)
+    return json.load(open(p)) if os.path.exists(p) else default
+def field(row, path):
+    for k in path.strip(".").split("."):
+        row = (row or {}).get(k)
+    return row
+def shape(f, row):
+    if f.startswith(".[]."):
+        return field(row, f[4:])
+    out = {}
+    for part in f[f.index("{") + 1:f.rindex("}")].split(","):
+        k, _, v = part.strip().partition(":")
+        out[k.strip()] = field(row, v.strip() or "." + k.strip())
+    return out
+if "pr list" in s:
+    print("[]"); sys.exit(0)
+if "issue list" in s:
+    print(json.dumps(load("issues.json", []))); sys.exit(0)
+if "issue edit" in s:
+    open(os.path.join(d, "edited-" + a[2]), "w").close(); print("ok"); sys.exit(0)
+m = re.search(r"repos/o/r/issues/([0-9]+)(/comments)?\$", " ".join(x for x in a if x.startswith("repos/")))
+if not m:
+    sys.exit(0)
+n = m.group(1)
+if not m.group(2):
+    print("[]" if os.path.exists(os.path.join(d, "edited-" + n)) else json.dumps(load("assignees-" + n + ".json", [])))
+    sys.exit(0)
+rows = load("c" + n + ".json", [])
+if "POST" in a:
+    body = next(x for x in a if x.startswith("body="))[5:]
+    rows.append({"user": {"login": "owner"}, "body": body, "created_at": "2026-12-01T00:00:00Z"})
+    json.dump(rows, open(os.path.join(d, "c" + n + ".json"), "w"))
+    print("{}"); sys.exit(0)
+jq = a[a.index("--jq") + 1].replace(" ", "")
+if ".body" in jq and os.path.exists(os.path.join(d, "fail-body-" + n)):
+    sys.exit(1)
+pages = [rows[i:i + 30] for i in range(0, len(rows), 30)] or [[]]
+if "--paginate" not in a:
+    pages = pages[:1]
+whole = jq.startswith("[") and jq.endswith("]")
+f = jq[1:-1] if whole else jq
+for page in pages:
+    got = [shape(f, r) for r in page]
+    if whole:
+        print(json.dumps(got))
+    else:
+        for g in got:
+            print(json.dumps(g))
+GHEOF
+chmod +x "$stub_dir/gh"
+# $1 = issue, then each comment in order: "+N" for N filler comments from
+# "chatter", or "login|body|created_at" for one comment.
+pg_thread() {
+    python3 - "$pgd/c$1.json" "${@:2}" <<'PY'
+import json, sys
+rows = []
+for c in sys.argv[2:]:
+    if c.startswith("+"):
+        rows += [{"user": {"login": "chatter"}, "body": "+1", "created_at": "2026-01-01T00:00:00Z"}
+                 for _ in range(int(c[1:]))]
+        continue
+    u, b, t = c.split("|")
+    rows.append({"user": {"login": u}, "body": b, "created_at": t})
+json.dump(rows, open(sys.argv[1], "w"))
+PY
+}
+pg_run() { PATH="$stub_dir:$PATH" MAINTAINER_STATE="$pgd" MAINTAINER_SLUG=o/r MAINTAINER_REPO=/tmp \
+           MAINTAINER_ACCOUNT=owner MAINTAINER_PROFILE=pg python3 "$root/bin/maintainer" "$@" 2>&1; }
+now_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+# holders: the merge gate's claim check.
+pg_thread 7 +30 "owner|@alice this one is yours|2026-01-02T00:00:00Z"
+out=$(pg_run holders 7); rc=$?
+[ "$rc" = 0 ] && [ "$out" = alice ] \
+    && ok "holders names an offer posted as comment 31, so the gate is told the issue is held" \
+    || bad "holders missed the offer on page 2 of the thread (rc=$rc): [$out]"
+
+# offers: the ledger behind offers and offer.
+printf '%s\n' '[{"number":7,"labels":[],"assignees":[]}]' > "$pgd/issues.json"
+out=$(pg_run offers)
+grep -qE '^alice +1 +1 ' <<<"$out" && ! grep -qE 'free to offer:.*#7' <<<"$out" \
+    && ok "offers counts an offer posted as comment 31 and does not list the issue as free" \
+    || bad "the ledger missed the offer on page 2 of the thread: $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
+
+# stale: the holder answered as comment 31, today.
+pg_thread 7 "owner|@alice this one is yours|2026-01-01T00:00:00Z" +29 "alice|on it, PR soon|$now_utc"
+out=$(pg_run stale 9)
+grep -q 'no hold is older than 9 days' <<<"$out" && ! grep -q 'STALE #7' <<<"$out" \
+    && ok "stale sees a holder's reply posted as comment 31" \
+    || bad "stale reported a hold whose holder answered on page 2: $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
+
+# claims: when the full read fails, the idle time is read again on its own.
+printf '%s\n' '[{"number":7,"title":"t","assignees":[{"login":"alice"}],"updatedAt":"2026-01-01T00:00:00Z","labels":[{"name":"claimed"}]}]' \
+    > "$pgd/issues.json"
+touch "$pgd/fail-body-7"
+out=$(CLAIM_LABEL=claimed pg_run claims)
+rm -f "$pgd/fail-body-7"
+grep -qE '^#7 +alice +0d +active' <<<"$out" \
+    && ok "claims measures idle time from a reply posted as comment 31" \
+    || bad "claims measured idle time from page 1 only: $(grep '#7' <<<"$out" | cut -c1-120)"
+
+# offer: 30 comments already there, so the offer it posts is comment 31.
+printf '%s\n' '[{"number":9,"labels":[],"assignees":[]}]' > "$pgd/issues.json"
+pg_thread 9 +30
+out=$(MAINTAINER_POST=on pg_run offer 9 bob "it fits the parser work you did"); rc=$?
+[ "$rc" = 0 ] && grep -q '#9 offered to bob' <<<"$out" \
+    && ok "offer reads back an offer it posted as comment 31" \
+    || bad "offer posted comment 31 and could not read it back (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
+
+# release: the same, for the release marker.
+pg_thread 10 +29 "owner|@carl this one is yours|2026-01-02T00:00:00Z"
+printf '%s\n' '["carl"]' > "$pgd/assignees-10.json"
+rm -f "$pgd/edited-10"
+out=$(MAINTAINER_POST=on pg_run release 10 carl "you said you are busy, so I am freeing it"); rc=$?
+[ "$rc" = 0 ] && grep -q '#10 released from carl, and unassigned' <<<"$out" \
+    && ok "release reads back a release it posted as comment 31" \
+    || bad "release posted comment 31 and could not read it back (rc=$rc): $(tr '\n' ' ' <<<"$out" | cut -c1-160)"
