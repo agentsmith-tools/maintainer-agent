@@ -17,7 +17,12 @@ printf 'stamp\n' > "$h/.local/share/systemd/timers/stamp-maintainer@sysknife-rev
 printf 'foreign stamp\n' > "$h/.local/share/systemd/timers/stamp-other.timer"
 printf '[Service]\n' > "$h/.config/systemd/user/maintainer@sysknife-review.service"
 printf '[Timer]\n' > "$h/.config/systemd/user/maintainer@sysknife-review.timer"
+printf '[Timer]\n' > "$h/.config/systemd/user/other.timer"
 printf '[Service]\n' > "$h/.config/systemd/user/podman-userns-warmup.service"
+wants="$h/.config/systemd/user/timers.target.wants"
+mkdir -p "$wants"
+ln -s ../maintainer@sysknife-review.timer "$wants/maintainer@sysknife-review.timer"
+ln -s ../other.timer "$wants/other.timer"
 
 # Model an SSH session where systemctl exists but no user bus answers. Stub
 # crontab too so this test can never read or change the host user's crontab.
@@ -45,13 +50,23 @@ if [ ! -f "$h/.local/share/systemd/timers/stamp-other.timer" ]; then
     exit 1
 fi
 
+if [ -L "$wants/maintainer@sysknife-review.timer" ] || [ -e "$wants/maintainer@sysknife-review.timer" ]; then
+    echo "uninstall left its systemd timer enablement link" >&2
+    exit 1
+fi
+
+if [ ! -L "$wants/other.timer" ] || [ ! -e "$wants/other.timer" ] || [ ! -f "$h/.config/systemd/user/other.timer" ]; then
+    echo "uninstall removed another application's systemd timer enablement link" >&2
+    exit 1
+fi
+
 if [ ! -f "$h/.local/state/sysknife-maint/runs/keep.md" ]; then
     echo "uninstall removed the audit trail" >&2
     exit 1
 fi
-unexpected="$(find "$h" -type f ! -path "$h/.local/state/*" ! -path "$h/.local/share/systemd/timers/stamp-other.timer" -print)"
+unexpected="$(find "$h" \( -type f -o -type l \) ! -path "$h/.local/state/*" ! -path "$h/.local/share/systemd/timers/stamp-other.timer" ! -path "$h/.config/systemd/user/other.timer" ! -path "$wants/other.timer" -print)"
 if [ -n "$unexpected" ]; then
     printf 'uninstall left files outside the audit trail:\n%s\n' "$unexpected" >&2
     exit 1
 fi
-echo "PASS uninstall removes owned commands, units, and timer stamps without a systemd user session; preserves foreign timer state and audit trail"
+echo "PASS uninstall removes owned commands, units, timer stamps, and enablement links without a systemd user session; preserves foreign timer state and audit trail"
