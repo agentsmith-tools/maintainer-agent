@@ -879,3 +879,60 @@ fn a_flock_file_without_the_execute_bit_is_not_a_command_on_the_path() {
     assert!(out.err.starts_with("install.sh: flock is required"), "{}", out.err);
     assert!(!sb.share().exists());
 }
+
+#[test]
+fn rollback_refuses_mode_000_programs_and_preserves_the_stamp_and_files() {
+    let scenarios = [
+        ("rollback-both-unreadable", 0o000, 0o000, "installed"),
+        ("rollback-installed-unreadable", 0o000, 0o644, "installed"),
+        ("rollback-backup-unreadable", 0o644, 0o000, "backup"),
+    ];
+    for (tag, installed_mode, backup_mode, expected_path) in scenarios {
+        let sb = Sandbox::new(tag);
+        let proc = ScriptedProc::new();
+        answer_state_dir(&sb, &proc);
+
+        let installed = sb.bin().join("maintainer-doctor");
+        let backup = std::path::PathBuf::from(format!("{}.sh", installed.display()));
+        let stamp = sb.share().join("RUST_STAMP");
+        fs::create_dir_all(sb.bin()).unwrap();
+        fs::create_dir_all(sb.share()).unwrap();
+        fs::write(&installed, b"rust build\n").unwrap();
+        fs::write(&backup, b"bash original\n").unwrap();
+        let stamp_contents = format!("{}  {}\n", "a".repeat(64), installed.display());
+        fs::write(&stamp, &stamp_contents).unwrap();
+        fs::set_permissions(&installed, fs::Permissions::from_mode(installed_mode)).unwrap();
+        fs::set_permissions(&backup, fs::Permissions::from_mode(backup_mode)).unwrap();
+
+        // Root can read mode-000 files, so this process cannot exercise the permission refusal.
+        if installed_mode == 0o000 && fs::read(&installed).is_ok() {
+            eprintln!(
+                "skipping all {} mode-000 rollback scenarios: this user can read mode-000 files",
+                scenarios.len()
+            );
+            return;
+        }
+
+        let out = run(&sb, &proc, &["--rollback"]);
+        let named_path = if expected_path == "installed" { &installed } else { &backup };
+        assert_eq!(out.code, 1, "tag={tag}, stdout={}, stderr={}", out.out, out.err);
+        assert!(
+            out.err.contains(&format!("{} exists but cannot be read", named_path.display())),
+            "tag={tag}, expected refusal to name {}, stderr={}",
+            named_path.display(),
+            out.err
+        );
+        assert!(!out.out.contains("rolled back"), "tag={tag}, stdout={}", out.out);
+        assert_eq!(fs::read_to_string(&stamp).unwrap(), stamp_contents);
+        assert_eq!(mode(&installed), installed_mode, "tag={tag}");
+        assert_eq!(mode(&backup), backup_mode, "tag={tag}");
+
+        // Temporarily restore read permissions to prove neither file was replaced or truncated.
+        fs::set_permissions(&installed, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read(&installed).unwrap(), b"rust build\n", "tag={tag}");
+        fs::set_permissions(&installed, fs::Permissions::from_mode(installed_mode)).unwrap();
+        fs::set_permissions(&backup, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), b"bash original\n", "tag={tag}");
+        fs::set_permissions(&backup, fs::Permissions::from_mode(backup_mode)).unwrap();
+    }
+}
