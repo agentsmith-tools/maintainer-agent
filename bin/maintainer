@@ -1641,13 +1641,15 @@ def cmd_offer(number: str, who: str, text: str, second: bool = False) -> None:
         f"            tell {who} it is theirs until a comment on #{n} names them.")
 
 
-def cmd_settle() -> None:
+def cmd_settle(dry_run: bool = False) -> None:
     """Assign every answered offer whose holder GitHub will now accept.
 
     GitHub drops an assignee who is not a collaborator and has not posted on the
     issue, so an offer on a fresh issue cannot be an assignment. The holder's
     first comment is the moment it can be, and nothing watched for it: answered
     offers sat with no assignee, and the tracker showed nobody on them.
+
+    `dry_run` names the assignments it would make and posts nothing (issue #124).
     """
     ledger = _offer_ledger()
     assignees_of = {
@@ -1661,10 +1663,11 @@ def cmd_settle() -> None:
         print("nothing to settle: every answered offer is already assigned to its holder.")
         return
     post = _setting("MAINTAINER_POST", "POST", "off").strip().lower()
+    why = "--dry-run" if dry_run else f"POST={post or 'off'}"
     failed = []
     for n, who in todo:
-        if post != "on":
-            print(f"would assign (POST={post or 'off'}): #{n} to {who}")
+        if dry_run or post != "on":
+            print(f"would assign ({why}): #{n} to {who}")
             continue
         _spawn(("gh", "api", "-X", "POST", f"repos/{SLUG}/issues/{n}/assignees",
                 "-f", f"assignees[]={who}"), cwd=REPO, check=False)
@@ -1676,6 +1679,13 @@ def cmd_settle() -> None:
             print(f"#{n} NOT assigned to {who}: GitHub dropped it, or it could not be read back")
     if failed:
         raise SystemExit(1)
+
+
+def cmd_settle_verb(args: list[str]) -> None:
+    """`settle` takes no argument but --dry-run; anything else is a usage error (issue #124)."""
+    if [a for a in args if a != "--dry-run"]:
+        raise _Usage
+    cmd_settle(dry_run="--dry-run" in args)
 
 
 def cmd_stale(days: int) -> None:
@@ -5175,8 +5185,8 @@ COMMANDS = {
                      lambda a: cmd_edit_body(a[0], a[1], a[2]), 3, 3),
     "offer": Cmd("offer <issue> <user> <text> [--second]", "offer one issue to one person, on its own thread",
                  _offer, 3, 4),
-    "settle": Cmd("settle", "assign every answered offer to its holder",
-                  lambda a: cmd_settle()),
+    "settle": Cmd("settle [--dry-run]", "assign every answered offer to its holder; --dry-run names them and posts nothing",
+                  cmd_settle_verb, 0, 1),
     "stale": Cmd("stale [days]", "name every hold nobody has touched for that many days",
                  lambda a: cmd_stale(int(a[0]) if a else _tunable_int("STALE_HOLD_DAYS")), 0, 1),
     "stalled": Cmd("stalled [days]", "pull requests left on mechanical items by an author gone quiet",
