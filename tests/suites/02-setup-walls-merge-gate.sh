@@ -177,11 +177,11 @@ printf 'Compiling foo v1.0\nassertion failed: left != right\n' > "$envd/real.log
 # and the tool around it needs a whole profile to start.
 env_mg="$root/bin/maintainer-merge"
 if sc_case 5; then
-hit=$(bash -c 'eval "$(sed -n "/^looks_environmental()/,/^}/p" "$1")"; looks_environmental "$2"' _ "$env_mg" "$envd/glib.log") || true
+hit=$(bash -c 'eval "$(sed -n "/^without_passing_cases()/p;/^looks_environmental()/,/^}/p" "$1")"; looks_environmental "$2"' _ "$env_mg" "$envd/glib.log") || true
 grep -qi 'system library' <<<"$hit" \
     && ok "an environmental refusal names the line that made it environmental" \
     || bad "looks_environmental still answers yes or no and nothing else: '$hit'"
-neg=$(bash -c 'eval "$(sed -n "/^looks_environmental()/,/^}/p" "$1")"; looks_environmental "$2"' _ "$env_mg" "$envd/real.log") || true
+neg=$(bash -c 'eval "$(sed -n "/^without_passing_cases()/p;/^looks_environmental()/,/^}/p" "$1")"; looks_environmental "$2"' _ "$env_mg" "$envd/real.log") || true
 [ -z "$neg" ] \
     && ok "and a genuine assertion failure is still not called environmental" \
     || bad "a real test failure was excused as the container's fault: '$neg'"
@@ -194,13 +194,13 @@ grep -q 'the line that says so' "$env_mg" \
 # Measured on sysknife#438 on 2026-09-21, the matched line was
 #   Compiling pkg-config v0.3.33
 printf 'Compiling serde v1.0\n   Compiling pkg-config v0.3.33\nerror: test failed\n' > "$envd/crate.log"
-fp=$(bash -c 'eval "$(sed -n "/^looks_environmental()/,/^}/p" "$1")"; looks_environmental "$2"' _ "$env_mg" "$envd/crate.log") || true
+fp=$(bash -c 'eval "$(sed -n "/^without_passing_cases()/p;/^looks_environmental()/,/^}/p" "$1")"; looks_environmental "$2"' _ "$env_mg" "$envd/crate.log") || true
 [ -z "$fp" ] \
     && ok "a crate named pkg-config in ordinary build output is not environmental" \
     || bad "the gate blames its own container whenever pkg-config is compiled: '$fp'"
 # The shape it was written for must still bite. This is the real glib wording.
 printf 'The system library `glib-2.0` required by crate `glib-sys` was not found.\nerror: failed to run custom build command for `glib-sys v0.18.1`\n' > "$envd/realglib.log"
-gp=$(bash -c 'eval "$(sed -n "/^looks_environmental()/,/^}/p" "$1")"; looks_environmental "$2"' _ "$env_mg" "$envd/realglib.log") || true
+gp=$(bash -c 'eval "$(sed -n "/^without_passing_cases()/p;/^looks_environmental()/,/^}/p" "$1")"; looks_environmental "$2"' _ "$env_mg" "$envd/realglib.log") || true
 grep -qi 'system library\|custom build command' <<<"$gp" \
     && ok "and a genuinely missing system library still is" \
     || bad "narrowing the shape lost the case it was written for: '$gp'"
