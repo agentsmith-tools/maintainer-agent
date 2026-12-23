@@ -304,36 +304,7 @@ class Attempts(unittest.TestCase):
         _, out = self.retry([row(7, head=HEAD2)])
         self.assertEqual(self.verify_lines(out), [], out)
 
-    def test_a_pull_request_never_reviewed_is_left_to_the_ordinary_review(self):
-        _, out = self.retry([row(7, head=HEAD, verdict=None)])
-        self.assertEqual(self.verify_lines(out), [], out)
-
-    # #432: a verify that failed before the records existed left none, so the pull request was never listed.
-    def test_a_commented_pull_request_with_no_record_and_no_receipt_is_listed(self):
-        _, out = self.retry([row(7, head=HEAD)])
-        self.assertEqual(self.verify_lines(out), [f"verify #7 {HEAD} (no attempt on record)"], out)
-
-    def test_a_commented_pull_request_with_a_receipt_at_its_head_is_not_listed(self):
-        receipts = self.mod.ROOT / "receipts"
-        receipts.mkdir(parents=True)
-        (receipts / "7.json").write_text(json.dumps({"head": HEAD}))
-        _, out = self.retry([row(7, head=HEAD)])
-        self.assertEqual(self.verify_lines(out), [], out)
-
-    def test_a_receipt_of_an_older_head_does_not_hide_the_new_one(self):
-        receipts = self.mod.ROOT / "receipts"
-        receipts.mkdir(parents=True)
-        (receipts / "7.json").write_text(json.dumps({"head": HEAD2}))
-        _, out = self.retry([row(7, head=HEAD)])
-        self.assertEqual(len(self.verify_lines(out)), 1, out)
-
-    def test_an_approved_or_blocked_review_with_no_record_is_not_listed(self):
-        for verdict in ("APPROVED", "CHANGES_REQUESTED"):
-            _, out = self.retry([row(7, head=HEAD, verdict=verdict)])
-            self.assertEqual(self.verify_lines(out), [], (verdict, out))
-
-    def test_a_listed_pull_request_is_not_listed_again_once_it_has_a_record(self):
-        self.record(7, HEAD, "fail")
+    def test_a_pull_request_with_no_record_is_left_to_the_ordinary_review(self):
         _, out = self.retry([row(7, head=HEAD)])
         self.assertEqual(self.verify_lines(out), [], out)
 
@@ -431,7 +402,7 @@ class Attempts(unittest.TestCase):
 
     def test_an_update_the_gate_says_is_not_needed_is_not_a_landed_update(self):
         nothing = (0, "  #7 is CLEAN: nothing to update\n", "")
-        rows = [row(7, state="BEHIND", head=HEAD, verdict="APPROVED")]
+        rows = [row(7, state="BEHIND", head=HEAD)]
         gate, out = self.retry(rows, {("update", "7", False): REHEARSED, ("update", "7", True): nothing})
         self.assertIn("#7: update did not land", out)
         self.assertEqual(self.verify_lines(out), [])
@@ -465,7 +436,7 @@ class Attempts(unittest.TestCase):
 
     def test_a_rehearsal_updates_nothing_and_records_nothing(self):
         self.write_old(9, HEAD, "env", fp="1" * 64)
-        rows = [row(7, state="BEHIND", head=HEAD, verdict="APPROVED"), row(9, head=HEAD)]
+        rows = [row(7, state="BEHIND", head=HEAD), row(9, head=HEAD)]
         for flag, post in (("--dry-run", "on"), (None, "off")):
             os.environ["MAINTAINER_POST"] = post
             gate, out = self.retry(rows, {("update", "7", False): REHEARSED}, *([flag] if flag else []))

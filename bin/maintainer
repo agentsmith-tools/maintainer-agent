@@ -5344,28 +5344,6 @@ def _attempt_review_clear(row: dict, me: str) -> bool:
     return last["state"] != "CHANGES_REQUESTED" and (last.get("commit") or {}).get("oid") == row.get("headRefOid")
 
 
-def _attempt_left_unverified(row: dict, me: str) -> bool:
-    """Did this account only comment on the head it has now, and earn no receipt for it?
-
-    #432. A verify that failed before the records existed left none, so `retry` never listed the pull
-    requests the gate was already holding.
-    """
-    mine = [r for r in row.get("reviews") or []
-            if _land_login(r.get("author")) == me and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "COMMENTED")]
-    if not mine:
-        return False
-    last = max(mine, key=lambda r: r.get("submittedAt") or "")
-    if last["state"] != "COMMENTED" or (last.get("commit") or {}).get("oid") != row.get("headRefOid"):
-        return False
-    try:
-        receipt = json.loads((ROOT / "receipts" / f"{row['number']}.json").read_text())
-    except FileNotFoundError:
-        return True
-    except (OSError, ValueError):
-        return False                     # a receipt nobody can read is not proof of none
-    return not isinstance(receipt, dict) or receipt.get("head") != row.get("headRefOid")
-
-
 def _attempt_update(row: dict, me: str, post: bool, lines: list[str]) -> str | None:
     """Update one BEHIND pull request through the gate. Returns the new head, or None when none was made."""
     pr, old = str(row["number"]), str(row["headRefOid"])
@@ -5416,12 +5394,11 @@ def _attempts_retry(args: list[str]) -> None:
         if row.get("isDraft") or (row.get("author") or {}).get("login") == DEPENDABOT_APP:
             continue
         pr, head = str(row["number"]), str(row.get("headRefOid") or "")
-        unreadable = False
         try:
             rec = _attempt_read(pr)
         except _Unreadable as e:
             lines.append(f"#{pr}: its attempt record cannot be read ({e}), so nothing is repeated")
-            rec, unreadable = None, True
+            rec = None
         here = rec is not None and rec["head"] == head
         owes = here and rec["class"] == "behind"
         due = here and rec["class"] in ATTEMPT_FAULTS and rec.get("gate_fp") != fp
@@ -5435,8 +5412,6 @@ def _attempts_retry(args: list[str]) -> None:
         elif due:
             lines.append(f"verify #{pr} {head} (its last attempt was {rec['class']} under gate "
                          f"{str(rec.get('gate_fp') or 'unrecorded')[:8]}; the gate is {fp[:8]} now)")
-        elif rec is None and not unreadable and _attempt_left_unverified(row, me):
-            lines.append(f"verify #{pr} {head} (no attempt on record)")
     print("\n".join(lines))
 
 

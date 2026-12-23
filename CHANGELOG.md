@@ -38,8 +38,6 @@ middle digit.
 
 ### Fixed
 
-- **`attempts retry` lists a pull request that this account only commented on and that has no record (#432).** A
-  verify that failed before the records existed left none, so the gate's own fault became a permanent wait.
 - **A PASS line that starts with leaked text no longer passes the log filters (#430).** `looks_environmental` prints
   without a newline, the suite's next `PASS` landed on that line, and a clean run read as an environment failure.
   Both gates now drop a line with `  PASS  ` inside it unless it starts with `FAIL`, and the suite discards the output.

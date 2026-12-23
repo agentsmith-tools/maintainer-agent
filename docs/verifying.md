@@ -250,10 +250,6 @@ The repeat writes its own record with the new fingerprint, so a pull request tha
 is not listed again, and a `pass` or a `fail` is never listed: the first has a receipt, and the second is a verdict about
 the change that only a new head can alter.
 
-A pull request whose head has no record at all is listed too when this account's last review of it is `COMMENTED` and
-no receipt exists for the head. A verify that failed before the records existed left nothing behind, and the review
-prompt skips a reviewed head, so these pull requests waited for a push that their authors had no reason to make (#432).
-
 A `BEHIND` pull request is brought up to date through `maintainer-merge update` when this account's last review is of
 the head it has now and is `APPROVED` or `COMMENTED`. A last review of `CHANGES_REQUESTED` is a blocking item, and so
 is a review of an older head or none at all. `update` keeps every condition it has (an approval at the head, a fresh
