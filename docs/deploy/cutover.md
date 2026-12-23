@@ -190,3 +190,5 @@ The gate's own trial is separate: it runs next to the bash gate, and either one 
 
 `rust/crates/mx-install/tests/cutover-live.sh` runs build, live, status and rollback with the real
 programs in a scratch `HOME`, once for the whole set and once for the two stages above.
+
+The final step of `scripts/rust-gate.sh` runs this script after the workspace checks. It uses the checked-out tree and the workspace's selected `CARGO_TARGET_DIR`; it passes only when the script exits successfully, reports more than 10 checks with zero failures, and prints the exact `RESULT: PASS` marker.
