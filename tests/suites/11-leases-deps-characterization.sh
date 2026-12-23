@@ -1798,8 +1798,8 @@ echo "== maintainer attempts: a pull request held for a fault of the gate is ver
 # Only this line runs tests/test_attempts.py: a python file under tests/ runs only when a case names it.
 # The count is asserted because a file that selects no test also exits 0.
 att_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_attempts.py" 2>&1)"; att_rc=$?
-[ "$att_rc" = 0 ] && grep -q '^Ran 52 tests' <<<"$att_out" \
-    && ok "attempts records how a verify ended, lists a repeat only for a gate fault under a changed gate, updates a BEHIND one with no blocking item, and comments once when the outcome changed (52 cases)" \
+[ "$att_rc" = 0 ] && grep -q '^Ran 56 tests' <<<"$att_out" \
+    && ok "attempts records how a verify ended, lists a repeat only for a gate fault under a changed gate, updates a BEHIND one with no blocking item, and comments once when the outcome changed (56 cases)" \
     || bad "maintainer attempts failed its cases (rc=$att_rc, tests/test_attempts.py): $(printf '%s' "$att_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
 
 echo "== snapshot() stops when gh cannot list PRs or issues =="
