@@ -238,7 +238,7 @@ def read_resource(uri: str) -> str:
     names = {"maintainer://lessons": "docs/lessons.md",
              "maintainer://containment": "docs/containment.md",
              "maintainer://user-stories": "docs/user-stories.md"}
-    if uri not in names:
+    if not isinstance(uri, str) or uri not in names:
         raise ValueError(f"no resource {uri}")
     for base in (here, os.path.join(HOME, ".local/share/maintainer")):
         path = os.path.join(base, names[uri])
@@ -264,49 +264,64 @@ def main() -> None:
         for r in resources():
             print(f"{r['uri']:26} {r['name']}")
         return
-    for line in sys.stdin:
+    # Bytes, not text: a byte that is not UTF-8 then fails in json.loads as one bad line.
+    for line in sys.stdin.buffer:
         line = line.strip()
         if not line:
             continue
         try:
             msg = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError) as e:
+            reply(None, error={"code": -32700, "message": f"not JSON: {e}"})
             continue
-        method, rid = msg.get("method"), msg.get("id")
-        if method == "initialize":
-            reply(rid, {"protocolVersion": PROTOCOL,
-                        "capabilities": {"tools": {}, "resources": {}},
-                        "serverInfo": {"name": "maintainer-agent", "version": version()}})
-        elif method == "notifications/initialized":
+        if not isinstance(msg, dict):
+            reply(None, error={"code": -32600, "message": "a message is one JSON object; batches are not supported"})
             continue
-        elif method == "tools/list":
-            reply(rid, {"tools": TOOLS})
-        elif method == "resources/list":
-            reply(rid, {"resources": resources()})
-        elif method == "resources/read":
-            uri = (msg.get("params") or {}).get("uri", "")
-            try:
-                reply(rid, {"contents": [{"uri": uri, "mimeType": "text/markdown",
-                                          "text": read_resource(uri)}]})
-            except ValueError as e:
-                reply(rid, error={"code": -32602, "message": str(e)})
-        elif method == "tools/call":
-            params = msg.get("params") or {}
-            try:
-                out = call_tool(params.get("name", ""), params.get("arguments") or {})
-                # A refusal is a result, not a protocol error: the client needs
-                # to read the reason, which is the whole point of the gate.
-                text = out["stdout"] or ""
-                if out["stderr"]:
-                    text += ("\n" if text else "") + out["stderr"]
-                reply(rid, {"content": [{"type": "text", "text": text.strip() or "(no output)"}],
-                            "isError": out["exit_code"] != 0})
-            except ValueError as e:
-                reply(rid, error={"code": -32602, "message": str(e)})
-            except Exception as e:  # noqa: BLE001
-                reply(rid, error={"code": -32603, "message": f"{type(e).__name__}: {e}"})
-        elif rid is not None:
-            reply(rid, error={"code": -32601, "message": f"no method {method}"})
+        try:
+            handle(msg)
+        except Exception as e:  # noqa: BLE001
+            print(f"maintainer-mcp: {type(e).__name__}: {e}", file=sys.stderr)
+            # A notification has no id, so this error goes to stderr only.
+            if msg.get("id") is not None:
+                reply(msg["id"], error={"code": -32603, "message": f"{type(e).__name__}: {e}"})
+
+
+def handle(msg: dict) -> None:
+    method, rid = msg.get("method"), msg.get("id")
+    if method == "initialize":
+        reply(rid, {"protocolVersion": PROTOCOL,
+                    "capabilities": {"tools": {}, "resources": {}},
+                    "serverInfo": {"name": "maintainer-agent", "version": version()}})
+    elif method == "notifications/initialized":
+        return
+    elif method == "tools/list":
+        reply(rid, {"tools": TOOLS})
+    elif method == "resources/list":
+        reply(rid, {"resources": resources()})
+    elif method == "resources/read":
+        uri = (msg.get("params") or {}).get("uri", "")
+        try:
+            reply(rid, {"contents": [{"uri": uri, "mimeType": "text/markdown",
+                                      "text": read_resource(uri)}]})
+        except ValueError as e:
+            reply(rid, error={"code": -32602, "message": str(e)})
+    elif method == "tools/call":
+        params = msg.get("params") or {}
+        try:
+            out = call_tool(params.get("name", ""), params.get("arguments") or {})
+            # A refusal is a result, not a protocol error: the client needs
+            # to read the reason, which is the whole point of the gate.
+            text = out["stdout"] or ""
+            if out["stderr"]:
+                text += ("\n" if text else "") + out["stderr"]
+            reply(rid, {"content": [{"type": "text", "text": text.strip() or "(no output)"}],
+                        "isError": out["exit_code"] != 0})
+        except ValueError as e:
+            reply(rid, error={"code": -32602, "message": str(e)})
+        except Exception as e:  # noqa: BLE001
+            reply(rid, error={"code": -32603, "message": f"{type(e).__name__}: {e}"})
+    elif rid is not None:
+        reply(rid, error={"code": -32601, "message": f"no method {method}"})
 
 
 def version() -> str:
