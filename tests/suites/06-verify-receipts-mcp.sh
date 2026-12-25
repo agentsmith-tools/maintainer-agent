@@ -1212,6 +1212,27 @@ grep -q 'plain name' <<<"$out" && ok "a profile name that is a path is refused" 
     || bad "MCP accepted a path as a profile name"
 out=$(session '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nope","arguments":{}}}')
 grep -q 'no tool named' <<<"$out" && ok "an unknown tool is refused" || bad "unknown tool not refused"
+# One bad line must not cost the client the rest of its session. Each bad line gets
+# its own error reply, and the valid request after them is still answered.
+bad_lines() {
+    printf '%s\n' '[{"jsonrpc":"2.0","id":2,"method":"tools/list"}]' \
+        '{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":["x"]}}' \
+        '{"jsonrpc":"2.0","id":4,"method":"resources/read","params":["x"]}' \
+        'not json'
+    printf '\377\n'
+    printf '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"caf\351"}}\n'
+    python3 -c 'print("[" * 200000)'
+    printf '%s\n' '{"jsonrpc":"2.0","method":"resources/read","params":["x"]}' \
+        '{"jsonrpc":"2.0","id":5,"method":"tools/list"}'
+}
+out=$(bad_lines | PYTHONIOENCODING=utf-8:strict python3 "$mcp" 2>/dev/null | python3 -c "
+import json,sys
+for l in sys.stdin:
+    m=json.loads(l)
+    print(m['id'], m['error']['code'] if 'error' in m else 'ok')")
+want=$(printf '%s\n' 'None -32600' '3 -32602' '4 -32603' 'None -32700' 'None -32700' 'None -32700' 'None -32700' '5 ok')
+[ "$out" = "$want" ] && ok "a malformed MCP line gets an error reply and the session goes on" \
+    || bad "a malformed MCP line ended the session or got the wrong reply: $(tr '\n' ',' <<<"$out")"
 # prune over MCP is always a dry run: deleting is a decision.
 grep -q '"prune", "--dry-run"' "$mcp" && ok "prune over MCP is always a dry run" \
     || bad "MCP could delete branches"
