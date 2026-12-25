@@ -10,7 +10,7 @@ Description=maintainer: %i
 # verifying still merges.
 Wants=podman-userns-warmup.service
 After=podman-userns-warmup.service
-OnFailure=maintainer-alert@%n.service
+OnFailure=maintainer-alert@%i.service
 
 [Service]
 Type=oneshot

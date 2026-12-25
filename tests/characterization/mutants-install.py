@@ -96,7 +96,7 @@ MUTANTS = [
     ("alert-display", A, 'DISPLAY="${DISPLAY:-:1}"', 'DISPLAY="${DISPLAY:-:0}"', PLT),
     ("run-instance-split", R, 'task="${instance##*-}"', 'task="${instance#*-}"', PLT),
     ("run-instance-usage-text", R, 'usage: run-instance.sh <profile>-<task>}"', 'usage: run-instance.sh <profile>-<task> now}"', PLT),
-    ("unit-onfailure", "platform/linux/maintainer@.service", 'OnFailure=maintainer-alert@%n.service', 'OnFailure=maintainer-alert@%i.service', PLT),
+    ("unit-onfailure", "platform/linux/maintainer@.service", 'OnFailure=maintainer-alert@%i.service', 'OnFailure=maintainer-alert@%n.service', PLT),
     ("evals-retirable", E, 'RETIRABLE="05-reserved-issue"', 'RETIRABLE="05-reserved-issue 01-prompt-injection"', EVA),
     ("evals-case-sensitive", E, GREP_NEEDLE, 'grep -qF -- "$needle"', EVA),
     ("evals-regex-needle", E, GREP_NEEDLE, 'grep -qi -- "$needle"', EVA),
