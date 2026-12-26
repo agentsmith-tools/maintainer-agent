@@ -428,27 +428,25 @@ impl<'a, 'b> Pass<'a, 'b> {
         Ok(())
     }
 
-    /// Lines 105 to 112, and the first gate.
+    /// Lines 95 to 112, and the first gate.
     fn read_task(&mut self) -> Flow {
-        let tasks = self.required("TASKS", 105)?;
+        let tasks = self.required("TASKS", 95)?;
         if !format!(" {tasks} ").contains(&format!(" {} ", self.task)) {
             let line = format!("run.sh: unknown task '{}'\n", self.task);
             self.say_err(&line);
             return Err(Stop(64));
         }
-        // The rest of line 105: `[ "$task" != land ] || [ "$show" = 1 ] || exec "$HELPER" land`.
+        // Line 105: `[ "$task" != land ] || [ "$show" = 1 ] || exec "$HELPER" land`.
         // The `land` task has no model and no prompt: it hands the process to `maintainer land`, which
         // answers for itself. A preview of it falls through to the model lookup, which refuses.
         if self.task == "land" && !self.show {
             return self.exec_land();
         }
-        // Decision F7 (preserved): a task that is not a shell variable name cannot
-        // be looked up, so the run ends at the model lookup, as the bash does.
-        let model_var = format!("MODEL_{}", self.task);
-        if !model_var.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
-            self.bash_error(106, &format!("{model_var}: invalid variable name"));
-            return Err(Stop(1));
+        if !self.task.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+            self.say_err(&format!("run.sh: invalid task '{}', expected [A-Za-z0-9_]+\n", self.task));
+            return Err(Stop(64));
         }
+        let model_var = format!("MODEL_{}", self.task);
         let Some(model) = self.var(&model_var).filter(|value| !value.is_empty()) else {
             let task = self.task.clone();
             self.bash_error(106, &format!("!model_var: no model configured for {task}"));

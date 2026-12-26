@@ -32,13 +32,13 @@ Two things fall out of that table and they are the plan for this section.
 
 **Tier is not popularity.** Pi is excellent and has no permission system at all,
 which disqualifies it from every task that can post and leaves it a candidate
-for `readonly-review` and nothing else. A harness's quality and its containment
+for `readonly_review` and nothing else. A harness's quality and its containment
 are independent axes, and this project only cares about the second.
 
 **A generated wall is not a proven wall.** Cursor's is rendered from the same
 `deny.json` as every other backend and matches the documented shape. Nothing has
 watched `cursor-agent` refuse a denied command. Until `tests/containment-probe.sh`
-runs against it, the read-only restriction stays, and the same applies to
+runs against it, Cursor may run only `readonly_review`. The read-only restriction also applies to
 opencode. Issue #5 is where that evidence goes, and it is the gate on lifting
 either restriction. Lifting a guard because a configuration ought to work is the
 shape `lessons.md` records most often.

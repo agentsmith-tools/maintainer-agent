@@ -169,7 +169,7 @@ pub trait Backend {
     fn rehearsal_wall(&self, ctx: &BackendCtx, host: &dyn Host) -> Option<Export>;
 
     /// `backend_allowed_tasks`: the only tasks this backend may run, or `None`
-    /// when it declares no restriction. `cursor` answers `["readonly-review"]`.
+    /// when it declares no restriction. `cursor` answers `["readonly_review"]`.
     fn allowed_tasks(&self) -> Option<&'static [&'static str]>;
 
     /// `backend_check`: `Ok` when the backend can run, else the message the bash

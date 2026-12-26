@@ -30,7 +30,7 @@ fn cursor_declares_it_can_rehearse() {
 
 #[test]
 fn cursor_may_only_run_readonly_review() {
-    assert_eq!(backend("cursor").allowed_tasks(), Some(&["readonly-review"][..]));
+    assert_eq!(backend("cursor").allowed_tasks(), Some(&["readonly_review"][..]));
 }
 
 #[test]
