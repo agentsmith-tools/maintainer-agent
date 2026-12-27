@@ -236,8 +236,7 @@ case_re_stale() {
 }
 dr_case "receipts: merged and closed pull requests are listed in file-name order, open ones are not" case_re_stale
 
-# Pins current behaviour (fail open): a pull request gh cannot look up is skipped,
-# so its receipt reads as open.
+# A failed GitHub lookup leaves the receipt status unknown.
 case_re_lookup_fails() {
     dr_install
     mkdir -p "$CZ_STATE/receipts"
@@ -245,9 +244,10 @@ case_re_lookup_fails() {
     cz_gh pr-view.5 "" 1
     dr_doctor
     cz_expect_rc 0
-    dr_has_finding ok "no receipt outlives its pull request"
+    dr_has_finding warn "gh could not say whether these receipts' pull requests are open: 5" "gh pr view <pr> --repo o/r shows why"
+    dr_lacks "no receipt outlives"
 }
-dr_case "receipts: a pull request gh cannot look up is skipped, so the receipt reads as open" case_re_lookup_fails
+dr_case "receipts: a failed gh lookup leaves receipt status unknown, never green" case_re_lookup_fails
 
 case_re_non_numeric() {
     dr_install

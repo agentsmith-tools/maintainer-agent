@@ -605,17 +605,25 @@ elif [ -d "$st" ]; then
     # counted above as though something were still in flight. Telling those two
     # apart is the only thing a receipt is for.
     _stale=""
+    _unknown=""
     for _r in "$st"/receipts/*.json; do
         [ -e "$_r" ] || continue
         _rp="$(basename "$_r" .json)"
         case "$_rp" in ''|*[!0-9]*) continue ;; esac
-        _state="$(gh pr view "$_rp" --repo "${REPO_SLUG:-}" --json state --jq .state 2>/dev/null)" || continue
+        if ! _state="$(gh pr view "$_rp" --repo "${REPO_SLUG:-}" --json state --jq .state 2>/dev/null)"; then
+            _unknown="$_unknown $_rp"
+            continue
+        fi
         case "$_state" in MERGED|CLOSED) _stale="$_stale $_rp ($_state)" ;; esac
     done
     if [ -n "$_stale" ]; then
         yellow "receipt(s) for an already merged pull request:$_stale" \
             "rm $st/receipts/<pr>.json once you have checked the work really landed"
-    else
+    fi
+    if [ -n "$_unknown" ]; then
+        yellow "gh could not say whether these receipts' pull requests are open:$_unknown" \
+            "gh pr view <pr> --repo ${REPO_SLUG:-} shows why"
+    elif [ -z "$_stale" ]; then
         green "no receipt outlives its pull request"
     fi
     # A lease nobody released and nobody renewed. It blocks nothing once it has
