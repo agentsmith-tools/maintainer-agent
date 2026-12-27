@@ -33,6 +33,7 @@ class SettleArguments(unittest.TestCase):
         ledger = {
             "issues": [{"number": 53, "assignees": []}],
             "held": {"bob": [(53, "answered")]},
+            "commenters_on": {53: {"bob"}},
             "closed_by": {},
         }
         self.posts = []
