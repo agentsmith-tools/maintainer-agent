@@ -10,6 +10,11 @@ middle digit.
 
 ## [Unreleased]
 
+### Security
+
+- **CodeQL action 4.39.7.** It fixes GHSA-r4rr-x8p7-qv2x, where registry tokens given to `codeql-action/init` could
+  reach later steps and artifacts. `upload-pages-artifact` moves to 5.0.1.
+
 ### Changed
 
 - **`CLAIM_STALE_DAYS` is gone; `claims` reads `STALE_HOLD_DAYS` (#431).** With 7 days for one and 9 for the other,
@@ -20,6 +25,11 @@ middle digit.
 - **`claims` no longer asks for a check-in on a hold whose holder has an open pull request for it (#431).** It read
   only the age of the holder's last comment, so #251 read as stale with PR #391 waiting on a review. It now
   prints `active; working in PR #N`, and `stale` skips the same hold as before.
+- **A PASS line that starts with leaked text no longer passes the log filters (#430).** `looks_environmental` prints
+  without a newline, the suite's next `PASS` landed on that line, and a clean run read as an environment failure.
+  Both gates now drop a line with `  PASS  ` inside it unless it starts with `FAIL`, and the suite discards the output.
+- **Every action pin comment names a full version**, so a moved major tag cannot turn the pin check red again (#429),
+  and a test refuses a floating one. `tests/docs-pin-comment.sh`, which nothing ran, is gone.
 
 ## [0.14.5] - 2026-12-27
 

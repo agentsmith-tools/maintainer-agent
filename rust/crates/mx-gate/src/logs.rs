@@ -59,7 +59,10 @@ fn shape_matches(line: &str) -> bool {
 
 /// A passing case of the shell suite: `PASS ` after any number of spaces (bash `grep -avE '^ *PASS '`).
 fn is_passing_case(line: &str) -> bool {
-    line.trim_start_matches(' ').starts_with("PASS ")
+    let body = line.trim_start_matches(' ');
+    // A test whose output ends without a newline leaves the next PASS on its line (#430). A FAIL line
+    // stays whatever it quotes.
+    body.starts_with("PASS ") || (line.contains("  PASS  ") && !body.starts_with("FAIL "))
 }
 
 /// bash `looks_environmental`: the last line of the log that matches one of the shapes of a gate
@@ -123,7 +126,7 @@ pub fn first_failure_line(log: &str) -> String {
         .iter()
         .find(|line| {
             // A passing case is never the failure, even when its name holds a keyword.
-            !line.trim_start_matches(' ').starts_with("PASS ")
+            !is_passing_case(line)
                 && ["panicked at", "assertion", "FAILED", "FAIL ", "Error", "error"]
                     .iter()
                     .any(|p| line.contains(p))
@@ -169,6 +172,17 @@ mod tests {
         }
         let log = "a: command not found\nfine\nb: Permission denied\nmore";
         assert_eq!(looks_environmental(log), Some("b: Permission denied".into()));
+    }
+
+    #[test]
+    fn a_pass_line_that_starts_with_leaked_text_is_still_a_passing_case() {
+        let leaked = "error: failed to run custom build command for `glib-sys v0.18.1`  PASS  a library\n\
+                      ERROR: required tool is missing: cargo  PASS  y\n  FAIL  z\n";
+        assert_eq!(looks_environmental(leaked), None);
+        assert_eq!(first_failure_line(leaked), "  FAIL  z");
+        let quoting =
+            "  FAIL  release rehearsal: ERROR: required tool is missing: cargo  PASS  y\n";
+        assert_eq!(looks_environmental(quoting).as_deref(), Some(quoting.trim_end()));
     }
 
     #[test]

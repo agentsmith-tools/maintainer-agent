@@ -1051,6 +1051,14 @@ while read -r line; do
     grep -qE '# *\S' <<<"$line" || { bad "a SHA pin carries no version comment: $line"; missing=1; }
 done < <(grep -hE 'uses: [^ ]+@[0-9a-f]{40}' "$root"/.github/workflows/*.yml)
 [ "$missing" = 0 ] && ok "every SHA pin says which version it claims to be"
+# A comment naming a floating tag (`# v7`, `# v5.0`) turns false the day upstream cuts a patch, and then
+# verify-action-pins.sh fails every pull request: upload-pages-artifact moved v5 on 2026-12-17 (#429).
+pin_files=("$root"/.github/workflows/*.yml "$root"/examples/*.yml)
+pinned=$(grep -hcE 'uses: [^ ]+@[0-9a-f]{40}' "${pin_files[@]}" | awk '{n+=$1} END {print n+0}')
+floating=$(grep -hoE 'uses: [^@ ]+@[0-9a-f]{40} *# *v[0-9]+(\.[0-9]+)? *$' "${pin_files[@]}" | sort -u || true)
+[ "$pinned" -ge 10 ] && [ -z "$floating" ] \
+    && ok "every pin comment names an exact release, not a floating tag ($pinned pins)" \
+    || bad "a pin comment names a floating tag, or fewer than 10 pins were read ($pinned): $(tr '\n' ' ' <<<"$floating" | cut -c1-200)"
 [ -x "$root/scripts/verify-action-pins.sh" ] \
     && ok "a script exists that checks those claims against the API" \
     || bad "nothing verifies that a pin is the tag it claims"
