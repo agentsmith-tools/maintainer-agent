@@ -10,6 +10,8 @@ middle digit.
 
 ## [Unreleased]
 
+## [0.14.6] - 2026-12-27
+
 ### Changed
 
 - **`CLAIM_STALE_DAYS` is gone; `claims` reads `STALE_HOLD_DAYS` (#431).** With 7 days for one and 9 for the other,
@@ -20,6 +22,11 @@ middle digit.
 - **`claims` no longer asks for a check-in on a hold whose holder has an open pull request for it (#431).** It read
   only the age of the holder's last comment, so #251 read as stale with PR #391 waiting on a review. It now
   prints `active; working in PR #N`, and `stale` skips the same hold as before.
+- **`install.sh --uninstall` removes the project's timer enablement links (#251).** `systemctl --user disable` needs a
+  user session, which an SSH login often lacks, so the links stayed behind and a later install made those timers
+  active again. Only `maintainer@*.timer` links are removed.
+- **The Rust installer reads the umask without changing it.** It set the process mask and set it back in order to
+  read it, so another thread could create a file in between. On Linux it now reads `/proc/self/status`.
 
 ## [0.14.5] - 2026-12-27
 
@@ -2371,7 +2378,8 @@ since 2026-09-02 and this repository since 2026-09-03.
 - `maintainer-repo prune` and `maintainer-merge merge` honour `POST=off`. Both
   write from inside a script, where no deny rule can see them.
 
-[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.14.5...HEAD
+[Unreleased]: https://github.com/agentsmith-tools/maintainer-agent/compare/v0.14.6...HEAD
+[0.14.6]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.6
 [0.14.5]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.5
 [0.14.4]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.4
 [0.14.3]: https://github.com/agentsmith-tools/maintainer-agent/releases/tag/v0.14.3
