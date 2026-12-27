@@ -266,6 +266,11 @@ for badttl in 0 -5 abc ''; do
     [ "$rc" != 0 ] && [ ! -e "$win" ] && grep -q 'not a duration' <<<"$out" \
         && ok "take --window refuses --ttl '$badttl'" || bad "take --window accepted --ttl '$badttl' (rc=$rc): $out"
 done
+# A python file under tests/ runs only when a case names it, so this line is the
+# only thing that keeps tests/test_window_ttl_range.py in the gate.
+MX_TREE="$root" python3 -B "$suite_root/tests/test_window_ttl_range.py" >/dev/null 2>&1 \
+    && ok "take --window refuses a MERGE_WINDOW_TTL_SECONDS below 1 and writes no window" \
+    || bad "the default window TTL is not refused below 1, or a refused take wrote a window (tests/test_window_ttl_range.py)"
 # Two takes at once: exactly one wins.
 wins=0; rounds=0; allone=1
 for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
