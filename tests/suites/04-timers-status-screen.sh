@@ -846,6 +846,51 @@ else
     ok "prune does delete with POST=on (so the POST=off case means something)"
 fi
 
+# prune keeps the head of an open pull request, and deletes nothing when it cannot tell which
+# branches those are (#191). Every branch here is merged into main, so only the open-PR guard
+# stands between it and `git push --delete`.
+po="$stub_dir/pruneorigin.git"; pc="$stub_dir/pruneclone"
+prune_fixture() {
+    rm -rf "$po" "$pc"; git init -q --bare -b main "$po"; git clone -q "$po" "$pc" 2>/dev/null
+    git -C "$pc" config user.email t@t; git -C "$pc" config user.name t
+    git -C "$pc" commit -q --allow-empty -m base
+    git -C "$pc" push -q origin HEAD:main HEAD:open-one HEAD:open-two HEAD:done-one
+}
+prune_real() {
+    MAINTAINER_POST=on MAINTAINER_REPO="$pc" MAINTAINER_SLUG="o/r" PATH="$stub_dir:$PATH" \
+        bash "$root/bin/maintainer-repo" prune 2>&1
+}
+remote_heads() { git -C "$po" for-each-ref --format='%(refname:strip=2)' refs/heads | tr '\n' ' '; }
+
+prune_fixture
+make_stub gh 'case "$1 $2" in "pr list") printf "open-one\nopen-two\n" ;; esac'
+prune_real >/dev/null
+check "prune keeps every merged branch that has an open pull request" "$(remote_heads)" "main open-one open-two "
+
+# gh lists 30 rows unless it is asked for more. The stub does the same, with open-one in row 31.
+prune_fixture
+make_stub gh 'case "$1 $2" in "pr list") ;; *) exit 0 ;; esac
+n=30; while [ "$#" -gt 0 ]; do [ "$1" = --limit ] && n="$2"; shift; done
+{ seq -f other-%g 30; echo open-one; } | head -n "$n"'
+prune_real >/dev/null
+check "prune keeps the head of an open pull request past the 30 rows gh lists by default" "$(remote_heads)" "main open-one "
+
+prune_fixture
+make_stub gh 'case "$1 $2" in "pr list") echo "gh: HTTP 502" >&2; exit 1 ;; esac'
+out="$(prune_real)"; rc=$?
+check "prune deletes nothing when gh cannot list the open pull requests" \
+    "rc=$rc heads=$(remote_heads)" "rc=1 heads=done-one main open-one open-two "
+grep -q 'gh: HTTP 502' <<<"$out" && grep -q 'nothing was deleted' <<<"$out" \
+    && ok "prune says why it deleted nothing, with the error gh gave" \
+    || bad "a failed listing is not explained: $out"
+
+prune_fixture
+make_stub gh 'case "$1 $2" in "pr list") printf "open-one\nopen-two\n" ;; esac'
+out="$(MAINTAINER_GH_LIST_LIMIT=2 prune_real)"; rc=$?
+check "prune deletes nothing when the listing fills GH_LIST_LIMIT and may be cut off" \
+    "rc=$rc heads=$(remote_heads)" "rc=1 heads=done-one main open-one open-two "
+make_stub gh 'exit 0'
+
 # 2. the merge gate must not merge during a rehearsal. Same shape as prune:
 #    `gh pr merge` runs inside the script, where no deny rule can see it.
 if sc_case 2; then

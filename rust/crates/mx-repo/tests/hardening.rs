@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{Rig, Scratch, args, path_without, settings, settings_with};
+use common::{Rig, Scratch, args, path_without, settings_with};
 use mx_repo::ctx::Call;
 use mx_repo::prune::cmd_prune;
 use mx_repo::release::cmd_release_check;
@@ -87,6 +87,8 @@ const LIST: &[&str] = &[
     "o/r",
     "--state",
     "open",
+    "--limit",
+    "1000",
     "--json",
     "headRefName",
     "--jq",
@@ -115,41 +117,17 @@ fn prune_rig(open: &str, refs: &str) -> Rig {
 }
 
 #[test]
-fn prune_without_tr_says_so_once_reads_no_open_heads_and_still_deletes() {
-    let scratch = Scratch::new("hard-prune-tr");
-    let path = path_without(&scratch, &["tr"]);
-    let rig = prune_rig("feat\n", "main\nfeat\n");
+fn the_open_pr_guard_needs_no_outside_tool() {
+    let scratch = Scratch::new("hard-prune-tools");
+    let path = path_without(&scratch, &["tr", "grep"]);
+    let rig = prune_rig("feat\n", "main\nfeat\nother\n");
+    let listing = settings_with(&scratch.0, "/state", "on", &[("GH_LIST_LIMIT", "1000")]);
     let got = rig.run(&[("PATH", &path)], |ctx| {
-        cmd_prune(ctx, &settings(&scratch.0, "on"), &args(&[])).unwrap_or_else(|stop| stop.0)
+        cmd_prune(ctx, &listing, &args(&[])).unwrap_or_else(|stop| stop.0)
     });
-    assert_eq!(got.err, format!("{SCRIPT}: line 38: tr: command not found\n"));
-    assert!(got.out.contains("  deleted feat\n"), "{}", got.out);
-}
-
-#[test]
-fn prune_without_grep_says_so_for_each_unprotected_remote_branch_when_a_pull_request_is_open() {
-    let scratch = Scratch::new("hard-prune-grep");
-    let path = path_without(&scratch, &["grep"]);
-    let rig = prune_rig("feat\n", "main\nfeat\nmaster\nHEAD\nother\n");
-    let got = rig.run(&[("PATH", &path)], |ctx| {
-        cmd_prune(ctx, &settings(&scratch.0, "on"), &args(&[])).unwrap_or_else(|stop| stop.0)
-    });
-    assert_eq!(
-        got.err,
-        format!("{SCRIPT}: line 45: grep: command not found\n").repeat(2),
-        "feat and other, not main, master or HEAD"
-    );
-}
-
-#[test]
-fn prune_without_grep_says_nothing_when_no_pull_request_is_open() {
-    let scratch = Scratch::new("hard-prune-grep-none");
-    let path = path_without(&scratch, &["grep"]);
-    let rig = prune_rig("", "main\nfeat\n");
-    let got = rig.run(&[("PATH", &path)], |ctx| {
-        cmd_prune(ctx, &settings(&scratch.0, "on"), &args(&[])).unwrap_or_else(|stop| stop.0)
-    });
-    assert_eq!(got.err, "", "the bash tests -n first, so grep never runs");
+    assert_eq!(got.err, "");
+    assert!(got.out.contains("  keep   feat (open PR)\n"), "{}", got.out);
+    assert!(got.out.contains("  deleted other\n"), "{}", got.out);
 }
 
 // ---- release-check ----------------------------------------------------------------------------

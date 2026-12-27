@@ -2,8 +2,8 @@
 # Characterization: bin/maintainer-repo, its command line and `prune`. The usage
 # line and the profile refusals (exit 64), the dry run, the real run, POST=off, a
 # typo in the flag, branches that must be skipped, a remote that refuses the
-# delete, and the open-pull-request guard, which is dead code today (plan
-# decision F5): the cases pin the exact output with and without an open PR.
+# delete, and the open-pull-request guard: the cases pin the exact output with
+# an open PR and with a listing that fails.
 #
 # Each case builds a real repository with a bare repository as origin, so
 # git's own fetch, push and branch commands run. gh is a stub that answers
@@ -13,7 +13,7 @@ set -uo pipefail
 dr_init
 
 USAGE='usage: maintainer-repo {prune [--dry-run]|release-check|fixup <pr> [--dry-run]}'
-PR_LIST_ARGV="$(cz_argv pr list --repo o/r --state open --json headRefName --jq '.[].headRefName')"
+PR_LIST_ARGV="$(cz_argv pr list --repo o/r --state open --limit 1000 --json headRefName --jq '.[].headRefName')"
 REMOTE_HDR="  remote branches merged into main:"
 LOCAL_HDR="  local branches fully merged into main:"
 
@@ -246,12 +246,10 @@ case_flag_second() {
 }
 dr_case "prune: --dry-run as the second argument is ignored and the prune is real (pins current behaviour)" case_flag_second
 
-# --- the open-PR guard (plan decision F5) ------------------------------------------------
+# --- the open-PR guard --------------------------------------------------------------------
 
-# Pins current behaviour, see plan decision F5. The guard builds `open_heads` as
-# "feat-merged|" and tests it with `grep -qx -F`, which compares whole lines, so
-# no branch name can equal "feat-merged|". The guard never fires, and a branch
-# with an open pull request is listed as deletable.
+# The head of an open pull request stays on the remote even when it is merged
+# into main (#191). The local branch is not guarded: its commits are on main.
 case_open_pr_dry() {
     prune_setup; prune_branches
     cz_gh pr-list "feat-merged"
@@ -259,45 +257,55 @@ case_open_pr_dry() {
     cz_expect_rc 1
     cz_expect_stdout \
         "$REMOTE_HDR" \
-        "    would delete feat-merged" \
+        "    keep   feat-merged (open PR)" \
+        "    none" \
         "$LOCAL_HDR" \
         "    would delete feat-merged"
-    cz_expect_stdout_lacks_keep
 }
-cz_expect_stdout_lacks_keep() { cz_expect_lacks stdout "keep "; cz_expect_lacks stdout "(open PR)"; }
-dr_case "prune: a branch with an open PR is still listed as 'would delete' because the guard is dead code (pins plan decision F5)" case_open_pr_dry
+dr_case "prune: a dry run lists the head of an open PR as kept" case_open_pr_dry
 
 case_open_pr_real() {
     prune_setup; prune_branches
     cz_gh pr-list "feat-merged"
     dr_repo prune
     cz_expect_rc 0
-    cz_expect_stdout_has "    deleted feat-merged"
-    cz_check "remote branches" "$(dr_ls_remote)" "feat-wip main"
-    cz_expect_stdout_lacks_keep
+    cz_expect_stdout \
+        "$REMOTE_HDR" \
+        "    keep   feat-merged (open PR)" \
+        "    none" \
+        "$LOCAL_HDR" \
+        "    deleted feat-merged" \
+        "  worktrees and remote refs pruned"
+    cz_check "remote branches" "$(dr_ls_remote)" "feat-merged feat-wip main"
 }
-dr_case "prune: a real run deletes the remote branch of an open PR (pins plan decision F5)" case_open_pr_real
+dr_case "prune: a real run keeps the remote branch of an open PR" case_open_pr_real
 
 case_open_pr_two() {
     prune_setup; prune_branches
     cz_gh pr-list "$(printf 'feat-merged\nfeat-wip')"
     dr_repo prune --dry-run
     cz_expect_rc 1
-    cz_expect_stdout "$REMOTE_HDR" "    would delete feat-merged" "$LOCAL_HDR" "    would delete feat-merged"
+    cz_expect_stdout \
+        "$REMOTE_HDR" \
+        "    keep   feat-merged (open PR)" \
+        "    keep   feat-wip (open PR)" \
+        "    none" \
+        "$LOCAL_HDR" \
+        "    would delete feat-merged"
 }
-dr_case "prune: two open PR heads change nothing either (pins plan decision F5)" case_open_pr_two
+dr_case "prune: each of two open PR heads is kept" case_open_pr_two
 
-# Pins current behaviour (fail open): a failing gh pr list leaves prune with no
-# open heads, and it goes on to delete.
 case_open_pr_fails() {
     prune_setup; prune_branches
     cz_gh pr-list "" 1
-    dr_repo prune --dry-run
+    dr_repo prune
     cz_expect_rc 1
-    cz_expect_stdout "$REMOTE_HDR" "    would delete feat-merged" "$LOCAL_HDR" "    would delete feat-merged"
-    cz_expect_stderr_empty
+    cz_expect_stdout_empty
+    cz_expect_stderr "maintainer-repo: could not list the open pull requests, so nothing was deleted"
+    cz_check "remote branches" "$(dr_ls_remote)" "feat-merged feat-wip main"
+    cz_check "local branches" "$(dr_local_branches)" "feat-merged feat-wip main"
 }
-dr_case "prune: a failing gh pr list is ignored and prints nothing" case_open_pr_fails
+dr_case "prune: a failing gh pr list stops the run before anything is deleted" case_open_pr_fails
 
 # --- which branches are skipped ---------------------------------------------------------------
 

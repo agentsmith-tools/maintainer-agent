@@ -1,17 +1,14 @@
 //! `prune`: the decisions as pure functions, and the whole command over a
 //! scripted process fake. Each test says the behaviour it pins; a quirk the
-//! bash has and the port keeps names the plan decision (F5) or the pull
-//! request's (P1H-n).
+//! bash has and the port keeps names the pull request's decision (P1H-n).
 
 mod common;
 
-use common::{Rig, Scratch, args, output, settings};
+use common::{Rig, Scratch, args, output, settings_with};
 use mx_core::Fact;
-use mx_repo::prune::{
-    Verdict, decide_local, decide_remote, is_dry_run, is_protected, join_open_heads,
-    open_pr_guard_fires,
-};
-use mx_repo::{USAGE, prune::cmd_prune};
+use mx_repo::prune::{Verdict, decide_local, decide_remote, is_dry_run, is_protected, open_heads};
+use mx_repo::{Settings, USAGE, prune::cmd_prune};
+use std::path::Path;
 
 const FETCH: &[&str] = &["git", "fetch", "-q", "--prune", "origin"];
 const LIST: &[&str] = &[
@@ -22,6 +19,8 @@ const LIST: &[&str] = &[
     "o/r",
     "--state",
     "open",
+    "--limit",
+    "1000",
     "--json",
     "headRefName",
     "--jq",
@@ -31,6 +30,11 @@ const REMOTE_REFS: &[&str] =
     &["git", "for-each-ref", "--format=%(refname:strip=3)", "refs/remotes/origin"];
 const LOCAL_REFS: &[&str] = &["git", "for-each-ref", "--format=%(refname:strip=2)", "refs/heads"];
 
+/// Settings with the listing limit `lib/defaults.env` gives every profile.
+fn settings(repo: &Path, post: &str) -> Settings {
+    settings_with(repo, "/state", post, &[("GH_LIST_LIMIT", "1000")])
+}
+
 fn never() -> Fact<bool> {
     panic!("the merge test must not run for this branch");
 }
@@ -38,57 +42,38 @@ fn never() -> Fact<bool> {
 // ---- the decisions ----------------------------------------------------------------------
 
 #[test]
-fn f5_the_open_pr_guard_never_fires_for_a_branch_that_has_an_open_pull_request() {
-    // Plan decision F5: the bash tests `grep -qx` against the heads joined with
-    // `|`, so a head `feat` is the line `feat|` and no branch is named that.
-    // The port keeps the dead guard; the output change is proposed in the pull request.
-    let heads = Fact::Known(join_open_heads(b"feat\n"));
-    assert_eq!(heads, Fact::Known("feat|".to_string()));
-    assert_eq!(decide_remote("feat", &heads, || Fact::Known(true)), Verdict::Delete);
+fn the_head_of_an_open_pull_request_is_kept_and_the_merge_test_is_not_asked() {
+    let heads = open_heads(b"feat\n");
+    assert_eq!(decide_remote("feat", &heads, never), Verdict::KeepOpenPr);
 }
 
 #[test]
-fn f5_two_open_heads_keep_neither_branch() {
-    let heads = Fact::Known(join_open_heads(b"a\nb\n"));
-    assert_eq!(decide_remote("a", &heads, || Fact::Known(true)), Verdict::Delete);
-    assert_eq!(decide_remote("b", &heads, || Fact::Known(true)), Verdict::Delete);
+fn every_open_head_is_kept_not_only_a_single_one() {
+    let heads = open_heads(b"a\nb\n");
+    assert_eq!(decide_remote("a", &heads, never), Verdict::KeepOpenPr);
+    assert_eq!(decide_remote("b", &heads, never), Verdict::KeepOpenPr);
 }
 
 #[test]
-fn f5_only_a_branch_named_exactly_like_the_joined_heads_is_kept() {
-    assert!(open_pr_guard_fires("a|b|", "a|b|"));
-    assert!(!open_pr_guard_fires("a", "a|b|"));
-    assert!(!open_pr_guard_fires("a|b", "a|b|"));
-    let heads = Fact::Known("a|b|".to_string());
-    assert_eq!(decide_remote("a|b|", &heads, never), Verdict::KeepOpenPr);
+fn only_a_whole_head_name_keeps_a_branch() {
+    let heads = open_heads(b"feat/a\n");
+    for name in ["feat", "a", "feat/a2", "xfeat/a"] {
+        assert_eq!(decide_remote(name, &heads, || Fact::Known(true)), Verdict::Delete, "{name}");
+    }
 }
 
 #[test]
-fn an_empty_list_of_open_heads_never_keeps_a_branch() {
-    assert!(!open_pr_guard_fires("", ""));
-    assert!(!open_pr_guard_fires("main", ""));
-}
-
-#[test]
-fn open_heads_are_the_listing_with_every_newline_turned_into_a_pipe() {
-    assert_eq!(join_open_heads(b"a\nb\n"), "a|b|");
-    assert_eq!(join_open_heads(b"a"), "a");
-    assert_eq!(join_open_heads(b""), "");
-    assert_eq!(join_open_heads(b"\n\n"), "||");
-    assert_eq!(join_open_heads(b"a\0b\n"), "ab|");
-}
-
-#[test]
-fn a_gh_that_could_not_be_started_reads_as_no_open_pull_requests_and_the_branch_is_still_deleted() {
-    // Fail open, pinned and listed under "Found, not fixed": the bash sends gh's
-    // errors to /dev/null and goes on with an empty list.
-    let heads: Fact<String> = Fact::Unreadable("gh: command not found".into());
-    assert_eq!(decide_remote("feat", &heads, || Fact::Known(true)), Verdict::Delete);
+fn open_heads_are_the_listing_s_lines_and_an_empty_listing_is_no_head() {
+    assert_eq!(open_heads(b"a\nb\n"), ["a", "b"]);
+    assert_eq!(open_heads(b"a"), ["a"]);
+    assert!(open_heads(b"").is_empty());
+    assert!(open_heads(b"\n\n").is_empty());
+    assert_eq!(open_heads(b"a\0b\n"), ["ab"]);
 }
 
 #[test]
 fn main_master_and_head_are_never_candidates_and_the_merge_test_is_not_asked() {
-    let heads = Fact::Known(String::new());
+    let heads = Vec::new();
     for name in ["main", "master", "HEAD"] {
         assert_eq!(decide_remote(name, &heads, never), Verdict::Skip, "{name}");
     }
@@ -101,7 +86,7 @@ fn main_master_and_head_are_never_candidates_and_the_merge_test_is_not_asked() {
 
 #[test]
 fn only_a_known_merged_branch_is_deleted() {
-    let heads = Fact::Known(String::new());
+    let heads = Vec::new();
     assert_eq!(decide_remote("f", &heads, || Fact::Known(true)), Verdict::Delete);
     assert_eq!(decide_remote("f", &heads, || Fact::Known(false)), Verdict::Skip);
     assert_eq!(decide_remote("f", &heads, || Fact::Absent), Verdict::Skip);
@@ -121,11 +106,18 @@ fn only_a_first_argument_equal_to_dry_run_is_a_dry_run() {
 
 // ---- the command ---------------------------------------------------------------------------
 
-/// A repository with two merged remote branches, one unmerged, and two local ones.
+/// A repository with two merged remote branches, one unmerged, and two local ones,
+/// and no open pull request.
 fn scripted() -> Rig {
+    scripted_listing(Ok(output(0, "", "")))
+}
+
+/// The same, with `listing` as the answer to `gh pr list`. The fake takes the first
+/// rule that matches a call, so the answer cannot be replaced afterwards.
+fn scripted_listing(listing: Result<mx_ports::ProcOutput, mx_ports::ProcError>) -> Rig {
     let rig = Rig::new();
     rig.ok(FETCH, "");
-    rig.ok(LIST, "");
+    rig.proc.script(LIST, mx_ports::Script::always(listing));
     rig.ok(REMOTE_REFS, "main\nHEAD\nmerged-a\nopen-b\nmerged-c\n");
     rig.ok(&["git", "merge-base", "--is-ancestor", "origin/merged-a", "origin/main"], "");
     rig.reply(&["git", "merge-base", "--is-ancestor", "origin/open-b", "origin/main"], 1, "", "");
@@ -304,16 +296,110 @@ fn the_post_off_line_is_printed_before_the_repository_is_looked_for() {
     assert_eq!(got.code, 1);
 }
 
+/// The run stopped at the listing: no branch was read, deleted or pruned.
+fn assert_stopped_at_the_listing(rig: &Rig) {
+    let argvs = rig.argvs();
+    assert_eq!(argvs.len(), 2, "fetch and gh, nothing else: {argvs:?}");
+}
+
 #[test]
-fn a_gh_that_fails_is_ignored_and_prints_nothing_and_the_listing_goes_on() {
+fn a_gh_that_fails_stops_the_run_with_its_own_error_before_anything_is_deleted() {
     let scratch = Scratch::new("prune-ghfail");
-    let rig = scripted();
-    rig.proc.script(LIST, mx_ports::Script::always(Ok(output(1, "", "gh: boom\n"))));
+    let rig = scripted_listing(Ok(output(1, "merged-a\n", "gh: boom\n")));
     let got = rig.run(&[], |ctx| {
-        cmd_prune(ctx, &settings(&scratch.0, "on"), &args(&["--dry-run"])).unwrap()
+        cmd_prune(ctx, &settings(&scratch.0, "on"), &args(&[])).expect_err("must stop").0
     });
-    assert_eq!(got.err, "");
-    assert!(got.out.contains("    would delete merged-a"));
+    assert_eq!(got.code, 1);
+    assert_eq!(got.out, "");
+    assert_eq!(
+        got.err,
+        "gh: boom\nmaintainer-repo: could not list the open pull requests, so nothing was deleted\n"
+    );
+    assert_stopped_at_the_listing(&rig);
+}
+
+#[test]
+fn a_gh_that_could_not_be_started_stops_the_run_before_anything_is_deleted() {
+    let scratch = Scratch::new("prune-nogh");
+    let rig = scripted_listing(Err(mx_ports::ProcError::NotFound { program: "gh".into() }));
+    let got = rig.run(&[], |ctx| {
+        cmd_prune(ctx, &settings(&scratch.0, "on"), &args(&[])).expect_err("must stop").0
+    });
+    assert_eq!(got.code, 1);
+    assert_eq!(
+        got.err,
+        "/tree/bin/maintainer-repo: line 37: gh: command not found\nmaintainer-repo: could not list the open pull requests, so nothing was deleted\n"
+    );
+    assert_stopped_at_the_listing(&rig);
+}
+
+#[test]
+fn a_listing_that_fills_the_limit_stops_the_run_and_one_row_fewer_does_not() {
+    let scratch = Scratch::new("prune-full");
+    for (limit, stops) in [("2", true), ("3", false)] {
+        let rig = scripted();
+        let list: Vec<&str> =
+            LIST.iter().map(|word| if *word == "1000" { limit } else { *word }).collect();
+        rig.ok(&list, "open-b\nelsewhere\n");
+        let settings = settings_with(&scratch.0, "/state", "on", &[("GH_LIST_LIMIT", limit)]);
+        let got = rig.run(&[], |ctx| {
+            cmd_prune(ctx, &settings, &args(&["--dry-run"])).unwrap_or_else(|stop| stop.0)
+        });
+        if stops {
+            assert_eq!(
+                got.err,
+                "maintainer-repo: gh listed 2 open pull requests, so the list may be cut off and nothing was deleted. Raise MAINTAINER_GH_LIST_LIMIT.\n"
+            );
+            assert_eq!(got.out, "");
+            assert_stopped_at_the_listing(&rig);
+        } else {
+            assert_eq!(got.err, "");
+            assert!(got.out.contains("  keep   open-b (open PR)\n"), "{}", got.out);
+        }
+    }
+}
+
+#[test]
+fn a_limit_that_is_no_integer_stops_the_run_as_the_bash_s_test_does() {
+    let scratch = Scratch::new("prune-badlimit");
+    let rig = scripted();
+    let list: Vec<&str> =
+        LIST.iter().map(|word| if *word == "1000" { "1OOO" } else { *word }).collect();
+    rig.ok(&list, "");
+    let settings = settings_with(&scratch.0, "/state", "on", &[("GH_LIST_LIMIT", "1OOO")]);
+    let got = rig.run(&[], |ctx| cmd_prune(ctx, &settings, &args(&[])).expect_err("must stop").0);
+    assert_eq!(got.code, 1);
+    assert!(
+        got.err.starts_with(
+            "/tree/bin/maintainer-repo: line 39: [: 1OOO: integer expression expected\n"
+        ),
+        "{}",
+        got.err
+    );
+    assert_stopped_at_the_listing(&rig);
+}
+
+#[test]
+fn a_real_run_leaves_the_remote_branch_of_an_open_pull_request() {
+    let scratch = Scratch::new("prune-keep");
+    let rig = scripted_listing(Ok(output(0, "merged-a\n", "")));
+    rig.ok(&["git", "push", "-q", "origin", "--delete", "merged-c"], "");
+    rig.ok(&["git", "branch", "-D", "merged-a"], "");
+    rig.ok(&["git", "worktree", "prune"], "");
+    rig.ok(&["git", "remote", "prune", "origin"], "");
+    let got = rig.run(&[], |ctx| cmd_prune(ctx, &settings(&scratch.0, "on"), &args(&[])).unwrap());
+    assert_eq!(
+        got.out_lines()[..3],
+        [
+            "  remote branches merged into main:",
+            "    keep   merged-a (open PR)",
+            "    deleted merged-c"
+        ]
+    );
+    assert_eq!(
+        rig.calls_starting(&["git", "push"]),
+        [["git", "push", "-q", "origin", "--delete", "merged-c"]]
+    );
 }
 
 #[test]

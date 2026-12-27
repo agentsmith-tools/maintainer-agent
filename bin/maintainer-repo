@@ -32,17 +32,17 @@ cmd_prune() {
     cd "$REPO_PATH" || die "no repo at $REPO_PATH"
     git fetch -q --prune origin || die "fetch failed"
 
-    # Never touch a branch that still has an open pull request. A branch can be
-    # merged into main and still be the head of a second, open PR.
-    local open_heads
-    open_heads="$(gh pr list --repo "$REPO_SLUG" --state open --json headRefName --jq '.[].headRefName' 2>/dev/null | tr '\n' '|')"
-
+    # Never touch the head of an open pull request. A listing that fails or may be cut off stops here.
+    local open_heads; local -a heads=()
+    open_heads="$(gh pr list --repo "$REPO_SLUG" --state open --limit "$GH_LIST_LIMIT" --json headRefName --jq '.[].headRefName')" || die "could not list the open pull requests, so nothing was deleted"
+    [ -z "$open_heads" ] || mapfile -t heads <<<"$open_heads"
+    [ "${#heads[@]}" -lt "$GH_LIST_LIMIT" ] || die "gh listed $GH_LIST_LIMIT open pull requests, so the list may be cut off and nothing was deleted. Raise MAINTAINER_GH_LIST_LIMIT."
     say "remote branches merged into main:"
     local n=0
     while read -r br; do
         [ -z "$br" ] && continue
         case "$br" in main|master|HEAD) continue ;; esac
-        [ -n "$open_heads" ] && grep -qx -F -- "$br" <<<"$open_heads" && { say "  keep   $br (open PR)"; continue; }
+        case $'\n'"$open_heads"$'\n' in *$'\n'"$br"$'\n'*) say "  keep   $br (open PR)"; continue ;; esac
         # Merged means: its tip is an ancestor of origin/main.
         if git merge-base --is-ancestor "origin/$br" origin/main 2>/dev/null; then
             n=$((n+1))

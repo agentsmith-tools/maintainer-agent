@@ -20,6 +20,11 @@ middle digit.
 - **`claims` no longer asks for a check-in on a hold whose holder has an open pull request for it (#431).** It read
   only the age of the holder's last comment, so #251 read as stale with PR #391 waiting on a review. It now
   prints `active; working in PR #N`, and `stale` skips the same hold as before.
+- **`maintainer-repo prune` could delete the branch of an open pull request (#191).** It compared each branch with
+  all the open heads joined into one line, so the check never matched. It also dropped `gh`'s error, read a failed
+  listing as no open pull request, and asked for `gh`'s default 30 rows. It now keeps every head `gh` lists, asks for
+  `GH_LIST_LIMIT` rows, and stops before deleting anything when the listing fails or fills the limit, with `gh`'s
+  error on screen.
 
 ## [0.14.5] - 2026-12-27
 

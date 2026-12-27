@@ -173,6 +173,8 @@ fn a_deployed_profile_supplies_the_repository_and_exports_its_five_names_to_ever
             "o/r",
             "--state",
             "open",
+            "--limit",
+            "1000",
             "--json",
             "headRefName",
             "--jq",

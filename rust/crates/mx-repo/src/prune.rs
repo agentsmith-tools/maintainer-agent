@@ -7,23 +7,20 @@
 //! the local branches with `git branch -D`, and on a real run `git worktree
 //! prune` and `git remote prune origin`.
 //!
+//! # The open-pull-request guard
+//!
+//! A remote branch that is the head of an open pull request is kept, merged or
+//! not ([`decide_remote`]). `gh pr list` is asked for `GH_LIST_LIMIT` rows. A
+//! listing that fails, or that fills the limit and so may be cut off, ends the
+//! run before any branch is deleted, on a dry run too.
+//!
 //! # Kept as the bash has it
 //!
-//! - **F5.** The open-pull-request guard never fires. The bash joins the open
-//!   heads with `|` and asks `grep -qx` for a line equal to the branch, so a
-//!   branch matches only when its whole name is the joined string. [`decide_remote`]
-//!   keeps that test, and a pull request's own head is listed as deletable.
-//!   Output change proposed in the pull request that added this crate: fix the
-//!   test (split the heads, compare each) and print `keep` lines.
 //! - **Dry runs exit 1.** The last command of the bash function is
 //!   `[ "$dry" = 0 ] && { ... }`, so a dry run (or `POST=off`) ends with that
 //!   test's status.
 //! - Only a *first* argument equal to `--dry-run` is a dry run. `--dryrun` and
 //!   `--verbose --dry-run` delete for real.
-//! - A failed `gh pr list` reads as "no open pull requests" and `prune` goes on
-//!   to delete. That is fail-open, listed under "Found, not fixed" in the pull
-//!   request: with the guard dead it changes nothing today, and it matters the
-//!   day F5 is fixed.
 //! - A merged local branch that is checked out cannot be deleted. `git branch
 //!   -D` fails, nothing is printed, and the section does not say `none`.
 //! - `git branch -D`, not `-d`: a branch merged into `origin/main` is deleted
@@ -31,13 +28,12 @@
 //!
 //! # Found, not fixed
 //!
-//! `git push -q origin --delete BRANCH` deletes a remote branch on the strength
-//! of an ancestry test against `origin/main` alone. There is no check that the
-//! branch has no open pull request (F5), no confirmation, and `POST=off` is the
-//! only brake. The plan lists F5; the rest is preserved.
+//! The guard looks at the head of each open pull request and not at its base. A
+//! merged branch that another open pull request targets is still deleted. There
+//! is no confirmation, and `POST=off` is the only brake.
 
-use crate::ctx::{Call, Ctx, R};
-use crate::shellish::{cmd_subst, lines, read_trim};
+use crate::ctx::{Call, Ctx, R, Stop};
+use crate::shellish::{cmd_subst, decimal_integer, lines, read_trim};
 use crate::{Settings, enter_repo};
 use mx_core::Fact;
 use std::ffi::OsString;
@@ -48,14 +44,14 @@ pub fn is_dry_run(args: &[OsString]) -> bool {
     args.first().is_some_and(|arg| arg == "--dry-run")
 }
 
-/// The open pull requests' head names as the bash holds them: the output of
-/// `gh pr list` with every newline turned into `|` (`tr '\n' '|'`), then
-/// `$(...)`.
+/// The head names `gh pr list` printed, one per line, as `mapfile -t` reads the
+/// bash's `$(...)`: an empty listing is no name at all.
 #[must_use]
-pub fn join_open_heads(gh_output: &[u8]) -> String {
-    let joined: Vec<u8> =
-        gh_output.iter().map(|byte| if *byte == b'\n' { b'|' } else { *byte }).collect();
-    String::from_utf8_lossy(&cmd_subst(&joined)).into_owned()
+pub fn open_heads(gh_output: &[u8]) -> Vec<String> {
+    lines(&cmd_subst(gh_output))
+        .iter()
+        .map(|line| String::from_utf8_lossy(line).into_owned())
+        .collect()
 }
 
 /// What one remote branch asks for.
@@ -76,34 +72,21 @@ pub fn is_protected(name: &str, remote: bool) -> bool {
     matches!(name, "main" | "master") || (remote && name == "HEAD")
 }
 
-/// F5: the bash's open-pull-request test. `grep -qx -F -- "$br" <<<"$open_heads"`
-/// is true when a whole line of the joined string equals the branch, and the
-/// joined string is one line, so only a branch named like the whole string
-/// matches. Pinned: see the plan's decision F5.
-#[must_use]
-pub fn open_pr_guard_fires(branch: &str, open_heads: &str) -> bool {
-    !open_heads.is_empty() && branch == open_heads
-}
-
 /// Decides one remote branch.
 ///
-/// `open_heads` is what `gh pr list` printed. An `Unreadable` one (`gh` could
-/// not be started) is read as no open pull requests, as the bash reads it
-/// (fail-open, pinned). `merged` is asked only when the name passes the two
-/// tests that come first, as the bash runs `git merge-base` only then. Its
-/// answer is a fact: `Known(true)` for status 0, `Known(false)` for 1, and
-/// `Unreadable` for any other status. Only a known `true` deletes.
+/// A branch named in `open_heads` is kept. `merged` is asked only when the name
+/// passes the two tests that come first, as the bash runs `git merge-base` only
+/// then. Its answer is a fact: `Known(true)` for status 0, `Known(false)` for 1,
+/// and `Unreadable` for any other status. Only a known `true` deletes.
 pub fn decide_remote(
     branch: &str,
-    open_heads: &Fact<String>,
+    open_heads: &[String],
     merged: impl FnOnce() -> Fact<bool>,
 ) -> Verdict {
     if is_protected(branch, true) {
         return Verdict::Skip;
     }
-    if let Fact::Known(heads) = open_heads
-        && open_pr_guard_fires(branch, heads)
-    {
+    if open_heads.iter().any(|head| head == branch) {
         return Verdict::KeepOpenPr;
     }
     delete_if_merged(&merged())
@@ -159,6 +142,54 @@ fn names(ctx: &mut Ctx<'_>, stdout: &[u8]) -> R<Vec<String>> {
     Ok(found)
 }
 
+/// The heads of the open pull requests, or the end of the run when the listing
+/// cannot be trusted. `gh`'s own error goes through to standard error.
+fn list_open_heads(ctx: &mut Ctx<'_>, settings: &Settings) -> R<Vec<String>> {
+    let Some(limit) = settings.tunable(&ctx.vars, "GH_LIST_LIMIT") else {
+        // `$GH_LIST_LIMIT` under `set -u`.
+        let script = ctx.script_name();
+        ctx.put_err(format!("{script}: line 37: GH_LIST_LIMIT: unbound variable\n").as_bytes());
+        return Err(Stop(1));
+    };
+    let listing = ctx.exec(
+        &Call::new([
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            settings.slug.as_str(),
+            "--state",
+            "open",
+            "--limit",
+            limit.as_str(),
+            "--json",
+            "headRefName",
+            "--jq",
+            ".[].headRefName",
+        ])
+        .at(37),
+    );
+    ctx.show_err(&listing);
+    if !listing.ok() {
+        return Err(ctx.die("could not list the open pull requests, so nothing was deleted"));
+    }
+    let heads = open_heads(&listing.stdout);
+    let room = decimal_integer(&limit);
+    if room.is_none() {
+        // `[ N -lt B ]` with a `B` that is no integer says so and is false.
+        let script = ctx.script_name();
+        ctx.put_err(
+            format!("{script}: line 39: [: {limit}: integer expression expected\n").as_bytes(),
+        );
+    }
+    if !room.is_some_and(|room| i64::try_from(heads.len()).is_ok_and(|count| count < room)) {
+        return Err(ctx.die(&format!(
+            "gh listed {limit} open pull requests, so the list may be cut off and nothing was deleted. Raise MAINTAINER_GH_LIST_LIMIT."
+        )));
+    }
+    Ok(heads)
+}
+
 /// `maintainer-repo prune`.
 pub fn cmd_prune(ctx: &mut Ctx<'_>, settings: &Settings, args: &[OsString]) -> R<i32> {
     let mut dry = is_dry_run(args);
@@ -173,26 +204,7 @@ pub fn cmd_prune(ctx: &mut Ctx<'_>, settings: &Settings, args: &[OsString]) -> R
         return Err(ctx.die("fetch failed"));
     }
 
-    // gh's own errors go to /dev/null, and its status is not read.
-    let listing = ctx.exec(&Call::new([
-        "gh",
-        "pr",
-        "list",
-        "--repo",
-        settings.slug.as_str(),
-        "--state",
-        "open",
-        "--json",
-        "headRefName",
-        "--jq",
-        ".[].headRefName",
-    ]));
-    // Without `tr` the pipeline prints nothing and the list reads empty (decision P1H-16).
-    let open_heads = if ctx.missing_tool("tr", 38) {
-        Fact::Known(String::new())
-    } else {
-        listing.stdout_fact().map(|bytes| join_open_heads(&bytes))
-    };
+    let open_heads = list_open_heads(ctx, settings)?;
 
     ctx.say("remote branches merged into main:");
     let refs = ctx.git(&["for-each-ref", "--format=%(refname:strip=3)", "refs/remotes/origin"]);
@@ -200,19 +212,7 @@ pub fn cmd_prune(ctx: &mut Ctx<'_>, settings: &Settings, args: &[OsString]) -> R
     let remote = names(ctx, &refs.stdout)?;
     let mut deletable = 0_u32;
     for branch in &remote {
-        // `[ -n "$open_heads" ] && grep -qx ...` runs `grep` only for a branch that is
-        // not protected, and a host without it reads as "no match" (decision P1H-16).
-        let heads = match &open_heads {
-            Fact::Known(heads)
-                if !heads.is_empty()
-                    && !is_protected(branch, true)
-                    && ctx.missing_tool("grep", 45) =>
-            {
-                Fact::Known(String::new())
-            }
-            other => other.clone(),
-        };
-        match decide_remote(branch, &heads, || is_ancestor(ctx, &format!("origin/{branch}"))) {
+        match decide_remote(branch, &open_heads, || is_ancestor(ctx, &format!("origin/{branch}"))) {
             Verdict::Skip => {}
             Verdict::KeepOpenPr => ctx.say(&format!("  keep   {branch} (open PR)")),
             Verdict::Delete => {

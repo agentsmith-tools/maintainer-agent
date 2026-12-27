@@ -105,10 +105,12 @@ def prune_scenario(fx, rng):
         names.append("at-main")
     # open pull requests
     heads = [n for n in names if rng.random() < 0.4]
-    if len(heads) >= 2 and rng.random() < 0.3:
-        joined = "|".join(heads) + "|"
-        if joined not in names:
-            add_branch(fx, joined, "both-merged")  # F5: a branch named like the joined heads
+    if heads and rng.random() < 0.3:
+        longer = rng.choice(heads) + "-2"
+        if longer not in names:
+            add_branch(fx, longer, "both-merged")  # only a whole head name keeps a branch
+    if rng.random() < 0.15:
+        fx.env["MAINTAINER_GH_LIST_LIMIT"] = rng.choice(["1", "2", "3", "1OOO"])
     kind = rng.choice(["plain", "plain", "plain", "fails", "partial", "empty"])
     out = "\n".join(heads) + ("\n" if heads else "")
     if kind == "fails":
@@ -561,6 +563,10 @@ def notool_scenario(fx, rng):
     tool = rng.choice(MISSING_TOOLS)
     builder = rng.choice([prune_scenario, release_scenario, fixup_scenario, fixup_scenario, fixup_notice_scenario])
     args, env = builder(fx, rng)
+    if tool == "sed":
+        # lib/profile.sh lists the override names with sed, so this host gives bash no
+        # MAINTAINER_<KEY>. mx-profile applies them without it, so none is set here.
+        fx.env.pop("MAINTAINER_GH_LIST_LIMIT", None)
     path = fx.work / ("tools-no-" + tool)
     if path.exists():
         shutil.rmtree(path)

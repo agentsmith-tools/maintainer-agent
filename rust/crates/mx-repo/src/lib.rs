@@ -17,8 +17,7 @@
 //! its answer is read, and decides nothing the tool decides.
 //!
 //! Quirks of the bash program are kept, and each has a test whose name says so
-//! and whose comment names the decision: the plan's F5 (the open-pull-request
-//! guard of `prune` never fires) and the numbered P1H decisions of the pull
+//! and whose comment names the decision: the numbered P1H decisions of the pull
 //! request that added this crate. Where the bash does something risky that the
 //! plan does not list, the module docs say it under "Found, not fixed".
 //!
@@ -26,9 +25,8 @@
 //!
 //! A read that can fail is a [`mx_core::Fact`]: a `git merge-base` that could
 //! not run is `Unreadable`, and the decision functions in [`prune`] never turn
-//! that into "merged". Where the bash itself reads a failure as an empty answer
-//! (a failed `gh pr list`), the function takes the `Fact` and the module says
-//! what it does with `Unreadable`, so the choice is visible and tested.
+//! that into "merged". A `gh pr list` that fails ends `prune` before it deletes
+//! anything.
 
 pub mod cleanup;
 pub mod ctx;
