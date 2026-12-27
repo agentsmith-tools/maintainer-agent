@@ -141,17 +141,23 @@ fn merged_and_closed_pull_requests_are_listed_in_file_name_order_and_open_ones_a
 }
 
 #[test]
-fn a_pull_request_gh_cannot_look_up_is_skipped_and_a_non_numeric_name_is_never_asked() {
+fn a_pull_request_gh_cannot_look_up_is_unknown_and_a_non_numeric_name_is_never_asked() {
     let rig = audit_rig(&[]);
     rig.host.file(&format!("{ST}/receipts/15.json"), b"{}", false, 0);
     rig.host.file(&format!("{ST}/receipts/abc.json"), b"{}", false, 0);
-    rig.proc.on(
+    rig.proc.on_err(
         &["gh", "pr", "view", "15", "--repo", "o/r", "--json", "state", "--jq", ".state"],
         1,
         "",
+        "API rate limit exceeded\n",
     );
     let (o, _) = run_audit(&rig);
-    assert!(has_ok(&o.report, "no receipt outlives its pull request"));
+    assert!(has_warn(
+        &o.report,
+        "gh could not say whether these receipts' pull requests are open: 15",
+        "gh pr view <pr> --repo o/r shows why"
+    ));
+    assert!(!has_ok(&o.report, "no receipt outlives its pull request"));
     assert!(!rig.proc.tool_calls().iter().any(|c| c.contains("abc")));
 }
 

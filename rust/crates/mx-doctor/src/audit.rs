@@ -140,6 +140,7 @@ pub fn audit_trail(ctx: &Ctx<'_>, out: &mut Out) -> Result<(), Stop> {
 /// A receipt whose pull request already merged is not open, it is stale.
 fn receipts_check(ctx: &Ctx<'_>, out: &mut Out, st: &str) {
     let mut stale = String::new();
+    let mut unknown = String::new();
     for name in glob_names(ctx.host, &format!("{st}/receipts"), "", ".json") {
         if !ctx.host.stat(&format!("{st}/receipts/{name}")).exists() {
             continue;
@@ -156,6 +157,7 @@ fn receipts_check(ctx: &Ctx<'_>, out: &mut Out, st: &str) {
             )
             .filter(crate::ctx::Call::ok)
         else {
+            unknown = format!("{unknown} {pr}");
             continue;
         };
         let verdict = call.text();
@@ -163,12 +165,19 @@ fn receipts_check(ctx: &Ctx<'_>, out: &mut Out, st: &str) {
             stale = format!("{stale} {pr} ({verdict})");
         }
     }
-    if stale.is_empty() {
+    if stale.is_empty() && unknown.is_empty() {
         out.add(Item::ok("no receipt outlives its pull request"));
-    } else {
+    }
+    if !stale.is_empty() {
         out.add(Item::warn(
             format!("receipt(s) for an already merged pull request:{stale}"),
             format!("rm {st}/receipts/<pr>.json once you have checked the work really landed"),
+        ));
+    }
+    if !unknown.is_empty() {
+        out.add(Item::warn(
+            format!("gh could not say whether these receipts' pull requests are open:{unknown}"),
+            format!("gh pr view <pr> --repo {} shows why", ctx.settings.get("REPO_SLUG")),
         ));
     }
 }
