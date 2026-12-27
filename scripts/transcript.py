@@ -14,6 +14,11 @@ for a command that is not installed under that name. Whether the agent ran the
 real one and mistyped the report, or ran nothing at all, the trail could not
 say. A report is a claim; this file is the record.
 
+A Bash call whose tool_result says the permission wall refused it is written as
+`# DENIED $ ...`; it stayed in the record so it can be audited, but did not run.
+Multi-line commands indent their continuation lines, so a `$ ` inside a command
+cannot impersonate a second command entry.
+
 Defensive by construction. Any line that is not JSON, and any shape that is not
 recognised, is passed through verbatim: losing a run's output to a parser bug
 would be a worse failure than the one this fixes.
@@ -25,15 +30,55 @@ import pathlib
 import sys
 
 
-def summarise(block: dict) -> str:
+def _tool_result_text(result: dict) -> str:
+    content = result.get("content", "")
+    if isinstance(content, list):
+        content = " ".join(
+            str(part.get("text", "")) if isinstance(part, dict) else str(part)
+            for part in content)
+    return str(content)
+
+
+def is_denied_result(result: dict) -> bool:
+    """Did the permission wall refuse this call?
+
+    `is_error` alone also covers a command that ran and exited non-zero, so the
+    error text has to carry the wall's permission refusal. A shell's own
+    `ls: /root: Permission denied` is that command having run and failed, not
+    the wall refusing it before it ran.
+    """
+    if not result.get("is_error"):
+        return False
+    for raw in _tool_result_text(result).splitlines():
+        line = raw.strip()
+        if line.startswith("<tool_use_error>"):
+            line = line[len("<tool_use_error>"):].strip()
+        low = line.lower()
+        if "permission" not in low or "denied" not in low:
+            continue
+        head = low.split(":", 1)[0].strip()
+        if head in ("error", "permission", "tool_use_error"):
+            return True
+        if head and " " not in head and "permission" not in head:
+            continue
+        return True
+    return False
+
+
+def summarise(block: dict, denied: bool = False) -> str:
     name = block.get("name", "?")
     args = block.get("input", {}) or {}
+    mark = "# DENIED " if denied else ""
     if name == "Bash":
-        return f"$ {args.get('command', '').strip()}"
+        lines = str(args.get("command", "")).strip().splitlines() or [""]
+        rendered = [f"{mark}$ {lines[0]}"]
+        for line in lines[1:]:
+            rendered.append(f"{mark}  {line}")
+        return "\n".join(rendered)
     for key in ("file_path", "path", "pattern", "url", "prompt"):
         if key in args:
-            return f"{name}: {args[key]}"
-    return name
+            return f"{mark}{name}: {args[key]}"
+    return f"{mark}{name}"
 
 
 # What a run spent, recorded rather than estimated.
@@ -135,6 +180,26 @@ def main() -> None:
         raise SystemExit(__doc__)
     log = open(sys.argv[1], "a", buffering=1)
     cmds = open(sys.argv[2], "a", buffering=1)
+    # Tool calls are held until their result arrives, so a refusal is known
+    # before the line is written. The queue keeps invocation order even when
+    # parallel calls finish out of order.
+    pending = []
+    by_id = {}
+
+    def write_entry(entry):
+        cmds.write(summarise(entry["block"], bool(entry.get("denied"))) + "\n")
+
+    def flush_ready():
+        while pending and pending[0].get("resolved"):
+            write_entry(pending.pop(0))
+
+    def settle_result(result):
+        entry = by_id.get(result.get("tool_use_id"))
+        if entry is None or entry.get("resolved"):
+            return
+        entry["denied"] = is_denied_result(result)
+        entry["resolved"] = True
+
     for line in sys.stdin:
         line = line.rstrip("\n")
         if not line:
@@ -151,13 +216,33 @@ def main() -> None:
                     if block.get("type") == "text" and block.get("text", "").strip():
                         log.write(block["text"] + "\n")
                     elif block.get("type") == "tool_use":
-                        cmds.write(summarise(block) + "\n")
+                        tool_id = block.get("id")
+                        if not tool_id:
+                            # Older streams carry no id; there is nothing to
+                            # join, and dropping the call would lose the record.
+                            write_entry({"block": block})
+                            continue
+                        entry = {"block": block, "resolved": False, "denied": False}
+                        pending.append(entry)
+                        by_id[tool_id] = entry
+            elif kind == "tool_result":
+                settle_result(ev)
+                flush_ready()
+            elif kind == "user":
+                for block in ev.get("message", {}).get("content", []) or []:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        settle_result(block)
+                flush_ready()
             elif kind == "result":
                 log.write("\n=== result ===\n")
                 log.write(str(ev.get("result", "")) + "\n")
                 record_usage(ev, log)
         except Exception as exc:  # noqa: BLE001 - never lose output to a parse bug
             log.write(f"[transcript.py could not read an event: {exc}]\n{line}\n")
+    # A run that died before a result still attempted every pending call; an
+    # unresolved call is kept, but never claimed as denied.
+    while pending:
+        write_entry(pending.pop(0))
     log.close()
     cmds.close()
 

@@ -428,6 +428,18 @@ sys.exit(0 if d['is_error'] and d['cost_usd_estimate']==2.5 and d['subtype']=='e
     && ok "a failed run still records what it spent" \
     || bad "a run that errored was recorded as having spent nothing"
 
+echo "== a refused Bash call is marked, not recorded as having run =="
+# The transcript used to write every tool_use as `$ ...`, so a command the
+# permission wall refused audited clean, and a multi-line command could plant
+# `$ ` lines. tests/test_transcript.py pins the join and the audit side.
+tr_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_transcript.py" 2>&1)"; tr_rc=$?
+tr_ran="$(sed -n 's/^Ran \([0-9][0-9]*\) tests\? in .*/\1/p' <<<"$tr_out" | head -1)"
+if [ "$tr_rc" = 0 ] && [ "${tr_ran:-0}" -ge 11 ]; then
+    ok "refused calls, multi-line commands and audit claims hold over ${tr_ran} cases (tests/test_transcript.py)"
+else
+    bad "tests/test_transcript.py: exit $tr_rc, ${tr_ran:-no} cases ran: $(tail -3 <<<"$tr_out" | tr '\n' ' ' | cut -c1-240)"
+fi
+
 echo "== the digest reads THIS run's files, and says so when they are absent =="
 # Same shape as lessons.md 30, for the third time: the first version took the
 # newest *.commands in the directory and printed another run's command count
