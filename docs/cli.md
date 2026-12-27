@@ -69,6 +69,7 @@ and refuse when they cannot ask. `update` and `merge` also take the repository-w
 |---|---|
 | `maintainer-repo prune [--dry-run]` | delete branches merged into main, local and remote. Never a branch with an open PR |
 | `maintainer-repo fixup <pr> [--dry-run]` | finish a stalled pull request's mechanical items on the contributor's own branch. The first call posts one heads-up and pushes nothing; once `FIXUP_NOTICE_DAYS` have passed with the author still silent, the next call works in a scratch clone with no hook run, rebases (a conflict aborts everything) or applies the patch the run wrote, commits as the maintainer with a `Co-authored-by` trailer for the author, pushes (`--force-with-lease` against the checked head when it rewrites) and reads the head back from GitHub before it says it worked. `--dry-run` and `POST=off` print the plan and the diff. Never resolves a conflict, edits `.github/`, touches a claim label, approves or merges |
+| `maintainer-repo release-plan [--bump patch\|minor\|major --reason TEXT]` | one JSON document: whether a release is `none`, `due` or `mandatory`, the next version, the bump and the entries behind it, read from `origin/main`. Exit 1 when anything cannot be read, 64 for a wrong command line. It writes nothing and cuts nothing. See [Releases](release.md#the-release-plan) |
 | `maintainer-repo release-check` | whether a release is owed and which digit moves, read from the CHANGELOG. See [Releases](release.md) |
 
 ## `maintainer-doctor`

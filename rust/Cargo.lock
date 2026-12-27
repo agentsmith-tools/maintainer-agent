@@ -231,6 +231,7 @@ dependencies = [
  "mx-core",
  "mx-ports",
  "mx-profile",
+ "serde_json",
  "signal-hook",
 ]
 

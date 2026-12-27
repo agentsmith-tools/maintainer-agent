@@ -1,4 +1,4 @@
-//! The `maintainer-repo` binary: `prune`, `release-check` and `fixup`.
+//! The `maintainer-repo` binary: `prune`, `release-check`, `release-plan` and `fixup`.
 //!
 //! This file reads the environment and the command line, builds the real process
 //! adapter, and hands everything to [`mx_repo::run`]. It holds no logic.

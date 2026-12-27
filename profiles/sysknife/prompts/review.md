@@ -281,6 +281,8 @@ than waiting for someone to feel like doing them.
    copy is still affected. **You never cut it.** crates.io and npm versions can
    never be replaced, so the tag is a human decision, and `gh release` is denied.
 
+   Also run `maintainer-repo release-plan` and copy its JSON, or its error, into the report. Cut nothing on it.
+
 Both commands push or read on your behalf through a narrow path, the same way
 `maintainer-merge` does. `git push` stays denied to you directly; what you are
 allowed is the audited script, not the verb.

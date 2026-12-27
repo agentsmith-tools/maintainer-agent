@@ -4,7 +4,7 @@ A Cargo workspace for the programs that replace magent's shell scripts, and the 
 
 - `crates/mx-core`: `Fact<T>`, `Refusal`, `NonEmpty<T>`. No I/O.
 - `crates/mx-ports`: the `Gh`, `Git`, `Containers`, `Clock`, `Fs`, `Proc` and `Pipe` traits, an in-memory fake for each, and the two real adapters: `RealProc` (a short program whose output the caller reads) and `RealPipe` (a program or a pipeline whose streams go to files, in process groups of their own under one deadline).
-- `crates/mx-repo`: `bin/maintainer-repo` (`prune`, `release-check`, `fixup`) as a library and a binary named `maintainer-repo`. `tests/differential.sh` runs the bash program and the Rust binary on generated scenarios and compares everything they print, call and write; `tests/mutants.py` is the mutation proof.
+- `crates/mx-repo`: `bin/maintainer-repo` (`prune`, `release-check`, `release-plan`, `fixup`) as a library and a binary named `maintainer-repo`. `tests/differential.sh` runs the bash program and the Rust binary on generated scenarios and compares everything they print, call and write; `tests/mutants.py` is the mutation proof.
 
 - `crates/mx-run`: `lib/run.sh` as a library and a binary named `run`, which replaces `lib/run.sh` in an assembled tree. The cadence gate, the identity verdicts, the toast text and the prompt are pure modules; `pass` is the lifecycle, step for step. It calls the Python helper `maintainer` through the `Proc` port exactly as the bash does.
 

@@ -80,3 +80,55 @@ has, and a break read as a patch would reach everyone pinned to the series.
 An empty Unreleased section is reported too, with the newest version heading,
 because it usually means the section was already promoted. With `changelog.d/` in the
 tree the section is empty only when the counted fragments add nothing either.
+
+## The release plan
+
+`maintainer-repo release-plan` turns the same facts into a decision. It fetches, reads
+`CHANGELOG.md`, `changelog.d/` and the tags from `origin/main`, asks GitHub about the pull
+requests involved, and prints one JSON document with `decision`, `next_version`, `bump`,
+`bump_source`, `last_tag`, `reasons` and `entries`. It writes nothing and cuts nothing.
+
+| decision | when |
+|---|---|
+| `mandatory` | a `Security` entry that a maintainer brought in is unreleased, or a pull request labelled `security` merged since the last tag. The cadence does not apply |
+| `due` | at least `RELEASE_MIN_ENTRIES` entries are unreleased and the last tag is old enough |
+| `none` | otherwise. A `none:` fragment is not an entry |
+
+A `Security` entry counts towards `mandatory` only when every line of it, and its `###`
+heading, came through a merged pull request whose author has the `admin` or `maintain` role. A
+contributor's entry, a bot's, or a commit with no pull request still counts towards `due`, and
+`reasons` says why it did not force the release. A `security` label always forces it.
+
+The minimum age is `RELEASE_GAP_PERCENT` of the median of the last ten gaps between release
+tags, and at least one day. A profile can set `RELEASE_MIN_DAYS` with
+`RELEASE_MIN_DAYS_REASON` instead, and has to when there are fewer than five release tags.
+
+| entry | 0.x | 1.0 and later |
+|---|---|---|
+| marked breaking | minor | major |
+| `Added` | minor | minor |
+| `Changed` | minor | patch |
+| anything else | patch | patch |
+
+An entry is marked breaking when it sits under `### Removed` or a heading that says
+"breaking", or when its text holds `BREAKING`, `**Breaking` or `**Potentially breaking`.
+`RELEASE_BUMP_RULE` in `profile.env` replaces single rows.
+
+`bump_source` is `rule` for the table above. A model that has read the diff can pass its own
+level with `--bump` and a `--reason`, and `bump_source` is then `model`. The level can sit
+below the table's (a `Changed` entry released as a patch), but never below what an entry marked
+breaking needs.
+
+The verb refuses with exit 1, and never answers `none`, when:
+
+- a read fails: the fetch, the tag list (a warning counts), the changelog, a pull request, a
+  permission or the `security` label, which it does not create;
+- the changelog has no single `## [Unreleased]` heading, a `###` section it does not know, or
+  text under no section, or a fragment has an unknown first line or no entry;
+- `CHANGELOG.md` already has a version section above every tag (a release in progress);
+- the bump would be major in a 0.x repository.
+
+`next_version` is one step above the highest release tag in the repository, on `main` or not.
+Both `bin/maintainer-repo` and the Rust program are held to
+`rust/crates/mx-repo/tests/release_plan_cases.json`.
+

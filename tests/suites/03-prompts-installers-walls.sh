@@ -700,7 +700,7 @@ table = [ln.split() for ln in os.environ["CLI_TABLE"].splitlines()]
 internal = {v for v, i in table if i == "1"}
 cmds = {v for v, _ in table}
 for f, pat in (("bin/maintainer-merge", r'^\s+(receipt|verify|merge|update|show)\)'),
-               ("bin/maintainer-repo", r'^\s+(prune|release-check)\)')):
+               ("bin/maintainer-repo", r'^\s+(prune|release-check|release-plan)\)')):
     tool = f.split("/")[-1]
     for m in re.findall(pat, (root / f).read_text(), re.M):
         cmds.add(f"{tool} {m}")

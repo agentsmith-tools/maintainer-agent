@@ -12,7 +12,7 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib-dr.sh"
 dr_init
 
-USAGE='usage: maintainer-repo {prune [--dry-run]|release-check|fixup <pr> [--dry-run]}'
+USAGE='usage: maintainer-repo {prune [--dry-run]|release-check|release-plan [--bump LEVEL --reason TEXT]|fixup <pr> [--dry-run]}'
 PR_LIST_ARGV="$(cz_argv pr list --repo o/r --state open --json headRefName --jq '.[].headRefName')"
 REMOTE_HDR="  remote branches merged into main:"
 LOCAL_HDR="  local branches fully merged into main:"

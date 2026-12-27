@@ -184,6 +184,7 @@ case "${1:-} ${2:-}" in
     "auth switch") key=auth-switch ;;
     "api user")    key=api-user ;;
     "api users/"*) key=api-author ;;
+    "api repos/"*) key="api-$(printf '%s' "$2" | tr '/' '_')" ;;
     "pr list")     key=pr-list ;;
     "pr view")     key=pr-view ;;
     "pr comment")  key=pr-comment
@@ -215,6 +216,11 @@ exit "$rc"
 _log git "$@"
 # A clone that takes three seconds and fails: the signal scenarios send their signal while it runs.
 case " $* " in *" clone "*) if [ -e "''' + str(case / "ans" / "git.slow-clone") + r'''" ]; then sleep 3; exit 1; fi ;; esac
+# release-plan: a tag listing that fails, and one that warns about a broken ref and exits 0.
+if [ "${1:-}" = for-each-ref ]; then
+    [ -e "''' + str(case / "ans" / "git.fail-for-each-ref.out") + r'''" ] && { echo "fatal: stub failure" >&2; exit 128; }
+    [ -e "''' + str(case / "ans" / "git.warn-for-each-ref.out") + r'''" ] && echo "warning: ignoring broken ref refs/tags/v9.0.0" >&2
+fi
 exec ''' + realgit + r''' "$@"
 '''
     for name, text in (("gh", gh), ("git", git)):
@@ -593,6 +599,10 @@ FIELDS = ("rc", "stdout", "stderr", "calls", "state")
 # What the corpus has to reach on the bash side, as (label, field, marker). A full run in
 # which one of these never happens proves nothing about that path, so it fails.
 COVERAGE = [
+    ("release-plan: none", "stdout", '"decision": "none"'),
+    ("release-plan: due", "stdout", '"decision": "due"'),
+    ("release-plan: mandatory", "stdout", '"decision": "mandatory"'),
+    ("release-plan: a refusal", "stderr", "maintainer-repo: release-plan:"),
     ("prune: a remote branch deleted", "calls", "git push -q origin --delete"),
     ("prune: a local branch deleted", "calls", "git branch -D"),
     ("prune: a protected delete", "stdout", "could not delete"),
@@ -651,7 +661,8 @@ def main():
     tree_bash, tree_rust = build_trees(work, root, rust_bin)
     trees = (tree_bash, tree_rust)
     fx = Fx(work, realgit)
-    counts = {"prune": 150, "release": 110, "fixup": 140, "usage": 18, "profile": 24, "notag": 6, "notice": 20, "notool": 160, "unsetvar": 80}
+    counts = {"prune": 150, "release": 110, "fixup": 140, "usage": 18, "profile": 24, "notag": 6, "notice": 20, "notool": 160, "unsetvar": 80,
+              "plan": len(__import__("release_plan_fixture").CASES)}
     scenarios = [(n, b, None) for n, b in sc.all_scenarios(counts)]
     scenarios += [(n, b, c) for n, b, c in PINNED]
     wanted = [w for w in only.split(",") if w]

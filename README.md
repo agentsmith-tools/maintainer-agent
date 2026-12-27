@@ -548,6 +548,7 @@ intentions.
 ```sh
 maintainer-repo prune --dry-run   # branches merged into main, local and remote
 maintainer-repo release-check     # is a release owed, and which digit moves
+maintainer-repo release-plan      # the same as a JSON decision, with the next version
 ```
 
 Both are in the `review` prompt, so they run every pass rather than when someone

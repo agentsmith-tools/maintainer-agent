@@ -1139,3 +1139,10 @@ settle_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_settle_args.py"
 [ "$settle_rc" = 0 ] && grep -q '^Ran 2 tests' <<<"$settle_out" \
     && ok "settle --dry-run posts nothing and --help is refused (2 cases)" \
     || bad "settle argument cases failed (rc=$settle_rc, tests/test_settle_args.py): $(printf '%s' "$settle_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
+echo "== release-plan answers the shared table =="
+# Only this line runs tests/test_release_plan.py. The count is asserted because a file that selects no test also exits 0.
+plan_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_release_plan.py" 2>&1)"; plan_rc=$?
+[ "$plan_rc" = 0 ] && grep -q '^Ran 2 tests' <<<"$plan_out" \
+    && ok "release-plan answers every case of release_plan_cases.json and refuses a wrong command line (2 tests)" \
+    || bad "release-plan cases failed (rc=$plan_rc, tests/test_release_plan.py): $(printf '%s' "$plan_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
+

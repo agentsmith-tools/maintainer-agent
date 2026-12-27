@@ -1,7 +1,7 @@
 [package]
 name = "mx-repo"
 version = "0.1.0"
-description = "maintainer-repo in Rust: prune, release-check and fixup, with the oracle that proves them equal to bin/maintainer-repo"
+description = "maintainer-repo in Rust: prune, release-check, release-plan and fixup, with the oracle that proves them equal to bin/maintainer-repo"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -19,6 +19,7 @@ path = "src/main.rs"
 mx-core.workspace = true
 mx-ports.workspace = true
 mx-profile.workspace = true
+serde_json.workspace = true
 signal-hook.workspace = true
 
 [lints]

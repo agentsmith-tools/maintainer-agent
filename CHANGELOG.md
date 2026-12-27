@@ -10,6 +10,13 @@ middle digit.
 
 ## [Unreleased]
 
+### Added
+
+- **`maintainer-repo release-plan` prints whether to release, and which version (#339).** The answer is JSON:
+  `none`, `due` or `mandatory`, the next version, the bump and the entries behind them. `release-check` only counted
+  entries, so every release waited for a person to read them. It refuses rather than answering `none` when it cannot
+  read the tags, the changelog or a pull request, and it cuts nothing.
+
 ### Changed
 
 - **`CLAIM_STALE_DAYS` is gone; `claims` reads `STALE_HOLD_DAYS` (#431).** With 7 days for one and 9 for the other,

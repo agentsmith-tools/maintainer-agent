@@ -1,0 +1,1604 @@
+[
+ {
+  "name": "nothing unreleased",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "none",
+   "next_version": null,
+   "bump": null
+  }
+ },
+ {
+  "name": "only none fragments",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "",
+  "fragments": {
+   "a.md": "Changed\n\nnone: an internal rename",
+   "b.md": "Fixed\n\nnone: a test",
+   "README.md": "page"
+  },
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "none",
+   "next_version": null,
+   "bump": null
+  }
+ },
+ {
+  "name": "one fixed",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.4.1",
+   "bump": "patch"
+  }
+ },
+ {
+  "name": "one added",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Added\n\n- a new flag",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.5.0",
+   "bump": "minor"
+  }
+ },
+ {
+  "name": "one added fragment",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "",
+  "fragments": {
+   "a.md": "Added\n\n- **A new flag.** ({pr}) It does a thing."
+  },
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.5.0",
+   "bump": "minor"
+  }
+ },
+ {
+  "name": "one changed",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Changed\n\n- the output is sorted",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.5.0",
+   "bump": "minor"
+  }
+ },
+ {
+  "name": "security beside fixed",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Security\n\n- a token was written to the log\n\n### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {
+   "CHANGELOG.md": "boss"
+  },
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "mandatory",
+   "next_version": "v0.4.1",
+   "bump": "patch",
+   "forces": [
+    true
+   ]
+  }
+ },
+ {
+  "name": "security beside added",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Security\n\n- a token was written to the log\n\n### Added\n\n- a new flag",
+  "fragments": {},
+  "authors": {
+   "CHANGELOG.md": "keeper"
+  },
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "mandatory",
+   "next_version": "v0.5.0",
+   "bump": "minor",
+   "forces": [
+    true
+   ]
+  }
+ },
+ {
+  "name": "security fragment by a maintainer",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "",
+  "fragments": {
+   "s.md": "Security\n\n- a token in the log"
+  },
+  "authors": {
+   "s.md": "boss"
+  },
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "mandatory",
+   "next_version": "v0.4.1",
+   "bump": "patch",
+   "forces": [
+    true
+   ]
+  }
+ },
+ {
+  "name": "security by an outside contributor",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Security\n\n- a token was written to the log",
+  "fragments": {},
+  "authors": {
+   "CHANGELOG.md": "outsider"
+  },
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.4.1",
+   "bump": "patch",
+   "forces": [
+    false
+   ]
+  }
+ },
+ {
+  "name": "security by a writer who is no maintainer",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Security\n\n- a token was written to the log",
+  "fragments": {},
+  "authors": {
+   "CHANGELOG.md": "writer"
+  },
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.4.1",
+   "bump": "patch",
+   "forces": [
+    false
+   ]
+  }
+ },
+ {
+  "name": "security by a bot",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Security\n\n- a token was written to the log",
+  "fragments": {},
+  "authors": {
+   "CHANGELOG.md": "dependabot[bot]"
+  },
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.4.1",
+   "bump": "patch",
+   "forces": [
+    false
+   ]
+  }
+ },
+ {
+  "name": "security with no pull request",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Security\n\n- a token was written to the log",
+  "fragments": {},
+  "authors": {
+   "CHANGELOG.md": null
+  },
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.4.1",
+   "bump": "patch",
+   "forces": [
+    false
+   ]
+  }
+ },
+ {
+  "name": "outsider security does not beat the age cutoff",
+  "tags": [
+   [
+    "v0.4.0",
+    2
+   ]
+  ],
+  "changelog": "### Security\n\n- a token was written to the log",
+  "fragments": {},
+  "authors": {
+   "CHANGELOG.md": "outsider"
+  },
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "3",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "none",
+   "next_version": null,
+   "bump": null,
+   "forces": [
+    false
+   ]
+  }
+ },
+ {
+  "name": "labelled merge with no entry",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "",
+  "fragments": {},
+  "authors": {},
+  "labelled": [
+   {
+    "number": 7,
+    "author": "outsider",
+    "title": "close the hole"
+   }
+  ],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "mandatory",
+   "next_version": "v0.4.1",
+   "bump": "patch"
+  }
+ },
+ {
+  "name": "labelled merge ignores the age and the missing minimum",
+  "tags": [
+   [
+    "v0.4.0",
+    1
+   ]
+  ],
+  "changelog": "",
+  "fragments": {},
+  "authors": {},
+  "labelled": [
+   {
+    "number": 7,
+    "author": "boss",
+    "title": "close the hole"
+   }
+  ],
+  "profile": {},
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "mandatory",
+   "next_version": "v0.4.1",
+   "bump": "patch"
+  }
+ },
+ {
+  "name": "labelled merge already released",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "",
+  "fragments": {},
+  "authors": {},
+  "labelled": [
+   {
+    "number": 6,
+    "author": "boss",
+    "title": "shipped in 0.4.0",
+    "released": true
+   }
+  ],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "none",
+   "next_version": null,
+   "bump": null
+  }
+ },
+ {
+  "name": "breaking before 1.0",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Changed\n\n- **BREAKING:** the old flag is gone",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.5.0",
+   "bump": "minor"
+  }
+ },
+ {
+  "name": "removed before 1.0",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Removed\n\n- the old flag",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.5.0",
+   "bump": "minor"
+  }
+ },
+ {
+  "name": "fixed marked breaking before 1.0",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Fixed\n\n- **Breaking:** exit 2 is now exit 1",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.5.0",
+   "bump": "minor"
+  }
+ },
+ {
+  "name": "breaking after 1.0",
+  "tags": [
+   [
+    "v1.2.0",
+    240
+   ]
+  ],
+  "changelog": "### Changed\n\n- **BREAKING:** the old flag is gone",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v2.0.0",
+   "bump": "major"
+  }
+ },
+ {
+  "name": "added after 1.0",
+  "tags": [
+   [
+    "v1.2.0",
+    240
+   ]
+  ],
+  "changelog": "### Added\n\n- a new flag",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v1.3.0",
+   "bump": "minor"
+  }
+ },
+ {
+  "name": "changed after 1.0",
+  "tags": [
+   [
+    "v1.2.0",
+    240
+   ]
+  ],
+  "changelog": "### Changed\n\n- the output is sorted",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v1.2.1",
+   "bump": "patch"
+  }
+ },
+ {
+  "name": "two days old, minimum three",
+  "tags": [
+   [
+    "v0.4.0",
+    48
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "3",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "none",
+   "next_version": null,
+   "bump": null
+  }
+ },
+ {
+  "name": "three days old, minimum three",
+  "tags": [
+   [
+    "v0.4.0",
+    72
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "3",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.4.1",
+   "bump": "patch"
+  }
+ },
+ {
+  "name": "derived minimum not reached",
+  "tags": [
+   [
+    "v0.1.0",
+    1060
+   ],
+   [
+    "v0.2.0",
+    820
+   ],
+   [
+    "v0.3.0",
+    580
+   ],
+   [
+    "v0.3.1",
+    340
+   ],
+   [
+    "v0.4.0",
+    100
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {},
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "none",
+   "next_version": null,
+   "bump": null
+  }
+ },
+ {
+  "name": "derived minimum reached",
+  "tags": [
+   [
+    "v0.1.0",
+    1084
+   ],
+   [
+    "v0.2.0",
+    844
+   ],
+   [
+    "v0.3.0",
+    604
+   ],
+   [
+    "v0.3.1",
+    364
+   ],
+   [
+    "v0.4.0",
+    124
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {},
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.4.1",
+   "bump": "patch"
+  }
+ },
+ {
+  "name": "median of uneven gaps not reached",
+  "tags": [
+   [
+    "v0.1.0",
+    2407
+   ],
+   [
+    "v0.2.0",
+    407
+   ],
+   [
+    "v0.3.0",
+    167
+   ],
+   [
+    "v0.3.1",
+    119
+   ],
+   [
+    "v0.4.0",
+    71
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {},
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "none",
+   "next_version": null,
+   "bump": null
+  }
+ },
+ {
+  "name": "median of uneven gaps reached",
+  "tags": [
+   [
+    "v0.1.0",
+    2408
+   ],
+   [
+    "v0.2.0",
+    408
+   ],
+   [
+    "v0.3.0",
+    168
+   ],
+   [
+    "v0.3.1",
+    120
+   ],
+   [
+    "v0.4.0",
+    72
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {},
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.4.1",
+   "bump": "patch"
+  }
+ },
+ {
+  "name": "only the last ten gaps count",
+  "tags": [
+   [
+    "v0.0.1",
+    12010
+   ],
+   [
+    "v0.0.2",
+    11010
+   ],
+   [
+    "v0.0.3",
+    10010
+   ],
+   [
+    "v0.0.4",
+    9010
+   ],
+   [
+    "v0.0.5",
+    8010
+   ],
+   [
+    "v0.0.6",
+    7010
+   ],
+   [
+    "v0.0.7",
+    6010
+   ],
+   [
+    "v0.0.8",
+    5010
+   ],
+   [
+    "v0.0.9",
+    4010
+   ],
+   [
+    "v0.0.10",
+    3010
+   ],
+   [
+    "v0.0.11",
+    2010
+   ],
+   [
+    "v0.1.0",
+    914
+   ],
+   [
+    "v0.1.1",
+    818
+   ],
+   [
+    "v0.1.2",
+    722
+   ],
+   [
+    "v0.1.3",
+    626
+   ],
+   [
+    "v0.1.4",
+    530
+   ],
+   [
+    "v0.1.5",
+    434
+   ],
+   [
+    "v0.1.6",
+    338
+   ],
+   [
+    "v0.1.7",
+    242
+   ],
+   [
+    "v0.1.8",
+    146
+   ],
+   [
+    "v0.1.9",
+    50
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {},
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.1.10",
+   "bump": "patch"
+  }
+ },
+ {
+  "name": "derived minimum floor of one day not reached",
+  "tags": [
+   [
+    "v0.1.0",
+    124
+   ],
+   [
+    "v0.2.0",
+    118
+   ],
+   [
+    "v0.3.0",
+    112
+   ],
+   [
+    "v0.3.1",
+    106
+   ],
+   [
+    "v0.4.0",
+    20
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {},
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "none",
+   "next_version": null,
+   "bump": null
+  }
+ },
+ {
+  "name": "derived minimum floor of one day reached",
+  "tags": [
+   [
+    "v0.1.0",
+    130
+   ],
+   [
+    "v0.2.0",
+    124
+   ],
+   [
+    "v0.3.0",
+    118
+   ],
+   [
+    "v0.3.1",
+    112
+   ],
+   [
+    "v0.4.0",
+    26
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {},
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.4.1",
+   "bump": "patch"
+  }
+ },
+ {
+  "name": "fewer than five releases and no minimum",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {},
+  "args": [],
+  "expect": {
+   "exit": 1,
+   "error": "fewer than five"
+  }
+ },
+ {
+  "name": "a minimum with no reason",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1"
+  },
+  "args": [],
+  "expect": {
+   "exit": 1,
+   "error": "RELEASE_MIN_DAYS_REASON"
+  }
+ },
+ {
+  "name": "too few entries",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture",
+   "RELEASE_MIN_ENTRIES": "2"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "none",
+   "next_version": null,
+   "bump": null
+  }
+ },
+ {
+  "name": "minimum entries of zero",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture",
+   "RELEASE_MIN_ENTRIES": "0"
+  },
+  "args": [],
+  "expect": {
+   "exit": 1,
+   "error": "RELEASE_MIN_ENTRIES"
+  }
+ },
+ {
+  "name": "no changelog",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": null,
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 1,
+   "error": "cannot read CHANGELOG.md"
+  }
+ },
+ {
+  "name": "changelog with no unreleased heading",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "raw_changelog": "# Changelog\n\n## [0.4.0]\n\n- first\n",
+  "expect": {
+   "exit": 1,
+   "error": "`## [Unreleased]` headings"
+  }
+ },
+ {
+  "name": "changelog with an unknown section",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Secruity\n\n- x",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 1,
+   "error": "not a section"
+  }
+ },
+ {
+  "name": "changelog text with no section",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "- x",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 1,
+   "error": "no `###` section"
+  }
+ },
+ {
+  "name": "release in progress",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "raw_changelog": "# Changelog\n\n## [Unreleased]\n\n## [0.5.0] - 2026-01-02\n\n- x\n",
+  "expect": {
+   "exit": 1,
+   "error": "release is in progress"
+  }
+ },
+ {
+  "name": "fragment with a bad first line",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "",
+  "fragments": {
+   "a.md": "security\n\n- x"
+  },
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 1,
+   "error": "first line is not"
+  }
+ },
+ {
+  "name": "fragment with no entry",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "",
+  "fragments": {
+   "a.md": "Security"
+  },
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 1,
+   "error": "has no entry"
+  }
+ },
+ {
+  "name": "tag list fails",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "fail": "for-each-ref",
+  "expect": {
+   "exit": 1,
+   "error": "cannot list the tags"
+  }
+ },
+ {
+  "name": "tag list with a warning",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "fail": "tag-warning",
+  "expect": {
+   "exit": 1,
+   "error": "cannot list the tags"
+  }
+ },
+ {
+  "name": "no release tag",
+  "tags": [],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "expect": {
+   "exit": 1,
+   "error": "no release tag"
+  }
+ },
+ {
+  "name": "no security label",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "fail": "label",
+  "expect": {
+   "exit": 1,
+   "error": "`security` label"
+  }
+ },
+ {
+  "name": "labelled pull requests unreadable",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "fail": "pr-list",
+  "expect": {
+   "exit": 1,
+   "error": "merged `security` pull requests"
+  }
+ },
+ {
+  "name": "pull request of a security entry unreadable",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Security\n\n- a token was written to the log",
+  "fragments": {},
+  "authors": {
+   "CHANGELOG.md": "boss"
+  },
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "fail": "pulls",
+  "expect": {
+   "exit": 1,
+   "error": "cannot read the pull request"
+  }
+ },
+ {
+  "name": "permission unreadable",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Security\n\n- a token was written to the log",
+  "fragments": {},
+  "authors": {
+   "CHANGELOG.md": "boss"
+  },
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "fail": "permission",
+  "expect": {
+   "exit": 1,
+   "error": "cannot read the permission"
+  }
+ },
+ {
+  "name": "model lowers changed to patch",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Changed\n\n- the output is sorted",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [
+   "--bump",
+   "patch",
+   "--reason",
+   "internal only"
+  ],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.4.1",
+   "bump": "patch"
+  }
+ },
+ {
+  "name": "model raises fixed to minor",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [
+   "--bump",
+   "minor",
+   "--reason",
+   "the diff removes a flag"
+  ],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.5.0",
+   "bump": "minor"
+  }
+ },
+ {
+  "name": "model may not go below breaking",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Changed\n\n- **BREAKING:** the old flag is gone",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [
+   "--bump",
+   "patch",
+   "--reason",
+   "small"
+  ],
+  "expect": {
+   "exit": 1,
+   "error": "needs at least a minor"
+  }
+ },
+ {
+  "name": "model major before 1.0 is held",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [
+   "--bump",
+   "major",
+   "--reason",
+   "big"
+  ],
+  "expect": {
+   "exit": 1,
+   "error": "held for a maintainer"
+  }
+ },
+ {
+  "name": "profile rule",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Added\n\n- a new flag",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture",
+   "RELEASE_BUMP_RULE": "added=patch"
+  },
+  "args": [],
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.4.1",
+   "bump": "patch"
+  }
+ },
+ {
+  "name": "profile rule major before 1.0 is held",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Added\n\n- a new flag",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture",
+   "RELEASE_BUMP_RULE": "added=major"
+  },
+  "args": [],
+  "expect": {
+   "exit": 1,
+   "error": "held for a maintainer"
+  }
+ },
+ {
+  "name": "profile rule unreadable",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture",
+   "RELEASE_BUMP_RULE": "added=big"
+  },
+  "args": [],
+  "expect": {
+   "exit": 1,
+   "error": "RELEASE_BUMP_RULE"
+  }
+ },
+ {
+  "name": "a higher tag off main",
+  "tags": [
+   [
+    "v0.4.0",
+    240
+   ]
+  ],
+  "changelog": "### Fixed\n\n- a crash on an empty file",
+  "fragments": {},
+  "authors": {},
+  "labelled": [],
+  "profile": {
+   "RELEASE_MIN_DAYS": "1",
+   "RELEASE_MIN_DAYS_REASON": "fixture"
+  },
+  "args": [],
+  "side_tag": "v0.6.0",
+  "expect": {
+   "exit": 0,
+   "decision": "due",
+   "next_version": "v0.6.1",
+   "bump": "patch"
+  }
+ }
+]

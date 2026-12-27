@@ -375,7 +375,7 @@ fn a_branch_name_that_is_not_utf8_ends_the_run_before_anything_is_deleted() {
 fn the_usage_line_is_the_bash_s_word_for_word() {
     assert_eq!(
         USAGE,
-        "usage: maintainer-repo {prune [--dry-run]|release-check|fixup <pr> [--dry-run]}"
+        "usage: maintainer-repo {prune [--dry-run]|release-check|release-plan [--bump LEVEL --reason TEXT]|fixup <pr> [--dry-run]}"
     );
 }
 

@@ -102,7 +102,7 @@ fn an_unknown_subcommand_prints_the_usage_line_and_exits_64() {
         assert_eq!(got.code, 64, "{word:?}");
         assert_eq!(
             got.err,
-            "usage: maintainer-repo {prune [--dry-run]|release-check|fixup <pr> [--dry-run]}\n",
+            "usage: maintainer-repo {prune [--dry-run]|release-check|release-plan [--bump LEVEL --reason TEXT]|fixup <pr> [--dry-run]}\n",
             "{word:?}"
         );
     }

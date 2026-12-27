@@ -63,6 +63,8 @@ same file, so a number is changed in one place.
 | `APPROVE_RUNS_DENY_GLOBS` | .github/**,**/build.rs,.cargo/**,**/Cargo.toml,**/Cargo.lock,**/package.json,**/package-lock.json | paths `approve-runs` refuses a pull request for, separated by commas or spaces. Matched on lower-cased paths against every `filename` and `previous_filename`; `**/` is zero or more directories and a trailing `/**` is the directory and everything below it. A `.github` directory, at the root or below another directory, is refused whatever the list says (it is the path by which a fork takes the token), and a list that names no path refuses every approval. The default list stands for sysknife. The magent and mojo-dllm profiles keep every glob of it and add what their own trees build and run around the tests (their `profile.env` carries the derivation). The test directories stay allowed in all three: a test runs any code the contributor writes, so refusing those paths would shrink the group and protect nothing |
 | `MERGE_QUEUE_POLL_SECONDS` | 20 | seconds between the reads `maintainer-merge merge` makes of a pull request it put in a merge queue. `gh pr merge` only enqueues there, so `merge` reads the pull request until GitHub says it is `MERGED` |
 | `MERGE_QUEUE_WAIT_SECONDS` | 1500 | seconds `merge` keeps reading before it stops and says the pull request is not merged. 1500 is `MERGE_WINDOW_TTL_SECONDS` less five minutes, because the merge window is held through the wait |
+| `RELEASE_MIN_ENTRIES` | 1 | user-visible changelog entries that make a release `due` in `maintainer-repo release-plan`. See [Releases](release.md#the-release-plan) |
+| `RELEASE_GAP_PERCENT` | 50 | share of the median of the last ten release gaps that the last tag must be old before a release is `due`, never under one day. Read when `RELEASE_MIN_DAYS` is unset |
 | `CLASSIFY_TIMEOUT` | 60 | seconds `verify-deps` gives the dependency classifier before refusing |
 | `COST_RUN_FLOOR_USD` | 3 | floor, in US dollars, of the per-run spend cap passed to the backend as `--max-budget-usd` |
 | `COST_RUN_MIN_RUNS` | 5 | fewest runs of a task, in the last `COST_HISTORY_DAYS` days, that make its own cost evidence for its per-run cap. With fewer the cap is the profile's `COST_RUN_MAX_USD`. A run that cost nothing is not one of the runs |
@@ -76,7 +78,16 @@ Adding a key: put it in `lib/defaults.env` with a comment, add a row here, and r
 it through `$KEY` in bash (after `maintainer_load_defaults`) or `_tunable("KEY")`
 in `bin/maintainer`. Never write the number at the call site.
 
-One profile key has no default and is not in that file: `FIXUP_COUNT_CMD`, a
+`maintainer-repo release-plan` also reads three profile keys that have no default:
+
+- `RELEASE_MIN_DAYS`: whole days the last tag must be old before a release is `due`. It replaces the
+  value derived from the release gaps, and a repository with fewer than five release tags needs it.
+- `RELEASE_MIN_DAYS_REASON`: why. `RELEASE_MIN_DAYS` without it is refused.
+- `RELEASE_BUMP_RULE`: space-separated `section=level` pairs that replace the built-in mapping, for
+  example `added=patch breaking=minor`. Sections: `breaking`, `added`, `changed`, `deprecated`,
+  `documented`, `fixed`, `security`. Levels: `patch`, `minor`, `major`.
+
+One more profile key has no default and is not in that file: `FIXUP_COUNT_CMD`, a
 command that prints the profile's test count, run in the scratch clone by
 `maintainer-repo fixup` so that a `test-count` item is derived and never typed.
 It must count statically (`grep -c`, `find | wc -l`), because it runs over a

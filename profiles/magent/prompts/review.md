@@ -321,6 +321,8 @@ why in one sentence. You never cut the release: a published version can never be
 so the tag, the publish and the release notes are a human decision, and `gh release` and
 `git tag` are denied to you.
 
+Also run `maintainer-repo release-plan` and copy its JSON, or its error, into the report. Cut nothing on it.
+
 ## 7. File what you found
 
 A finding that stays in the run report changes nothing. Four defects rated

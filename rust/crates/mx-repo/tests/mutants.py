@@ -145,6 +145,29 @@ MUTANTS = [
     ("M99", S + "release.rs", "    facts.breaking += fragments.counts.breaking;", "", "the wording of a fragment is not counted"),
     ("M100", S + "release.rs", "        b\"Security\" => counts.security = 1,", "        b\"Security\" => {}", "the heading of a Security fragment is not a Security line"),
     ("M101", S + "release.rs", "        if started {\n            tally(&mut counts, &line);\n        }", "", "the body of a fragment is not read for its wording"),
+    # release-plan (agentsmith-tools/maintainer-agent#339): the security rule, the 0.x mapping, the age
+    # cutoff, the fail-closed rule and the guards around the version.
+    ("M102", S + "plan.rs", '.filter(|item| item.section == "Security")', '.filter(|item| item.section == "Secure")', "a Security entry is never traced, so never mandatory"),
+    ("M103", S + "plan.rs", "let mandatory = !labelled.is_empty() || entries.iter().any(Entry::forces);", "let mandatory = entries.iter().any(Entry::forces);", "a security-labelled merge is not mandatory"),
+    ("M104", S + "plan.rs", 'matches!(role, "admin" | "maintain")', 'matches!(role, "admin" | "maintain" | "write" | "read")', "an outside contributor's category starts a publish"),
+    ("M105", S + "plan.rs", "item.trace = Some((None, None, false));", "item.trace = Some((None, None, true));", "a commit with no pull request forces a release"),
+    ("M106", S + "plan.rs", '        rule.insert("breaking", 1);\n', '        rule.insert("breaking", 2);\n', "a break before 1.0 is major"),
+    ("M107", S + "plan.rs", '        rule.insert("changed", 1);\n', "", "Changed before 1.0 is a patch"),
+    ("M108", S + "plan.rs", "    if major == 0 {\n", "    if major != 0 {\n", "the 0.x and 1.x rules are swapped"),
+    ("M109", S + "plan.rs", 'if age >= minimum { "due" }', 'if age > 0 { "due" }', "no age cutoff"),
+    ("M110", S + "plan.rs", ".max(86400), basis", ".max(0), basis", "no floor of one day"),
+    ("M111", S + "plan.rs", "gaps.len().saturating_sub(10)..", "0..", "every gap counts, not the last ten"),
+    ("M112", S + "plan.rs", "if done.rc != 0 || (quiet && !done.stderr.is_empty()) {", "if quiet && !done.stderr.is_empty() {", "a failed read is read as empty"),
+    ("M113", S + "plan.rs", "if done.rc != 0 || (quiet && !done.stderr.is_empty()) {", "if done.rc != 0 {", "a broken ref is skipped"),
+    ("M114", S + "plan.rs", "let [start] = starts.as_slice() else {", "let Some(start) = starts.first().or(Some(&0)) else {", "a changelog with no Unreleased heading is read"),
+    ("M115", S + "plan.rs", "Some(v) if v > highest =>", "Some(v) if v > highest && false =>", "a half-made release reads as nothing unreleased"),
+    ("M116", S + "plan.rs", "tags.released.len() < 5", "tags.released.len() < 1", "a derived minimum from too few releases"),
+    ("M117", S + "plan.rs", "let ((major, minor, patch), name) = (tags.highest.0,", "let ((major, minor, patch), name) = (tags.released.keys().next_back().copied().unwrap_or_default(),", "the next version is not above every tag"),
+    ("M118", S + "plan.rs", "if wanted < floor {", "if wanted < floor && false {", "the model may go below a marked break"),
+    ("M119", S + "plan.rs", 'if major == 0 && LEVELS[level] == "major" {', 'if LEVELS[level] == "nothing" {', "a major bump in 0.x is not held"),
+    ("M120", S + "plan.rs", "if since.contains(sha) {", "if !sha.is_empty() {", "an already released security merge stays mandatory"),
+    ("M121", S + "plan.rs", "items.len() as u64 >= cap", "items.len() as u64 > cap", "a cut listing is taken as whole"),
+    ("M122", S + "plan.rs", 'head.strip_prefix("none:")', 'head.strip_prefix("\\0none:")', "a none: fragment is user visible"),
 ]
 
 

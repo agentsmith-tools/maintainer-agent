@@ -451,9 +451,417 @@ release_warn_partial() {
     say "         it, then run this again."
 }
 
+# release-plan: whether to release, and which version (#339). One JSON document on standard
+# output. Every read is of origin/main, the tags and GitHub; anything it cannot read is exit 1
+# with the cause, never a `none`. It writes nothing.
+cmd_release_plan() {
+    local bump="" reason=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --bump)   bump="${2:-}";   [ $# -ge 2 ] && [ -n "$bump" ]   || release_plan_usage; shift 2 ;;
+            --reason) reason="${2:-}"; [ $# -ge 2 ] && [ -n "$reason" ] || release_plan_usage; shift 2 ;;
+            *) release_plan_usage ;;
+        esac
+    done
+    case "$bump" in ""|patch|minor|major) ;; *) release_plan_usage ;; esac
+    # A level the model proposes needs its written reason, and a reason alone proposes nothing.
+    if { [ -n "$bump" ] && [ -z "$reason" ]; } || { [ -z "$bump" ] && [ -n "$reason" ]; }; then
+        release_plan_usage
+    fi
+    cd "$REPO_PATH" || die "no repo at $REPO_PATH"
+    python3 -I -X utf8 - "$REPO_SLUG" "$bump" "$reason" \
+        "${RELEASE_MIN_ENTRIES:-}" "${RELEASE_MIN_DAYS:-}" "${RELEASE_MIN_DAYS_REASON:-}" \
+        "${RELEASE_GAP_PERCENT:-}" "${RELEASE_BUMP_RULE:-}" "${GH_LIST_LIMIT:-}" <<'PY'
+import json, re, subprocess, sys, time, unicodedata
+
+slug, proposed, why, min_entries, min_days, days_reason, percent, rule_text, limit = sys.argv[1:10]
+LEVELS = ["patch", "minor", "major"]
+SECTIONS = {"Added": "Added", "Changed": "Changed", "Deprecated": "Deprecated", "Removed": "Removed",
+            "Fixed": "Fixed", "Security": "Security", "Documented": "Documented", "Documentation": "Documented"}
+RULE_KEYS = ("breaking", "added", "changed", "deprecated", "documented", "fixed", "security")
+NUM = r"(0|[1-9][0-9]{0,8})"
+TAG = re.compile(r"v?" + NUM + r"\." + NUM + r"\." + NUM)
+
+
+def die(msg):
+    sys.stderr.write("maintainer-repo: release-plan: %s\n" % msg)
+    sys.exit(1)
+
+
+def clean(text, cap=200):
+    return "".join(" " if unicodedata.category(c) == "Cc" else c for c in text)[:cap]
+
+
+def run(argv, what, quiet=False):
+    try:
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True)
+    except OSError:
+        die("%s: could not run %s" % (what, argv[0]))
+    # git skips a broken ref with a warning and exit 0, so for the tag lists a warning is a failure.
+    if done.returncode != 0 or (quiet and done.stderr):
+        err = done.stderr.decode("utf-8", "replace").split("\n")[0]
+        die("%s: %s" % (what, clean(err)))
+    return done.stdout
+
+
+def text_of(data, what):
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        die("%s is not UTF-8 text" % what)
+
+
+def field(value, kind):
+    if type(value) is not kind:
+        raise TypeError(kind.__name__)
+    return value
+
+
+def gh_json(args, what, shape):
+    out = run(["gh"] + args, what)
+    try:
+        value = json.loads(out)
+    except ValueError:
+        die("%s: the answer is not JSON" % what)
+    if not isinstance(value, shape):
+        die("%s: the answer has the wrong shape" % what)
+    return value
+
+
+def number(text, name, low, high):
+    if not re.fullmatch(r"[0-9]{1,6}", text) or not low <= int(text) <= high:
+        die("%s must be a whole number from %d to %d, not '%s'" % (name, low, high, clean(text, 40)))
+    return int(text)
+
+
+def version(name):
+    m = TAG.fullmatch(name)
+    return tuple(int(part) for part in m.groups()) if m else None
+
+
+def shown(v):
+    return "%d.%d.%d" % v
+
+
+def marked_breaking(section, body):
+    return (section in ("Removed", "Breaking") or "BREAKING" in body
+            or "**Breaking" in body or "**Potentially breaking" in body)
+
+
+def entry(source, section, lines, text, body):
+    return {"source": source, "section": section, "text": clean(text.strip(" \t\r")),
+            "breaking": marked_breaking(section, body), "lines": lines}
+
+
+def changelog_entries(text):
+    lines = [line.rstrip("\r") for line in text.split("\n")]
+    starts = [i for i, line in enumerate(lines) if line.startswith("## [Unreleased]")]
+    if len(starts) != 1:
+        die("CHANGELOG.md has %d `## [Unreleased]` headings and needs one, so its format cannot be read" % len(starts))
+    found, section, heading = [], None, 0
+    current = None
+    for i in range(starts[0] + 1, len(lines)):
+        line = lines[i]
+        if line.startswith("## "):
+            break
+        if line.startswith("### "):
+            title = line[4:].strip(" \t")
+            name = title.split(" (")[0]
+            if name in SECTIONS:
+                section = SECTIONS[name]
+            elif "breaking" in title.lower():
+                section = "Breaking"
+            else:
+                die("CHANGELOG.md line %d: '%s' is not a section this verb knows" % (i + 1, clean(title, 40)))
+            heading, current = i + 1, None
+            continue
+        bare = line.strip(" \t")
+        if not bare or (bare.startswith("<!--") and bare.endswith("-->")) or re.match(r"\[[^\]]*\]: ", line):
+            continue
+        if section is None or line.startswith("#"):
+            die("CHANGELOG.md line %d: text under [Unreleased] that no `###` section holds" % (i + 1))
+        if current is None or line.startswith("- ") or line.startswith("* "):
+            current = [section, [heading, i + 1], [bare]]
+            found.append(current)
+        else:
+            current[1].append(i + 1)
+            current[2].append(bare)
+    out = []
+    for section, numbers, body in found:
+        first = body[0][2:] if body[0].startswith(("- ", "* ")) else body[0]
+        out.append(entry("CHANGELOG.md", section, numbers, first, "\n".join(body)))
+    return out
+
+
+def fragment_entries():
+    listing = run(["git", "ls-tree", "-z", "origin/main", "--", "changelog.d/"], "cannot list changelog.d")
+    out = []
+    for record in listing.split(b"\0"):
+        if not record:
+            continue
+        meta, _, raw = record.partition(b"\t")
+        path = text_of(raw, "a name in changelog.d")
+        name = path[len("changelog.d/"):]
+        if not name.endswith(".md") or name == "README.md":
+            continue
+        fields = meta.decode("ascii", "replace").split(" ")
+        if len(fields) != 3 or fields[0] not in ("100644", "100755") or fields[1] != "blob":
+            die("%s is not a regular file" % clean(path))
+        body = text_of(run(["git", "cat-file", "blob", fields[2]], "cannot read " + clean(path)), clean(path))
+        lines = [line.rstrip("\r") for line in body.split("\n")]
+        if lines and lines[-1] == "":
+            lines.pop()
+        first = lines[0].rstrip(" \t") if lines else ""
+        if first not in ("Added", "Changed", "Fixed", "Security"):
+            die("%s: the first line is not Added, Changed, Fixed or Security" % clean(path))
+        rest = [line.strip(" \t") for line in lines[1:]]
+        rest = [line for line in rest if line]
+        if not rest:
+            die("%s has no entry" % clean(path))
+        if rest[0].startswith("none:"):
+            if not rest[0][5:].strip(" \t"):
+                die("%s: `none:` needs a reason" % clean(path))
+            continue
+        text = rest[0][2:] if rest[0].startswith(("- ", "* ")) else rest[0]
+        out.append(entry(path, first, list(range(1, len(lines) + 1)), text, "\n".join(rest)))
+    return out
+
+
+blames, pulls, roles = {}, {}, {}
+
+
+def blame(path):
+    if path not in blames:
+        out = run(["git", "blame", "--porcelain", "origin/main", "--", path], "cannot blame " + clean(path))
+        found = {}
+        for line in out.split(b"\n"):
+            m = re.fullmatch(rb"([0-9a-f]{40}|[0-9a-f]{64}) [0-9]+ ([0-9]+)( [0-9]+)?", line)
+            if m:
+                found[int(m.group(2))] = m.group(1).decode("ascii")
+        blames[path] = found
+    return blames[path]
+
+
+def pull_of(sha):
+    if sha not in pulls:
+        what = "cannot read the pull request of commit " + sha[:12]
+        found = None
+        for item in gh_json(["api", "repos/%s/commits/%s/pulls" % (slug, sha)], what, list):
+            try:
+                if item["merged_at"] is None or item["base"]["ref"] != "main":
+                    continue
+                found = (field(item["number"], int), field(item["user"]["login"], str))
+            except (KeyError, TypeError, ValueError):
+                die(what + ": the answer has the wrong shape")
+            break
+        pulls[sha] = found
+    return pulls[sha]
+
+
+def maintains(login):
+    if login not in roles:
+        if login.endswith("[bot]"):
+            roles[login] = False
+        else:
+            what = "cannot read the permission of " + clean(login, 40)
+            if not re.fullmatch(r"[A-Za-z0-9-]+", login):
+                die(what + ": not a login")
+            got = gh_json(["api", "repos/%s/collaborators/%s/permission" % (slug, login)], what, dict)
+            role = got.get("role_name")
+            if not isinstance(role, str):
+                die(what + ": the answer has no role_name")
+            roles[login] = role in ("admin", "maintain")
+    return roles[login]
+
+
+def provenance(item, reasons):
+    """A Security entry forces a release only when every line of it, and its heading, arrived
+    through a merged pull request that the owner or a maintainer authored (#339)."""
+    lines = blame(item["source"])
+    item["pr"], item["author"], item["forces_release"] = None, None, True
+    seen = []
+    for n in item["lines"]:
+        if n not in lines:
+            die("cannot blame line %d of %s" % (n, clean(item["source"])))
+        if lines[n] not in seen:
+            seen.append(lines[n])
+    for sha in seen:
+        pull = pull_of(sha)
+        if pull is None:
+            item["forces_release"] = False
+            item["pr"], item["author"] = None, None
+            reasons.append("Security entry in %s does not make the release mandatory: commit %s has no merged pull request"
+                           % (clean(item["source"]), sha[:12]))
+            return
+        if not maintains(pull[1]):
+            item["forces_release"] = False
+            item["pr"], item["author"] = pull[0], clean(pull[1], 40)
+            reasons.append("Security entry in %s does not make the release mandatory: #%d by %s, not an owner or maintainer"
+                           % (clean(item["source"]), pull[0], clean(pull[1], 40)))
+            return
+        if item["pr"] is None:
+            item["pr"], item["author"] = pull[0], clean(pull[1], 40)
+    reasons.append("mandatory: Security entry in %s from #%d by %s" % (clean(item["source"]), item["pr"], item["author"]))
+
+
+def main():
+    least = number(min_entries, "RELEASE_MIN_ENTRIES", 1, 100000)
+    share = number(percent, "RELEASE_GAP_PERCENT", 1, 1000)
+    cap = number(limit, "GH_LIST_LIMIT", 1, 100000)
+    override = {}
+    for word in rule_text.split():
+        key, _, level = word.partition("=")
+        if key not in RULE_KEYS or level not in LEVELS:
+            die("RELEASE_BUMP_RULE holds '%s', not <section>=patch|minor|major" % clean(word, 40))
+        override[key] = level
+
+    run(["git", "fetch", "-q", "--tags", "origin"], "cannot fetch origin")
+    listed = text_of(run(["git", "for-each-ref", "--format=%(refname:strip=2) %(creatordate:unix)", "refs/tags"],
+                         "cannot list the tags", True), "the tag list")
+    merged = text_of(run(["git", "for-each-ref", "--merged=origin/main", "--format=%(refname:strip=2)", "refs/tags"],
+                         "cannot list the tags of origin/main", True), "the tag list").split("\n")
+    dates, highest = {}, None
+    for line in listed.split("\n"):
+        name, _, stamp = line.partition(" ")
+        v = version(name)
+        if v is None:
+            continue
+        if not re.fullmatch(r"[0-9]{1,12}", stamp):
+            die("the tag %s has no date" % name)
+        dates[name] = int(stamp)
+        if highest is None or (v, name) > highest:
+            highest = (v, name)
+    released = {}
+    for name in sorted(merged):
+        if name in dates:
+            released[version(name)] = name
+    if not released:
+        die("no release tag on origin/main")
+    last = released[max(released)]
+
+    run(["gh", "api", "repos/%s/labels/security" % slug],
+        "cannot read the `security` label of %s (create it with `gh label create security` if it is missing)" % slug)
+    changelog = text_of(run(["git", "cat-file", "blob", "origin/main:CHANGELOG.md"], "cannot read CHANGELOG.md on origin/main"),
+                        "CHANGELOG.md")
+    for line in changelog.split("\n"):
+        m = re.match(r"## \[([0-9][^\]]*)\]", line)
+        if m:
+            named = version(m.group(1))
+            if named is None:
+                die("CHANGELOG.md names '%s', which is not a version" % clean(m.group(1), 40))
+            if named > highest[0]:
+                die("CHANGELOG.md has a section for %s and there is no such tag: a release is in progress" % shown(named))
+            break
+    entries = changelog_entries(changelog) + fragment_entries()
+
+    since = set(text_of(run(["git", "rev-list", "%s..origin/main" % last], "cannot list the commits since " + last),
+                        "the commit list").split())
+    what = "cannot list the merged `security` pull requests"
+    found = gh_json(["pr", "list", "--repo", slug, "--state", "merged", "--base", "main", "--label", "security",
+                     "--limit", str(cap), "--json", "number,title,author,mergeCommit"], what, list)
+    if len(found) >= cap:
+        die(what + ": the listing is as long as GH_LIST_LIMIT, so it may be cut")
+    labelled = []
+    for item in found:
+        try:
+            number_, title = field(item["number"], int), field(item["title"], str)
+            author, sha = field(item["author"]["login"], str), field(item["mergeCommit"]["oid"], str)
+        except (KeyError, TypeError, ValueError):
+            die(what + ": the answer has the wrong shape")
+        if sha in since:
+            labelled.append({"source": "pull request", "section": "security label", "text": clean(title),
+                             "breaking": False, "pr": number_, "author": clean(author, 40), "forces_release": True})
+    labelled.sort(key=lambda item: item["pr"])
+
+    reasons = []
+    for item in entries:
+        if item["section"] == "Security":
+            provenance(item, reasons)
+    for item in labelled:
+        reasons.append("mandatory: #%d carries the `security` label and merged since %s" % (item["pr"], last))
+    mandatory = any(item.get("forces_release") for item in entries + labelled)
+
+    decision = "mandatory" if mandatory else "none"
+    if not mandatory:
+        if len(entries) < least:
+            reasons.append("%d user-visible entries since %s, and a release needs %d" % (len(entries), last, least))
+        else:
+            if min_days:
+                days = number(min_days, "RELEASE_MIN_DAYS", 1, 3650)
+                if not days_reason.strip(" \t"):
+                    die("RELEASE_MIN_DAYS needs RELEASE_MIN_DAYS_REASON in profile.env")
+                minimum = days * 86400
+                basis = "RELEASE_MIN_DAYS"
+            else:
+                if len(released) < 5:
+                    die("%d release tags on origin/main, fewer than five: set RELEASE_MIN_DAYS and "
+                        "RELEASE_MIN_DAYS_REASON in profile.env" % len(released))
+                stamps = sorted(dates[name] for name in released.values())
+                gaps = sorted([b - a for a, b in zip(stamps, stamps[1:])][-10:])
+                middle = len(gaps) // 2
+                median = gaps[middle] if len(gaps) % 2 else (gaps[middle - 1] + gaps[middle]) // 2
+                minimum = max(86400, median * share // 100)
+                basis = "%d percent of the median release gap, at least one day" % share
+            age = int(time.time()) - dates[last]
+            if age >= minimum:
+                decision = "due"
+            reasons.append("%d user-visible entries; %s is %d hours old and the minimum is %d hours (%s)"
+                           % (len(entries), last, max(age, 0) // 3600, minimum // 3600, basis))
+
+    level, source, next_version = None, None, None
+    if decision != "none":
+        current = highest[0]
+        rule = {key: "patch" for key in RULE_KEYS}
+        rule["added"] = "minor"
+        if current[0] == 0:
+            rule["changed"] = rule["breaking"] = "minor"
+        else:
+            rule["breaking"] = "major"
+        rule.update(override)
+        level, floor = 0, 0
+        for item in entries:
+            key = item["section"].lower()
+            if key in rule:
+                level = max(level, LEVELS.index(rule[key]))
+            if item["breaking"]:
+                floor = max(floor, LEVELS.index(rule["breaking"]))
+        level = max(level, floor)
+        source = "rule"
+        if proposed:
+            if LEVELS.index(proposed) < floor:
+                die("an entry marked breaking needs at least a %s bump, and --bump says %s" % (LEVELS[floor], proposed))
+            level, source = LEVELS.index(proposed), "model"
+            reasons.append("bump from --bump: " + clean(why, 500))
+        if current[0] == 0 and LEVELS[level] == "major":
+            die("a major bump in a 0.x repository is held for a maintainer")
+        major, minor, patch = current
+        after = [(major, minor, patch + 1), (major, minor + 1, 0), (major + 1, 0, 0)][level]
+        next_version = ("v" if highest[1].startswith("v") else "") + shown(after)
+        if next_version in dates:
+            die("the tag %s already exists" % next_version)
+        level = LEVELS[level]
+    elif proposed:
+        reasons.append("--bump ignored: there is nothing to release")
+
+    for item in entries:
+        del item["lines"]
+    print(json.dumps({"decision": decision, "next_version": next_version, "bump": level, "bump_source": source,
+                      "last_tag": last, "reasons": reasons, "entries": entries + labelled}, indent=2, ensure_ascii=False))
+
+
+main()
+PY
+}
+
+release_plan_usage() {
+    printf 'usage: maintainer-repo release-plan [--bump patch|minor|major --reason TEXT]\n' >&2
+    exit 64
+}
+
 case "${1:-}" in
     prune)         shift; cmd_prune "$@" ;;
     release-check) shift; cmd_release_check "$@" ;;
+    release-plan)  shift; cmd_release_plan "$@" ;;
     fixup)         shift; cmd_fixup "$@" ;;
-    *) printf 'usage: maintainer-repo {prune [--dry-run]|release-check|fixup <pr> [--dry-run]}\n' >&2; exit 64 ;;
+    *) printf 'usage: maintainer-repo {prune [--dry-run]|release-check|release-plan [--bump LEVEL --reason TEXT]|fixup <pr> [--dry-run]}\n' >&2; exit 64 ;;
 esac

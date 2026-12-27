@@ -586,6 +586,7 @@ CONTROLS = (
     ("maintainer deps rebase 5", True),
     ("maintainer deps recreate 5", True),
     ("maintainer-repo release-check", False),
+    ("maintainer-repo release-plan", False),
     ("maintainer-repo prune", False),
     ("maintainer-repo fixup 5 --dry-run", False),
     ("maintainer-merge show 5", True),

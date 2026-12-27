@@ -6,6 +6,7 @@ seed; the names say what they exercise, so a failure can be repeated with
 DIFF_ONLY=<name>.
 """
 
+import functools
 import os
 import random
 import shutil
@@ -595,6 +596,24 @@ def push_with_profile(fx, extra, tries_env=False):
     return ["fixup", "7"], {}
 
 
+def plan_scenario(fx, rng, index):
+    """release-plan: every case of the shared table, in order, so none is left out."""
+    from release_plan_fixture import CASES, build, profile_env
+    case = CASES[index % len(CASES)]
+    for key, out, code, err in build(case, fx.repo, fx.dir / "origin.git", fx.dir / "home", fx.realgit):
+        fx.ans("gh." + key, "", code, err)
+        fx.ans_file("gh." + key, ".out", out)
+    profile = fx.dir / "profile"
+    profile.mkdir(exist_ok=True)
+    (profile / "profile.env").write_text(profile_env(case))
+    fx.env["PROFILE_DIR"] = str(profile)
+    if case.get("fail") == "for-each-ref":
+        fx.ans_file("git.fail-for-each-ref", "", "")
+    if case.get("fail") == "tag-warning":
+        fx.ans_file("git.warn-for-each-ref", "", "")
+    return ["release-plan"] + case["args"], {}
+
+
 def all_scenarios(counts):
     """[(name, builder)] with `counts` of each family."""
     out = []
@@ -604,4 +623,6 @@ def all_scenarios(counts):
                             ("notool", notool_scenario), ("unsetvar", unsetvar_scenario)):
         for i in range(counts[family]):
             out.append(("%s-%03d" % (family, i), builder))
+    for i in range(counts["plan"]):
+        out.append(("plan-%03d" % i, functools.partial(plan_scenario, index=i)))
     return out

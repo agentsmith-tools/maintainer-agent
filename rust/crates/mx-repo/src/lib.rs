@@ -1,12 +1,13 @@
 //! `maintainer-repo`: repository housekeeping a maintainer does after a merge.
 //!
-//! This crate is the Rust build of `bin/maintainer-repo`. Its three commands
+//! This crate is the Rust build of `bin/maintainer-repo`. Its four commands
 //! produce the bash program's standard output, standard error and exit code
 //! byte for byte, make the same `gh` and `git` calls in the same order with the
 //! same arguments, and write the same files:
 //!
 //! - [`prune`]: delete merged branches, local and remote.
 //! - [`release`]: say whether a release is due and which digit moves.
+//! - [`plan`]: print the release decision and the next version as JSON.
 //! - [`fixup`]: finish a stalled pull request's mechanical review items.
 //!
 //! Every process runs through the [`mx_ports::Proc`] port: argument vectors,
@@ -33,6 +34,7 @@
 pub mod cleanup;
 pub mod ctx;
 pub mod fixup;
+pub mod plan;
 pub mod prune;
 pub mod release;
 pub mod shellish;
@@ -45,8 +47,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// The usage line, on standard error with exit code 64.
-pub const USAGE: &str =
-    "usage: maintainer-repo {prune [--dry-run]|release-check|fixup <pr> [--dry-run]}";
+pub const USAGE: &str = "usage: maintainer-repo {prune [--dry-run]|release-check|release-plan [--bump LEVEL --reason TEXT]|fixup <pr> [--dry-run]}";
 
 /// Where the program finds its tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +124,7 @@ fn run_inner(ctx: &mut Ctx<'_>, args: &[OsString]) -> R<i32> {
     match command {
         b"prune" => prune::cmd_prune(ctx, &settings, rest),
         b"release-check" => release::cmd_release_check(ctx, &settings),
+        b"release-plan" => plan::cmd_release_plan(ctx, &settings, rest),
         b"fixup" => fixup::cmd_fixup(ctx, &settings, &tree, rest),
         _ => {
             ctx.put_err(format!("{USAGE}\n").as_bytes());

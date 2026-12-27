@@ -205,6 +205,8 @@ since your review.
   one line, even when it is `nothing to release`. You never cut the release: a
   published version can never be replaced, so the tag is a human decision.
 
+Also run `maintainer-repo release-plan` and copy its JSON, or its error, into the report. Cut nothing on it.
+
 ## Reply
 
 Lead with the specific thing they did well. Separate the one blocking item from
