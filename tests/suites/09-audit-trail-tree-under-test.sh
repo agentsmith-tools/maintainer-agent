@@ -211,6 +211,37 @@ aurun 2026-01-02T00-00-review | grep -q 'no command record' \
 aurun 2026-01-01T00-00-review | grep -q '^?' \
     && bad "a legend printed for a symbol no run produced" \
     || ok "only the legends that apply are printed"
+# A second run in the same minute is `<run>.2`, and run.sh names its log, record and usage after
+# that whole id. A lookup that dropped the `.2` read the first run's files (#180).
+r1=2026-01-15T00-00-review
+printf '# r\n\n```\n$ gh pr merge 123 --squash\n```\n' > "$au/runs/$r1.2.md"
+printf '$ gh pr list\n' > "$au/logs/$r1.commands"
+printf '$ gh pr merge 123 --squash\n$ true\n' > "$au/logs/$r1.2.commands"
+printf '{"cost_usd_estimate": 9.99}\n' > "$au/logs/$r1.usage.json"
+printf '{"cost_usd_estimate": 1.5}\n' > "$au/logs/$r1.2.usage.json"
+out="$(aurun "$r1.2")"
+grep -q 'all 1 quoted command' <<<"$out" \
+    && ok "the audit of a second run in one minute reads that run's record" \
+    || bad "the audit of $r1.2 read another run's record: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-120)"
+out="$(MAINTAINER_STATE="$au" MAINTAINER_SLUG=o/r MAINTAINER_REPO=/tmp MAINTAINER_ACCOUNT=t \
+    MAINTAINER_PROFILE=au python3 "$root/bin/maintainer" digest "$r1.2" --compact 2>&1)"
+grep -q '2 commands run' <<<"$out" && grep -qF '~$1.50' <<<"$out" \
+    && ok "and its digest counts its own commands and its own spend" \
+    || bad "the digest of $r1.2 did not read its own files: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-160)"
+# `start` creates the record under the same whole id, before anything can fail.
+sm="$stub_dir/sameminute"; rm -rf "$sm"; mkdir -p "$sm/runs" "$sm/logs"
+python3 -c 'import datetime, sys
+for minute in range(3):
+    stamp = (datetime.datetime.now() + datetime.timedelta(minutes=minute)).strftime("%Y-%m-%dT%H-%M")
+    open(f"{sys.argv[1]}/{stamp}-review.md", "w").close()' "$sm/runs"
+make_stub gh 'exit 1'
+HOME="$sm" PATH="$stub_dir:$PATH" MAINTAINER_STATE="$sm" MAINTAINER_SLUG=o/r MAINTAINER_REPO="$sm/no-repo" \
+    MAINTAINER_ACCOUNT=t MAINTAINER_PROFILE=sm MAINTAINER_TASKS=review \
+    python3 "$root/bin/maintainer" start review >/dev/null 2>&1
+made="$(cd "$sm/logs" && echo *.commands)"
+[[ "$made" =~ ^[0-9T-]+-review\.2\.commands$ ]] \
+    && ok "start creates the command record of a second run under its whole id" \
+    || bad "start of a second run in one minute created '$made'"
 
 # A run that died leaves a log and no report, and `audit --all` walked runs/
 # only, so the dead run was invisible to the one tool whose job is to say what
@@ -313,6 +344,40 @@ out=$(MAINTAINER_POST=on firun --title 'a completely different wording' --finger
 grep -q 'already filed as #8 (closed)' <<<"$out" \
     && ok "an explicit fingerprint dedups across different titles, and reports the closed one" \
     || bad "the explicit-fingerprint dedup did not fire: $(printf '%s' "$out"|tr '\n' ' '|cut -c1-90)"
+
+# Titles with no ASCII letter all normalised to the empty string, so every finding after the first
+# read as already filed (#186). The last two pairs differ only in combining marks, which `\w` drops.
+fpof() { MAINTAINER_POST=off firun --title "$1" --body b | sed -n 's/.*\[\([0-9a-f]\{16\}\)\]$/\1/p'; }
+first="$(fpof '日本語のバグ')"
+make_stub gh "case \"\$*\" in
+  *'issue list'*) printf '[{\"number\":11,\"state\":\"OPEN\",\"title\":\"first\",\"body\":\"<!-- maintainer-finding: $first -->\"}]';;
+  *'api user'*) echo testuser;;
+  *'issue create'*) echo 'https://github.com/o/r/issues/102';;
+esac"
+out=$(MAINTAINER_POST=on firun --title '別の問題' --body 'b')
+grep -q 'issues/102' <<<"$out" \
+    && ok "a second finding with a title in another script is filed" \
+    || bad "a distinct non-Latin finding read as already filed: $(printf '%s' "$out"|tr '\n' ' '|cut -c1-90)"
+out=$(MAINTAINER_POST=on firun --title '  日本語のバグ!  ' --body 'b')
+grep -q 'already filed as #11' <<<"$out" \
+    && ok "and the first one, with other punctuation and spacing, is still recognised" \
+    || bad "the same non-Latin title was filed twice: $(printf '%s' "$out"|tr '\n' ' '|cut -c1-90)"
+[ "$(fpof 'ОШИБКА ПРИ СТАРТЕ')" = "$(fpof 'ошибка при старте')" ] \
+    && [ "$(fpof 'की बग')" != "$(fpof 'का बग')" ] && [ "$(fpof 'ผิด')" != "$(fpof 'ผด')" ] \
+    && ok "a title is compared without case and with its vowel marks" \
+    || bad "case split one title in two, or a vowel mark did not tell two titles apart"
+# An ASCII title keeps the fingerprint it had, or every filed issue would be filed once more.
+[ "$(fpof 'MIN_HOURS  is ignored: `gc` --dry-run!')" = "$(python3 -c "import hashlib; print(hashlib.sha1(b'minhours is ignored gc dryrun').hexdigest()[:16])")" ] \
+    && ok "an ASCII title keeps its old fingerprint" || bad "the fingerprint of an ASCII title changed"
+: > "$fi/calls"
+make_stub gh "printf '%s\n' \"\$*\" >> '$fi/calls'; echo '[]'"
+out=$(MAINTAINER_POST=on firun --title '!!! ???' --body 'b'); rc=$?
+[ "$rc" != 0 ] && grep -q -- '--fingerprint' <<<"$out" && [ ! -s "$fi/calls" ] \
+    && ok "a title with no letter or number is refused, and gh is never asked" \
+    || bad "an all-punctuation title was not refused (rc=$rc): $(printf '%s' "$out"|tr '\n' ' '|cut -c1-90)"
+out=$(MAINTAINER_POST=off firun --title '!!! ???' --fingerprint odd-title --body 'b')
+grep -q 'would file' <<<"$out" \
+    && ok "and --fingerprint files it" || bad "--fingerprint did not get past an all-punctuation title"
 
 # A missing body is refused rather than filing a titled-but-empty issue.
 out=$(MAINTAINER_POST=on firun --title 'x'); rc=$?

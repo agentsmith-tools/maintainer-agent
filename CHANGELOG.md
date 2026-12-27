@@ -20,6 +20,13 @@ middle digit.
 - **`claims` no longer asks for a check-in on a hold whose holder has an open pull request for it (#431).** It read
   only the age of the holder's last comment, so #251 read as stale with PR #391 waiting on a review. It now
   prints `active; working in PR #N`, and `stale` skips the same hold as before.
+- **A second run in the same minute read the first run's transcript and spend (#180).** `audit`, `digest` and
+  `status` dropped the `.2` from the run id, while the log, the command record and the usage file keep it. They now
+  read the files under the whole id, and `start` creates the record there.
+- **`file-issue` gave every title without ASCII letters the same fingerprint (#186).** The second such finding read
+  as already filed, so it was never posted. The fingerprint now keeps the letters, combining marks and numbers of any
+  script, and a title with none of them needs `--fingerprint`. An ASCII title hashes as before. An issue filed from a
+  title with other letters carries the old hash, so finding it again can file it once more.
 
 ## [0.14.5] - 2026-12-27
 

@@ -5,7 +5,7 @@
 # codes by value: 0, 1 and 75.
 #
 # Pins current behaviour. Plan decisions are named where one applies: F6 for the
-# log-stem mismatch.
+# name of a second run's log and command record.
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/lib-run.sh"
@@ -239,8 +239,8 @@ case_log_folded() {
 cz_case "log: an existing log under the run id is never replaced, this run's lines are appended to it" case_log_folded
 
 # Pins plan decision F6. The helper names a second run of the same minute
-# "<stamp>-<task>.2" and looks for logs and commands under "<stamp>-<task>"; run.sh
-# renames its log to the full run id, so the two disagree.
+# "<stamp>-<task>.2"; run.sh renames its log to that full id, and the helper reads
+# the same names (#180).
 case_log_stem_mismatch() {
     setup
     rz_start_id "$RZ_RUNID.2"
@@ -251,7 +251,7 @@ case_log_stem_mismatch() {
     cz_expect_file "$RZ_LOGS/$RZ_RUNID.2.commands"
     cz_expect_no_file "$RZ_LOGS/$RZ_RUNID.commands"
 }
-cz_case "log: a run id with a .2 suffix names the log <id>.2.log, not the stem the helper reads (plan decision F6)" case_log_stem_mismatch
+cz_case "log: a run id with a .2 suffix names the log <id>.2.log and its record <id>.2.commands (plan decision F6)" case_log_stem_mismatch
 
 # --- the failure paths ---------------------------------------------------------------
 
