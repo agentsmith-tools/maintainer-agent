@@ -1,27 +1,67 @@
 ---
 name: release
 
+# Three ways in:
+#
+#   push a v* tag                  the gates run on it, then its release is published
+#   Run workflow: version and sha  the commit is checked and gated, then tagged (annotated) and published
+#   Run workflow: tag              the gates run on an existing tag and its release is published again
+#
+# A tag pushed with this workflow's own token starts no workflow, so the second way does the whole
+# release in one run. The checks are in .github/scripts/release.py, which the plan and publish jobs take from
+# this workflow's own commit, so a commit older than the script can still be released.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
+      version:
+        description: "New release: the version, e.g. 0.14.5"
+        type: string
+      sha:
+        description: "New release: the full 40-character commit SHA on main"
+        type: string
       tag:
-        description: "tag to release, e.g. v0.2.0"
-        required: true
+        description: "Or, alone: an existing tag to publish again, e.g. v0.14.4"
+        type: string
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    name: what is being released
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      tag: ${{ steps.plan.outputs.tag }}
+      commit: ${{ steps.plan.outputs.commit }}
+    steps:
+      - name: Checkout this workflow's own commit, with all history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check the request
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ inputs.sha }}
+          TAG: ${{ inputs.tag }}
+        run: python3 .github/scripts/release.py plan >> "$GITHUB_OUTPUT"
+
   gates:
-    name: the gates, on the tag
+    name: the gates, on the commit
+    needs: plan
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Checkout the commit being released
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
       - name: Offline test suite
         run: ./tests/run-tests.sh
       - name: Eval rules, every profile
@@ -38,39 +78,35 @@ jobs:
 
   publish:
     name: publish the release
-    needs: gates
+    needs: [plan, gates]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Checkout this workflow's own commit, with all history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ github.event.inputs.tag || github.ref }}
 
+      # A human wrote the CHANGELOG deliberately. Generating notes from commit
+      # subjects is how a release announces "fix(daemon): gate mutating query
+      # actions" and never mentions the authorization fix. Read before the tag
+      # is made, so a version with no notes leaves nothing behind.
       - name: The notes come from the CHANGELOG, not from commit subjects
-        id: notes
-        run: |
-          tag="${{ github.event.inputs.tag || github.ref_name }}"
-          ver="${tag#v}"
-          # A human wrote the CHANGELOG deliberately. Generating notes from
-          # commit subjects is how a release announces "fix(daemon): gate
-          # mutating query actions" and never mentions the authorization fix.
-          python3 - "$ver" > /tmp/notes.md <<'PY'
-          import re, sys
-          ver = sys.argv[1]
-          text = open("CHANGELOG.md").read()
-          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=\n## \[|\Z)", text, re.S | re.M)
-          if not m:
-              sys.exit(f"CHANGELOG.md has no section for {ver}; refusing to invent release notes")
-          print(m.group(1).strip())
-          PY
-          echo "wrote $(wc -l < /tmp/notes.md) lines of notes"
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: python3 .github/scripts/release.py notes "$TAG" "$COMMIT" > "$RUNNER_TEMP/notes.md"
 
-      - name: Create the release
+      - name: Create the annotated tag
+        if: needs.plan.outputs.mode == 'new'
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: python3 .github/scripts/release.py tag "$TAG" "$COMMIT"
+
+      - name: Create the release, or replace the notes of the one that exists
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="${{ github.event.inputs.tag || github.ref_name }}"
-          gh release create "$tag" --title "$tag" --notes-file /tmp/notes.md --verify-tag
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: python3 .github/scripts/release.py publish "$TAG" "$RUNNER_TEMP/notes.md"

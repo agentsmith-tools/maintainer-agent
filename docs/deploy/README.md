@@ -76,7 +76,26 @@ tasks will.
 
 ## Releasing the tool itself
 
-`.github/workflows/release.yml` runs on a `v*` tag: the gates run against the
-tag, then the release is published with notes taken from the CHANGELOG rather
-than from commit subjects. A tag whose version has no CHANGELOG section is
-refused rather than given invented notes.
+`.github/workflows/release.yml` creates the release: the gates run against the
+commit, then the release is published with notes taken from the CHANGELOG rather
+than from commit subjects. A version with no CHANGELOG section is refused rather
+than given invented notes. Leave creating the release to the workflow. If one
+already exists for the tag, the workflow replaces its notes.
+
+From a browser: **Actions**, **release**, **Run workflow**, leave **Use workflow
+from** on `main`, and give `version` (`0.14.5`) and `sha` (the full commit on
+main). The run stops before the gates if main was never at that commit, if the
+version is not the newest one in the CHANGELOG at that commit, if entries are
+left under `[Unreleased]` there, or if the tag names another commit. Otherwise it
+runs the gates, pushes an annotated, unsigned tag and publishes. A second run
+with the same two values changes nothing but the notes.
+
+A pushed `v*` tag runs the same workflow, so push a signed tag yourself when you
+want one: `git tag -s v0.14.5 -m v0.14.5 <sha> && git push origin v0.14.5`. To
+publish an existing tag again, run the workflow with only `tag`.
+
+GitHub can refuse a tag from the workflow token when the tagged commit's workflow
+files are older than the ones in the repository now. The run then stops at the
+tag step and no tag exists. Create the release by hand with that commit as its
+target, then run the workflow again with the same version and SHA: it keeps that
+tag, which the web form makes lightweight, and writes the notes.

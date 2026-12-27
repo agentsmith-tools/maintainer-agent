@@ -10,6 +10,13 @@ middle digit.
 
 ## [Unreleased]
 
+### Added
+
+- **A release can be cut from the Actions tab.** `release.yml` takes a version and a full commit SHA. It stops at a
+  commit main was never at, a version that is not the newest one in that commit's CHANGELOG, entries left under
+  `[Unreleased]` there or a tag that names another commit. Otherwise it runs the gates on that commit, pushes an
+  annotated tag and publishes the CHANGELOG section. A pushed `v*` tag works as before.
+
 ### Changed
 
 - **`CLAIM_STALE_DAYS` is gone; `claims` reads `STALE_HOLD_DAYS` (#431).** With 7 days for one and 9 for the other,
@@ -20,6 +27,9 @@ middle digit.
 - **`claims` no longer asks for a check-in on a hold whose holder has an open pull request for it (#431).** It read
   only the age of the holder's last comment, so #251 read as stale with PR #391 waiting on a review. It now
   prints `active; working in PR #N`, and `stale` skips the same hold as before.
+- **The release workflow passes when the release already exists (#297).** It failed with `tag_name already exists`
+  if somebody made the release by hand before its last step. It now gives that release the notes from the
+  CHANGELOG. The tag name reaches the workflow's shell through a variable instead of being pasted into the script.
 
 ## [0.14.5] - 2026-12-27
 

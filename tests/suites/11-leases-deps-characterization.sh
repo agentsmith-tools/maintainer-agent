@@ -1818,6 +1818,13 @@ rimg_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_repair_images.py"
     && ok "repair-images moves the live tag only after a build and a smoke run, once per recipe in six hours, and never with the flag off (19 cases)" \
     || bad "maintainer repair-images failed its cases (rc=$rimg_rc, tests/test_repair_images.py): $(printf '%s' "$rimg_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
 
+echo "== the release workflow cuts a tag only for what main was at, and never moves one =="
+# Only this line runs tests/test_release.py. The count is asserted because a file that selects no test also exits 0.
+rel_out="$(MX_TREE="$root" python3 -B "$suite_root/tests/test_release.py" 2>&1)"; rel_rc=$?
+[ "$rel_rc" = 0 ] && grep -q '^Ran 31 tests' <<<"$rel_out" \
+    && ok "a release needs a commit main was at and the version its CHANGELOG names, pushes an annotated tag it never moves, and replaces the notes of a release made by hand (31 cases)" \
+    || bad "the release cases failed (rc=$rel_rc, tests/test_release.py): $(printf '%s' "$rel_out" | tail -3 | tr '\n' ' ' | cut -c1-160)"
+
 echo "== snapshot() stops when gh cannot list PRs or issues =="
 # Only this line runs tests/test_snapshot_gh_failure.py: a python file under
 # tests/ runs only when a case names it.
