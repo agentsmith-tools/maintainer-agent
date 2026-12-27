@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Characterization: platform/posix/install-cron.sh, platform/macos/install-launchd.sh
 # and platform/linux/{alert.sh,run-instance.sh}, plus the text of the two unit
-# files that wire the alert (plan decision F7: the %n instance mismatch).
+# files that wire the alert.
 #
 # crontab, launchctl, systemctl and notify-send are stubs. A case deploys a real
 # install into a scratch HOME first, because both installers read the deployed
@@ -384,28 +384,24 @@ case_alert_notify_fails() {
 }
 ci_case "alert: a failing notify-send does not change the exit code" case_alert_notify_fails
 
-# Plan decision F7. systemd passes %n, the full unit name, as the instance, so
-# alert.sh gets "maintainer@sysknife-ci.service" where it expects "sysknife-ci".
-# The profile it derives is then "maintainer@sysknife", which has no state
-# directory, so the alert lands in EVERY *-maint directory, and the popup names
-# a unit that does not exist. Pinned here so the port reproduces it until the
-# decision is made.
+# The run unit forwards %i (profile-task). Passing %n instead would give
+# alert.sh the full unit name and double the prefix and suffix in the hint.
 case_alert_f7_instance() {
     state sysknife; state magent
-    ci_alert maintainer@sysknife-ci.service
-    cz_check "sysknife alerts.log" "$(alerts sysknife)" "$(LOGLINE maintainer@sysknife-ci.service)"
-    cz_check "magent alerts.log" "$(alerts magent)" "$(LOGLINE maintainer@sysknife-ci.service)"
-    grep -qF 'journalctl --user -u maintainer@maintainer@sysknife-ci.service.service -n 40' "$CZ_CASE/notify.calls" \
-        || cz_note_fail "the popup does not name the doubled unit"
+    ci_alert sysknife-review
+    cz_check "sysknife alerts.log" "$(alerts sysknife)" "$(LOGLINE sysknife-review)"
+    cz_expect_no_file "$CZ_HOME/.local/state/magent-maint/logs"
+    grep -qF 'journalctl --user -u maintainer@sysknife-review.service -n 40' "$CZ_CASE/notify.calls" \
+        || cz_note_fail "the popup does not name the failing run unit"
 }
-ci_case "alert F7: the instance systemd passes lands the alert in every profile's log (pins current behaviour, plan decision F7)" case_alert_f7_instance
+ci_case "alert F7: the popup names the failing unit and only its profile is alerted" case_alert_f7_instance
 
 case_unit_text_f7() {
-    grep -qx 'OnFailure=maintainer-alert@%n.service' "$CZ_TREE/platform/linux/maintainer@.service" || cz_note_fail "maintainer@.service no longer says OnFailure=maintainer-alert@%n.service"
+    grep -qx 'OnFailure=maintainer-alert@%i.service' "$CZ_TREE/platform/linux/maintainer@.service" || cz_note_fail "maintainer@.service no longer says OnFailure=maintainer-alert@%i.service"
     grep -qx 'ExecStart=%h/.local/share/maintainer/alert.sh %i' "$CZ_TREE/platform/linux/maintainer-alert@.service" || cz_note_fail "maintainer-alert@.service no longer passes %i"
     cz_check "OnFailure lines" "$(grep -c '^OnFailure=' "$CZ_TREE/platform/linux/maintainer@.service")" "1"
 }
-ci_case "alert F7: the run unit hands %n to the alert unit, which passes %i to alert.sh (pins current behaviour, plan decision F7)" case_unit_text_f7
+ci_case "alert F7: both units pass the bare instance to alert.sh" case_unit_text_f7
 
 # --- the unit files, as deployed -----------------------------------------------------------------
 

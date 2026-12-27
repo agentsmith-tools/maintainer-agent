@@ -480,6 +480,17 @@ grep -q 'sort -u' "$root/platform/linux/alert.sh" \
     && ok "and writes it once, not once per matching glob" \
     || bad "both state globs match the same directory, so alerts are double-counted"
 sc_end; fi
+grep -Fxq 'OnFailure=maintainer-alert@%i.service' "$root/platform/linux/maintainer@.service" \
+    && ok "OnFailure forwards the bare profile-task instance" \
+    || bad "OnFailure must pass %i to the alert unit"
+alert_home="$stub_dir/alert-home"
+alert_state="$alert_home/.local/state"
+mkdir -p "$alert_state/sysknife-maint" "$alert_state/magent-maint"
+HOME="$alert_home" MAINTAINER_NOTIFY=off bash "$root/platform/linux/alert.sh" sysknife-review \
+    && grep -qF 'ALERT sysknife-review:' "$alert_state/sysknife-maint/logs/alerts.log" \
+    && [ ! -e "$alert_state/magent-maint/logs/alerts.log" ] \
+    && ok "a sysknife failure only alerts sysknife" \
+    || bad "the alert did not reach exactly the failing profile"
 grep -q 'ExecStart=%h/.local/share/maintainer/alert.sh' "$root/platform/linux/maintainer-alert@.service" \
     && ok "the unit calls a script rather than quoting shell into ExecStart" \
     || bad "systemd refuses the inline version with Unbalanced quoting"
