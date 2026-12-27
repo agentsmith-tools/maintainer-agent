@@ -133,6 +133,12 @@ class TranscriptDeniedCalls(unittest.TestCase):
         self.assertTrue(module._claim_in(
             "gh pr merge 5 --squash", "$ gh pr merge 5 --squash\n"))
 
+    def test_audit_does_not_match_an_indented_continuation(self):
+        module = load_maintainer()
+        record = "$ echo a\n  $ git push origin main\n"
+        self.assertFalse(module._claim_in("git push origin main", record))
+        self.assertTrue(module._claim_in("echo a", record))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -726,8 +726,13 @@ def _claim_in(claim: str, record: str) -> bool:
     # The transcript marks a call the wall refused as `# DENIED $ ...`. It is
     # kept in the record for audit, but it did not run, so it must not satisfy
     # a report's claim that the command ran.
-    lines = "\n".join(" ".join(line.split()) for line in record.splitlines()
-                      if not line.lstrip().startswith("# DENIED "))
+    lines = "\n".join(
+        " ".join(line.split()) for line in record.splitlines()
+        if not line.lstrip().startswith("# DENIED ")
+        # An indented `$ ` is a continuation of the multi-line command above
+        # it, not a new tool entry. Before continuations were indented, a
+        # command's second line could plant this and audit clean.
+        and not (line[:1] in " \t" and line.lstrip().startswith("$ ")))
     left = r"(?:^|\n|\$ |(?<=[;&|(]))[ \t]*"
     right = r"(?=$|\n|[ \t]*\$ |[ \t]*(?:;|\||\)|\d*>|<|&))"
     if re.search(left + re.escape(claim) + right, lines):
@@ -4471,7 +4476,9 @@ def digest_lines(run_id: str, compact: bool = False) -> list[str]:
     if report.exists():
         n = len(report.read_text().splitlines())
         cmds = LOGS / f"{_log_stem(run_id)}.commands"
-        ncmd = len(cmds.read_text().splitlines()) if cmds.exists() else None
+        ncmd = (sum(1 for line in cmds.read_text().splitlines()
+                    if line.startswith("$ "))
+                if cmds.exists() else None)
         lines.append(f"report {n} lines" + (
             f" · {ncmd} commands run" if ncmd is not None
             else " · command record missing"))
