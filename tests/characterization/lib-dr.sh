@@ -465,7 +465,7 @@ sys.exit(int(open(key + ".rc").read()))
 STUBPY
     : > "$CZ_CASE/calls/wall-probe"
     dr_settings "$pdir/settings.json" 120
-    dr_settings "$pdir/settings-rehearsal.json" 120
+    dr_settings "$pdir/settings-rehearsal.json" 121  # the live rules and one more
 
     # The repository the deployment came from: one commit, clean, with an origin
     # ref that equals HEAD. VERSION records its short head.
@@ -532,7 +532,7 @@ dr_exp_healthy() {
     dr_exp_ok "profile 'magent' present"
     dr_exp_ok "deny wall generated, 120 rules"
     dr_exp_ok "credential Read rules use the home-relative form that actually denies"
-    dr_exp_ok "rehearsal wall present, 120 rules (POST=off posts nothing)"
+    dr_exp_ok "rehearsal wall present, 121 rules (POST=off posts nothing)"
     dr_exp_ok "$DR_PROBE_OK"
     dr_exp_head "Backend"
     dr_exp_ok "flock on PATH"

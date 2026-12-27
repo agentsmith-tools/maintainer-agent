@@ -259,7 +259,47 @@ grep -q 'it is stale' <<<"$(doc_run)" && ok "a 5-rule wall is under the default 
 grep -q 'it is stale' <<<"$(doc_run MAINTAINER_DENY_WALL_MIN_RULES=3)" \
     && bad "MAINTAINER_DENY_WALL_MIN_RULES=3 did not lower the floor" \
     || ok "and MAINTAINER_DENY_WALL_MIN_RULES moves it"
-rm -f "$stub_dir/gh"
+# A floor that is not a whole number compares with nothing, so it must read red (#144).
+dwall() { # dwall <file> <rules> [dropped]: rule<dropped> .. rule<rules - 1>, plus the Read rule
+    python3 -c 'import json,sys
+n, first = int(sys.argv[2]), int(sys.argv[3])
+json.dump({"permissions":{"deny":["Bash(rule%d:*)" % i for i in range(first, n)] + ["Read(~/.ssh/**)"]}}, open(sys.argv[1],"w"))' \
+        "$dh/.local/share/maintainer/profiles/p/$1" "$2" "${3:-0}"
+}
+dwall settings.json 120
+dwall settings-rehearsal.json 130
+dout="$(doc_run MAINTAINER_DENY_WALL_MIN_RULES=1OO)"
+grep -q "FAIL.*DENY_WALL_MIN_RULES '1OO' is not a whole number" <<<"$dout" \
+    && ! grep -qE 'ok.*(deny wall generated|rehearsal wall present)' <<<"$dout" \
+    && ok "a floor that is not a whole number fails both walls instead of passing them" \
+    || bad "DENY_WALL_MIN_RULES=1OO read green: $(grep -E 'wall' <<<"$dout" | tr '\n' ' ')"
+printf 'REPO_SLUG="o/r"\nDENY_WALL_MIN_RULES=\n' > "$dh/.local/share/maintainer/profiles/p/profile.env"
+dout="$(doc_run)"
+grep -q "FAIL.*DENY_WALL_MIN_RULES '' is not a whole number" <<<"$dout" \
+    && ! grep -qE 'ok.*(deny wall generated|rehearsal wall present)' <<<"$dout" \
+    && ok "and so does an empty one in profile.env" \
+    || bad "an empty DENY_WALL_MIN_RULES read green: $(grep -E 'wall' <<<"$dout" | tr '\n' ' ')"
+printf 'REPO_SLUG="o/r"\n' > "$dh/.local/share/maintainer/profiles/p/profile.env"
+# The rehearsal wall is held to what the live one is, and to holding all of it (#189).
+grep -q 'ok.*rehearsal wall present, 131 rules' <<<"$(doc_run)" \
+    && ok "a rehearsal wall that holds the live rules and more is green" \
+    || bad "a good rehearsal wall was not green: $(doc_run | grep rehearsal | tr '\n' ' ')"
+rehearsal_fails() { # rehearsal_fails <what> <message the FAIL line must carry>
+    local out; out="$(doc_run)"
+    grep -q "FAIL.*$2" <<<"$out" && ! grep -q 'ok.*rehearsal wall' <<<"$out" \
+        && ok "$1" || bad "$1: $(grep -i rehearsal <<<"$out" | tr '\n' ' ')"
+}
+printf '{"permissions":{"deny":["Bash(' > "$dh/.local/share/maintainer/profiles/p/settings-rehearsal.json"
+rehearsal_fails "a truncated rehearsal wall fails" "rehearsal wall is not valid JSON"
+: > "$dh/.local/share/maintainer/profiles/p/settings-rehearsal.json"
+rehearsal_fails "an empty rehearsal wall file fails" "rehearsal wall is not valid JSON"
+printf '{"permissions":{"deny":[]}}' > "$dh/.local/share/maintainer/profiles/p/settings-rehearsal.json"
+rehearsal_fails "a rehearsal wall with no rule fails" "rehearsal wall has only 0 rules"
+dwall settings-rehearsal.json 130 1
+rehearsal_fails "a rehearsal wall that lacks one live rule fails" "cannot confirm the rehearsal wall holds every live rule"
+dwall settings-rehearsal.json 120
+rehearsal_fails "a rehearsal wall that is a copy of the live one fails, as it blocks no post" "cannot confirm the rehearsal wall holds every live rule"
+rm -f "$dh/.local/share/maintainer/profiles/p/settings-rehearsal.json" "$stub_dir/gh"
 
 echo "== no repository, profile or account is written into bin/ and lib/ =="
 # `maintainer run` read `os.environ.get("MAINTAINER_PROFILE", "sysknife")` while

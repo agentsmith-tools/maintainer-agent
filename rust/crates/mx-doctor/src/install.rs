@@ -6,6 +6,7 @@ use crate::pyval;
 use crate::report::Item;
 use crate::text;
 use mx_core::Fact;
+use std::collections::BTreeSet;
 
 /// What the deny wall file says: the rule count, when Python could read it.
 #[must_use]
@@ -18,6 +19,62 @@ pub fn rule_count(contents: &Fact<Vec<u8>>) -> Option<usize> {
 /// The rule count a `python3 -c` snippet prints, or nothing when python3 is absent.
 fn count_rules(ctx: &Ctx<'_>, contents: &Fact<Vec<u8>>) -> Option<usize> {
     if ctx.python_available() { rule_count(contents) } else { None }
+}
+
+/// `set(json.load(f)["permissions"]["deny"])`: a list's entries or an object's keys. `None` where the
+/// snippet fails: an unreadable file, no such key, or an entry Python cannot hash.
+fn rule_set(contents: &Fact<Vec<u8>>) -> Option<BTreeSet<String>> {
+    let Fact::Known(bytes) = contents else { return None };
+    let value = pyval::parse(bytes).ok()?;
+    let deny = pyval::index(&value, &["permissions", "deny"])?;
+    if let Some(keys) = deny.as_object() {
+        return Some(keys.keys().map(|key| format!("{key:?}")).collect());
+    }
+    deny.as_array()?
+        .iter()
+        .map(|rule| match rule.as_str() {
+            Some(text) => Some(format!("{text:?}")),
+            None => (!rule.is_array() && !rule.is_object()).then(|| rule.to_string()),
+        })
+        .collect()
+}
+
+/// `live < rehearsal`: the rehearsal wall holds every rule of the live one, and more.
+fn extends(live: &Fact<Vec<u8>>, rehearsal: &Fact<Vec<u8>>) -> bool {
+    match (rule_set(live), rule_set(rehearsal)) {
+        (Some(live), Some(rehearsal)) => live.is_subset(&rehearsal) && live.len() < rehearsal.len(),
+        _ => false,
+    }
+}
+
+/// `wall_floor_met`: the count of the wall `name` when it is at least `DENY_WALL_MIN_RULES`, else
+/// `None` after saying why. A floor that is not a whole number compares with nothing.
+fn wall_floor_met(
+    ctx: &Ctx<'_>,
+    out: &mut Out,
+    name: &str,
+    count: Option<usize>,
+) -> Result<Option<usize>, Stop> {
+    let Some(n) = count else {
+        out.add(Item::fail(format!("{name} is not valid JSON"), "reinstall"));
+        return Ok(None);
+    };
+    let floor = ctx.settings.need("DENY_WALL_MIN_RULES", 87, out)?;
+    let Some(least) = text::test_int(floor) else {
+        out.add(Item::fail(
+            format!("{name} not checked: DENY_WALL_MIN_RULES '{floor}' is not a whole number"),
+            "set it in profile.env",
+        ));
+        return Ok(None);
+    };
+    if i64::try_from(n).is_ok_and(|n| n < least) {
+        out.add(Item::fail(
+            format!("{name} has only {n} rules, under the floor of {floor}; it is stale"),
+            format!("rm -rf {} && ./install.sh", ctx.share),
+        ));
+        return Ok(None);
+    }
+    Ok(Some(n))
 }
 
 /// Deployment.
@@ -92,29 +149,8 @@ pub fn profile_and_containment(ctx: &Ctx<'_>, out: &mut Out) -> Result<(), Stop>
         ));
     } else if ctx.host.stat(&settings_path).is_file() {
         let contents = ctx.host.read(&settings_path);
-        match count_rules(ctx, &contents) {
-            None => out.add(Item::fail("deny wall is not valid JSON", "reinstall")),
-            Some(n) => {
-                let floor = ctx.settings.need("DENY_WALL_MIN_RULES", 92, out)?;
-                // `[ N -lt FLOOR ]` with a floor that is not a number prints an error
-                // and is false, so the wall reads as generated.
-                let under = if let Some(floor) = text::test_int(floor) {
-                    i64::try_from(n).is_ok_and(|n| n < floor)
-                } else {
-                    out.warn_text(&text::integer_expected(92, floor));
-                    false
-                };
-                if under {
-                    out.add(Item::fail(
-                        format!(
-                            "deny wall has only {n} rules, under the floor of {floor}; it is stale"
-                        ),
-                        format!("rm -rf {share} && ./install.sh"),
-                    ));
-                } else {
-                    out.add(Item::ok(format!("deny wall generated, {n} rules")));
-                }
-            }
+        if let Some(n) = wall_floor_met(ctx, out, "deny wall", count_rules(ctx, &contents))? {
+            out.add(Item::ok(format!("deny wall generated, {n} rules")));
         }
         let bytes = contents.known().unwrap_or_default();
         let has = |needle: &[u8]| bytes.windows(needle.len()).any(|window| window == needle);
@@ -141,11 +177,19 @@ pub fn profile_and_containment(ctx: &Ctx<'_>, out: &mut Out) -> Result<(), Stop>
     // it, the wall it needs must exist.
     let rehearsal = format!("{pdir}/settings-rehearsal.json");
     if ctx.host.stat(&rehearsal).is_file() {
-        let count =
-            count_rules(ctx, &ctx.host.read(&rehearsal)).map(|n| n.to_string()).unwrap_or_default();
-        out.add(Item::ok(format!(
-            "rehearsal wall present, {count} rules (POST=off posts nothing)"
-        )));
+        let wall = ctx.host.read(&rehearsal);
+        if let Some(n) = wall_floor_met(ctx, out, "rehearsal wall", count_rules(ctx, &wall))? {
+            if extends(&ctx.host.read(&settings_path), &wall) {
+                out.add(Item::ok(format!(
+                    "rehearsal wall present, {n} rules (POST=off posts nothing)"
+                )));
+            } else {
+                out.add(Item::fail(
+                    "cannot confirm the rehearsal wall holds every live rule and more; POST=off may post",
+                    "re-run ./install.sh, which renders both walls",
+                ));
+            }
+        }
     } else {
         out.add(Item::warn(
             "no rehearsal wall; POST=off would refuse to start",

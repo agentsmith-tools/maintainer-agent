@@ -21,7 +21,7 @@ fn healthy_profile(rig: &Rig) {
     rig.host.file(&format!("{p}/profile.env"), b"", false, 0);
     rig.host.file(&format!("{p}/deny.json"), b"{}", false, 0);
     rig.host.file(&format!("{p}/settings.json"), settings_json(120).as_bytes(), false, 0);
-    rig.host.file(&format!("{p}/settings-rehearsal.json"), settings_json(120).as_bytes(), false, 0);
+    rig.host.file(&format!("{p}/settings-rehearsal.json"), settings_json(121).as_bytes(), false, 0);
     rig.probe_answers(0, &format!("{PROBE_OK}\n"));
 }
 
@@ -143,16 +143,20 @@ fn a_wall_of_exactly_the_floor_passes_and_one_rule_less_fails() {
 }
 
 #[test]
-fn a_floor_that_is_not_a_number_prints_the_test_error_and_lets_the_wall_pass() {
+fn a_floor_that_is_not_a_number_fails_both_walls() {
     let rig = Rig::new(&[("DENY_WALL_MIN_RULES", "abc")]);
     healthy_profile(&rig);
-    rig.host.file(&format!("{}/settings.json", rig.pdir()), settings_json(3).as_bytes(), false, 0);
     let (o, _) = wall_lines(&rig);
-    assert!(has_ok(&o.report, "deny wall generated, 3 rules"));
-    assert_eq!(
-        String::from_utf8_lossy(&o.stderr),
-        "maintainer-doctor: line 92: [: abc: integer expected\n"
-    );
+    for wall in ["deny wall", "rehearsal wall"] {
+        assert!(has_fail(
+            &o.report,
+            &format!("{wall} not checked: DENY_WALL_MIN_RULES 'abc' is not a whole number"),
+            "set it in profile.env"
+        ));
+    }
+    assert!(!dump(&o.report).contains("deny wall generated"), "{}", dump(&o.report));
+    assert!(!dump(&o.report).contains("rehearsal wall present"), "{}", dump(&o.report));
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "");
 }
 
 #[test]
@@ -164,7 +168,7 @@ fn an_unset_floor_ends_the_run_with_the_unbound_variable_status() {
     assert_eq!(r, Err(mx_doctor::ctx::Stop::Exit(1)));
     assert_eq!(
         String::from_utf8_lossy(&o.stderr),
-        "maintainer-doctor: line 92: DENY_WALL_MIN_RULES: unbound variable\n"
+        "maintainer-doctor: line 87: DENY_WALL_MIN_RULES: unbound variable\n"
     );
 }
 
@@ -425,13 +429,48 @@ fn a_profile_with_no_deny_json_is_not_probed() {
     assert!(!dump(&o.report).contains("wall probes"));
 }
 
-#[test]
-fn an_unparseable_rehearsal_wall_still_prints_ok_with_an_empty_count() {
+/// The doctor over a healthy profile whose rehearsal wall holds `wall`.
+fn rehearsal_report(wall: &str) -> mx_doctor::ctx::Out<'static> {
     let rig = Rig::new(&[]);
     healthy_profile(&rig);
-    rig.host.file(&format!("{}/settings-rehearsal.json", rig.pdir()), b"nope", false, 0);
+    let path = format!("{}/settings-rehearsal.json", rig.pdir());
+    rig.host.file(&path, wall.as_bytes(), false, 0);
     let (o, _) = wall_lines(&rig);
-    assert!(has_ok(&o.report, "rehearsal wall present,  rules (POST=off posts nothing)"));
+    assert!(!dump(&o.report).contains("rehearsal wall present"), "{}", dump(&o.report));
+    o
+}
+
+#[test]
+fn an_unparseable_or_empty_rehearsal_wall_fails_as_invalid_json() {
+    for wall in ["nope", "", "{\"permissions\":{\"deny\":[\"Bash("] {
+        let o = rehearsal_report(wall);
+        assert!(has_fail(&o.report, "rehearsal wall is not valid JSON", "reinstall"), "{wall}");
+    }
+}
+
+#[test]
+fn a_rehearsal_wall_under_the_floor_fails() {
+    let o = rehearsal_report("{\"permissions\":{\"deny\":[]}}");
+    assert!(has_fail(
+        &o.report,
+        "rehearsal wall has only 0 rules, under the floor of 100; it is stale",
+        &format!("rm -rf {SHARE} && ./install.sh")
+    ));
+}
+
+#[test]
+fn a_rehearsal_wall_that_lacks_a_live_rule_or_adds_none_fails() {
+    // The live wall of the healthy profile is `settings_json(120)`.
+    let lacking = settings_json(130).replace("\"Bash(rule0:*)\",", "");
+    let copy = settings_json(120);
+    for wall in [lacking, copy] {
+        let o = rehearsal_report(&wall);
+        assert!(has_fail(
+            &o.report,
+            "cannot confirm the rehearsal wall holds every live rule and more; POST=off may post",
+            "re-run ./install.sh, which renders both walls"
+        ));
+    }
 }
 
 #[test]

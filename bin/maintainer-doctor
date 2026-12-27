@@ -80,6 +80,16 @@ done
 
 head_ "Profile and containment"
 pdir="$share/profiles/$profile"
+# A wall meets the floor only when its count and the floor compare. A file that cannot be read gives
+# no count, and a floor that is not a whole number compares with nothing. Neither may read green.
+wall_floor_met() { # wall_floor_met <name> <count>
+    if [ -z "$2" ]; then red "$1 is not valid JSON" "reinstall"
+    elif [ "$2" -ge "$DENY_WALL_MIN_RULES" ] 2>/dev/null; then return 0
+    elif [ "$DENY_WALL_MIN_RULES" -ge 0 ] 2>/dev/null; then
+        red "$1 has only $2 rules, under the floor of $DENY_WALL_MIN_RULES; it is stale" "rm -rf $share && ./install.sh"
+    else red "$1 not checked: DENY_WALL_MIN_RULES '$DENY_WALL_MIN_RULES' is not a whole number" "set it in profile.env"; fi
+    return 1
+}
 if [ -f "$pdir/profile.env" ]; then green "profile '$profile' present"; else
     red "no profile '$profile'" "check profiles/ in the repository"; fi
 if [ -f "$pdir/settings.json.template" ]; then
@@ -88,10 +98,7 @@ elif [ ! -f "$pdir/deny.json" ]; then
     red "no deny.json for '$profile'" "every profile needs one; copy profiles/_template/deny.json"
 elif [ -f "$pdir/settings.json" ]; then
     n=$(python3 -c "import json;print(len(json.load(open('$pdir/settings.json'))['permissions']['deny']))" 2>/dev/null)
-    if [ -z "$n" ]; then red "deny wall is not valid JSON" "reinstall"
-    elif [ "$n" -lt "$DENY_WALL_MIN_RULES" ]; then
-        red "deny wall has only $n rules, under the floor of $DENY_WALL_MIN_RULES; it is stale" "rm -rf $share && ./install.sh"
-    else green "deny wall generated, $n rules"; fi
+    wall_floor_met "deny wall" "$n" && green "deny wall generated, $n rules"
     grep -q '__HOME__' "$pdir/settings.json" && red "unrendered __HOME__ left in the deny wall" "reinstall"
     # Measured: a single leading slash anchors to the settings directory, not to
     # the filesystem root, so Read(/home/you/.ssh/**) denies nothing. The ~/ form
@@ -108,7 +115,13 @@ else red "no deny wall at all" "./install.sh"; fi
 # the wall it needs must exist.
 if [ -f "$pdir/settings-rehearsal.json" ]; then
     r=$(python3 -c "import json;print(len(json.load(open('$pdir/settings-rehearsal.json'))['permissions']['deny']))" 2>/dev/null)
-    green "rehearsal wall present, $r rules (POST=off posts nothing)"
+    # render-settings.py writes it as the live wall plus the posting verbs, and refuses one that adds nothing.
+    if wall_floor_met "rehearsal wall" "$r"; then
+        if python3 -c 'import json,sys; live, rehearsal = (set(json.load(open(f))["permissions"]["deny"]) for f in sys.argv[1:]); sys.exit(not live < rehearsal)' \
+            "$pdir/settings.json" "$pdir/settings-rehearsal.json" 2>/dev/null; then
+            green "rehearsal wall present, $r rules (POST=off posts nothing)"
+        else red "cannot confirm the rehearsal wall holds every live rule and more; POST=off may post" "re-run ./install.sh, which renders both walls"; fi
+    fi
 else
     yellow "no rehearsal wall; POST=off would refuse to start" "./install.sh generates it"
 fi

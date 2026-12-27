@@ -40,7 +40,7 @@ fn without(rig: &mut Rig, name: &str, extra: &[(&str, &str)]) {
 #[test]
 fn an_unset_floor_grace_or_lease_limit_ends_the_run_with_status_1_and_the_bash_line_numbers() {
     for (name, line) in
-        [("DENY_WALL_MIN_RULES", 92), ("RED_GRACE_HOURS", 248), ("DOCTOR_LEASE_HOURS", 524)]
+        [("DENY_WALL_MIN_RULES", 87), ("RED_GRACE_HOURS", 261), ("DOCTOR_LEASE_HOURS", 524)]
     {
         let mut rig = Rig::new(&[]);
         without(
@@ -87,7 +87,7 @@ fn an_unset_run_limit_warns_on_line_210_and_goes_on_without_asking_gh_for_runs()
     assert_eq!(github::repository(&rig.ctx(), &mut o), Ok(()));
     assert_eq!(
         String::from_utf8_lossy(&o.stderr),
-        "maintainer-doctor: line 250: DOCTOR_RUN_LIMIT: unbound variable\n"
+        "maintainer-doctor: line 263: DOCTOR_RUN_LIMIT: unbound variable\n"
     );
     assert!(has_warn(
         &o.report,
@@ -152,7 +152,7 @@ fn an_empty_pattern_matches_a_non_empty_stream_only() {
 // --- B4: a host without python3 fails the checks the snippets were ---------------------------
 
 #[test]
-fn without_python3_the_wall_reads_as_invalid_json_and_the_rehearsal_count_is_empty() {
+fn without_python3_both_walls_read_as_invalid_json() {
     let rig = Rig::new(&[]);
     rig.proc.lack("python3");
     let p = rig.pdir();
@@ -165,7 +165,7 @@ fn without_python3_the_wall_reads_as_invalid_json_and_the_rehearsal_count_is_emp
     install::profile_and_containment(&rig.ctx(), &mut o).unwrap();
     assert!(has_fail(&o.report, "deny wall is not valid JSON", "reinstall"));
     assert!(
-        has_ok(&o.report, "rehearsal wall present,  rules (POST=off posts nothing)"),
+        has_fail(&o.report, "rehearsal wall is not valid JSON", "reinstall"),
         "{}",
         dump(&o.report)
     );
@@ -247,29 +247,22 @@ fn record(events: &mut Vec<(Stream, String)>) -> impl FnMut(Stream, &[u8]) -> bo
 
 #[test]
 fn a_diagnostic_lands_between_the_findings_that_surround_it_not_after_the_summary() {
-    let rig = Rig::new(&[("DENY_WALL_MIN_RULES", "abc")]);
-    let p = rig.pdir();
-    rig.host.file(&format!("{p}/profile.env"), b"", false, 0);
-    rig.host.file(&format!("{p}/deny.json"), b"{}", false, 0);
-    rig.host.file(
-        &format!("{p}/settings.json"),
-        b"{\"permissions\":{\"deny\":[\"Read(~/x)\"]}}",
-        false,
-        0,
-    );
+    let mut rig = Rig::new(&[]);
+    without(&mut rig, "DOCTOR_RUN_LIMIT", &[("REPO_SLUG", "o/r"), ("REPO_PATH", "")]);
+    rig.proc.have("gh", "/bin/gh");
     let mut events = Vec::new();
     {
         let mut emit = record(&mut events);
         let mut o = mx_doctor::ctx::Out::live(&mut emit);
-        install::profile_and_containment(&rig.ctx(), &mut o).unwrap();
+        github::repository(&rig.ctx(), &mut o).unwrap();
     }
     let at = |needle: &str| events.iter().position(|(_, t)| t.contains(needle)).unwrap();
-    let present = at("profile 'magent' present");
-    let note = at("integer expected");
-    let wall = at("deny wall generated");
-    assert!(present < note && note < wall, "{events:?}");
+    let before = at("the profile names no REPO_PATH");
+    let note = at("DOCTOR_RUN_LIMIT: unbound variable");
+    let after = at("could not read main's workflow runs");
+    assert!(before < note && note < after, "{events:?}");
     assert_eq!(events[note].0, Stream::Stderr);
-    assert_eq!(events[wall].0, Stream::Stdout);
+    assert_eq!(events[after].0, Stream::Stdout);
 }
 
 #[test]

@@ -328,9 +328,10 @@ case_wall_invalid() {
     cz_expect_rc 1
     dr_has_finding fail "deny wall is not valid JSON" "reinstall"
     dr_has_finding fail "no Read(~/...) rule; credential paths are not protected" "check credential_paths in deny.json and re-run ./install.sh"
-    dr_summary 36 0 2
+    dr_has_finding fail "cannot confirm the rehearsal wall holds every live rule and more; POST=off may post" "re-run ./install.sh, which renders both walls"
+    dr_summary 35 0 3
 }
-dr_case "profile: an unparseable settings.json fails twice, as invalid JSON and as lacking Read(~/" case_wall_invalid
+dr_case "profile: an unparseable settings.json fails as invalid JSON, as lacking Read(~/ and as unconfirmable for POST=off" case_wall_invalid
 
 case_wall_floor_under() {
     dr_install
@@ -397,15 +398,14 @@ case_rehearsal_missing() {
 }
 dr_case "profile: a missing rehearsal wall is a warning" case_rehearsal_missing
 
-# Pins current behaviour: the rehearsal wall is counted, never validated.
 case_rehearsal_invalid() {
     dr_install
     printf 'not json\n' > "$DR_SHARE/profiles/magent/settings-rehearsal.json"
     dr_doctor
-    cz_expect_rc 0
-    dr_has_finding ok "rehearsal wall present,  rules (POST=off posts nothing)"
+    cz_expect_rc 1
+    dr_has_finding fail "rehearsal wall is not valid JSON" "reinstall"
 }
-dr_case "profile: an unparseable rehearsal wall still prints ok, with an empty rule count (pins current behaviour)" case_rehearsal_invalid
+dr_case "profile: an unparseable rehearsal wall fails" case_rehearsal_invalid
 
 # --- the wall probe ---------------------------------------------------------------
 

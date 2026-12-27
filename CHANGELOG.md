@@ -20,6 +20,10 @@ middle digit.
 - **`claims` no longer asks for a check-in on a hold whose holder has an open pull request for it (#431).** It read
   only the age of the holder's last comment, so #251 read as stale with PR #391 waiting on a review. It now
   prints `active; working in PR #N`, and `stale` skips the same hold as before.
+- **The doctor read a deny wall it had not checked as green (#144, #189).** With `DENY_WALL_MIN_RULES` set to
+  anything but a whole number, the size test failed and the `ok` line printed. The rehearsal wall was green whenever
+  its file existed, truncated or empty included. Both walls now need a readable count at or over the floor, and the
+  rehearsal wall must also hold every live rule and at least one more.
 
 ## [0.14.5] - 2026-12-27
 

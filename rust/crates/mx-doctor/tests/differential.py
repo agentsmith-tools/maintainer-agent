@@ -246,7 +246,7 @@ def healthy(fx, rng):
     fx.put(s + "/scripts/wall_probe.py", PROBE_STUB)
     fx.answer("wall-probe", PROBE_OK, 0)
     fx.put(fx.pdir + "/settings.json", settings_json(120))
-    fx.put(fx.pdir + "/settings-rehearsal.json", settings_json(120))
+    fx.put(fx.pdir + "/settings-rehearsal.json", settings_json(121))
     fx.put(fx.home + "/.config/systemd/user/podman-userns-warmup.service", "[Service]\n")
     fx.mkdir(fx.state)
     for t in ("gh", "git", "claude", "podman", "systemctl", "loginctl", "systemd-run", "uname", "id",
@@ -366,12 +366,24 @@ def d_wall(fx, rng):
         fx.put(p + "/settings.json", "{}")
     elif k == "dict-deny":
         fx.put(p + "/settings.json", json.dumps({"permissions": {"deny": {str(i): 1 for i in range(130)}}}))
-    r = rng.choice(["ok", "ok", "missing", "invalid", "ok"])
+    r = rng.choice(["ok", "ok", "missing", "invalid", "empty", "copy", "lacking", "dict", "nested", "ok"])
     fx.notes.append("rehearsal=" + r)
     if r == "missing":
         fx.remove = getattr(fx, "remove", []) + [p + "/settings-rehearsal.json"]
     elif r == "invalid":
         fx.put(p + "/settings-rehearsal.json", "not json")
+    elif r == "empty":
+        fx.put(p + "/settings-rehearsal.json", json.dumps({"permissions": {"deny": []}}))
+    elif r == "copy":
+        fx.put(p + "/settings-rehearsal.json", settings_json(120))
+    elif r == "lacking":
+        fx.put(p + "/settings-rehearsal.json", settings_json(130).replace('"Bash(rule0:*)", ', ""))
+    elif r == "dict":
+        rules = json.loads(settings_json(121))["permissions"]["deny"]
+        fx.put(p + "/settings-rehearsal.json", json.dumps({"permissions": {"deny": {k: 1 for k in rules}}}))
+    elif r == "nested":
+        rules = json.loads(settings_json(121))["permissions"]["deny"] + [["x"]]
+        fx.put(p + "/settings-rehearsal.json", json.dumps({"permissions": {"deny": rules}}))
     pr = rng.choice(["ok"] * 5 + ["red", "red-long", "cannot", "other", "stderr", "both-streams", "silent", "script-missing"])
     fx.notes.append("probe=" + pr)
     if pr == "red":
