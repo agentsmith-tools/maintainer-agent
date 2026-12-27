@@ -18,7 +18,7 @@ use mx_receipt::{Stamp, iso_with_offset};
 use mx_sandbox::{ContainedTree, RealSandbox, SandboxError};
 use mx_suite::Runtime;
 use serde_json::Value;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -999,10 +999,19 @@ impl LockPort for FileLocks {
             .truncate(true)
             .open(file)
             .map_err(|_| LockError::Unopenable)?;
-        match handle.try_lock() {
-            Ok(()) => Ok(LockGuard::new(move || drop(handle))),
-            Err(_) => Err(LockError::Held),
-        }
+        lock_open_file(handle)
+    }
+}
+
+/// `flock -n` on a file that is already open, held until the guard drops.
+///
+/// The guard unlocks before it closes. A `flock` belongs to the open file, not to one descriptor,
+/// and a child that another thread is starting holds a copy of the descriptor from its fork to its
+/// exec. Closing ours would leave the lock with that copy (issue 323); `LOCK_UN` frees it for all.
+pub(crate) fn lock_open_file(handle: File) -> Result<LockGuard, LockError> {
+    match handle.try_lock() {
+        Ok(()) => Ok(LockGuard::new(move || drop(handle.unlock()))),
+        Err(_) => Err(LockError::Held),
     }
 }
 

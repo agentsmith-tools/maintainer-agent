@@ -300,7 +300,8 @@ impl Drop for LockGuard {
 
 /// One non-blocking lock per action: "one actor per action, enforced and not remembered".
 pub trait LockPort {
-    /// `flock -n` on `file`. The descriptor stays inheritable by children, as the bash's does.
+    /// `flock -n` on `file`, free again as soon as the guard drops. The descriptor is
+    /// close-on-exec, so unlike the bash's, a program the holder starts does not keep the lock.
     fn try_lock(&self, file: &Path) -> Result<LockGuard, LockError>;
 }
 

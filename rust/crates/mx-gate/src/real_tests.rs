@@ -2,7 +2,9 @@
 //! the bash spells, a failure reaches the caller as a failure, and the credentials go only to the
 //! programs that need them.
 
-use crate::real::{FileLocks, RealGateGit, RealGh, RealHelper, RealIdentity, Runner};
+use crate::real::{
+    FileLocks, RealGateGit, RealGh, RealHelper, RealIdentity, Runner, lock_open_file,
+};
 use crate::{
     Account, AttemptClass, AttemptNotRecorded, CommitId, GateGit, GhPort, Helper, HelperMissing,
     HoldersFailure, IdentityPort, IssueNumber, Landing, LeaseAnswer, LockError, LockPort,
@@ -778,6 +780,22 @@ fn a_second_lock_on_a_file_is_held_until_the_first_guard_drops_and_a_directory_i
     // outlived its guard) or Unopenable (the file or its directory), see issue 323.
     assert_eq!(FileLocks.try_lock(&file).map(drop), Ok(()));
     assert_eq!(FileLocks.try_lock(&dir).unwrap_err(), LockError::Unopenable);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_dropped_guard_frees_the_lock_while_a_copy_of_its_descriptor_is_still_open() {
+    // A child that another thread is starting has such a copy from its fork to its exec, which is
+    // how the test above failed once (issue 323). `try_clone` makes the same copy with no race.
+    let dir = tempdir();
+    let file = dir.join(".merge-7.lock");
+    let handle = std::fs::File::create(&file).unwrap();
+    let copy = handle.try_clone().unwrap();
+    let guard = lock_open_file(handle).unwrap();
+    assert_eq!(FileLocks.try_lock(&file).unwrap_err(), LockError::Held);
+    drop(guard);
+    assert_eq!(FileLocks.try_lock(&file).map(drop), Ok(()));
+    drop(copy);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -20,6 +20,10 @@ middle digit.
 - **`claims` no longer asks for a check-in on a hold whose holder has an open pull request for it (#431).** It read
   only the age of the holder's last comment, so #251 read as stale with PR #391 waiting on a review. It now
   prints `active; working in PR #N`, and `stale` skips the same hold as before.
+- **The Rust merge gate frees its lock when the guard drops, even while a child is starting (#323).** The guard only
+  closed the descriptor. A `flock` stays held while any copy of the descriptor is open, and a child that another
+  thread is starting holds one from its fork to its exec, so a lock test failed in CI. The guard now unlocks first.
+  Under `strace -f`, the lock test failed 36 of 226 runs before and 0 of 226 after.
 
 ## [0.14.5] - 2026-12-27
 
