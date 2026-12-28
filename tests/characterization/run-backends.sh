@@ -4,9 +4,6 @@
 # prompt each is given, the environment each backend file sets, where the output
 # goes, the refusals that come from backend_check and backend_allowed_tasks, and
 # the exit status of a failed backend. A stub logs everything it was given.
-#
-# Pins current behaviour. Plan decisions named in the comments: F7 for the cursor
-# backend's one task that cannot run.
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/lib-run.sh"
@@ -538,7 +535,7 @@ cursor_setup() {
 case_cursor_refuses_review() {
     cursor_setup
     rz_run fx review
-    local msg="backend 'cursor' may only run: readonly-review (refused 'review')"
+    local msg="backend 'cursor' may only run: readonly_review (refused 'review')"
     cz_expect_rc 78
     cz_expect_stdout_empty
     cz_expect_stderr "$msg"
@@ -548,20 +545,19 @@ case_cursor_refuses_review() {
     rz_expect_b_not_called cursor-agent
     rz_expect_gh
 }
-cz_case "cursor: any task but readonly-review is refused with exit 78 before the lock" case_cursor_refuses_review
+cz_case "cursor: any task but readonly_review is refused with exit 78 before the lock" case_cursor_refuses_review
 
-# Pins plan decision F7: readonly-review is the only task cursor may run, and a
-# hyphenated task name dies on the model lookup (see run-start.sh), so the cursor
-# backend cannot run anything today.
-case_cursor_only_task_unrunnable() {
+case_cursor_preview_allowed() {
     cursor_setup
-    rz_profile_add 'TASKS="review readonly-review"'
-    rz_run fx readonly-review
-    cz_expect_rc 1
-    cz_expect_matches stderr "run.sh: line [0-9]+: MODEL_readonly-review: invalid variable name\$"
+    rz_profile_add 'TASKS="review readonly_review"'
+    rz_profile_add 'MODEL_readonly_review=opus'
+    echo 'Read-only review fixture' > "$RZ_PROFILE_DIR/prompts/readonly_review.md"
+    rz_run --show-prompt fx readonly_review
+    cz_expect_rc 0
+    cz_expect_stdout_has 'Read-only review fixture'
     rz_expect_b_not_called cursor-agent
 }
-cz_case "cursor: its one allowed task, readonly-review, dies on the model lookup, exit 1 (plan decision F7)" case_cursor_only_task_unrunnable
+cz_case "cursor: readonly_review prints its prompt without invoking cursor-agent" case_cursor_preview_allowed
 
 case_cursor_not_on_path_first() {
     cursor_setup
@@ -584,7 +580,7 @@ cz_case "cursor: a missing wall directory exits 1 naming it" case_cursor_no_wall
 case_cursor_preview_refused() {
     cursor_setup
     rz_run --show-prompt fx review
-    local msg="backend 'cursor' may only run: readonly-review (refused 'review')"
+    local msg="backend 'cursor' may only run: readonly_review (refused 'review')"
     cz_expect_rc 78
     cz_expect_stdout_empty
     cz_expect_stderr "$msg"
@@ -689,7 +685,7 @@ case_backend_declarations() {
         case "$b" in
             claude)   cz_check "$b declarations" "$out" "name=claude rehearsal=settings allowed=any" ;;
             codex)    cz_check "$b declarations" "$out" "name=codex rehearsal=none allowed=any" ;;
-            cursor)   cz_check "$b declarations" "$out" "name=cursor rehearsal=config-dir allowed=readonly-review" ;;
+            cursor)   cz_check "$b declarations" "$out" "name=cursor rehearsal=config-dir allowed=readonly_review" ;;
             opencode) cz_check "$b declarations" "$out" "name=opencode rehearsal=config allowed=any" ;;
         esac
     done

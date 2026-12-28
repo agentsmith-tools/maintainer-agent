@@ -86,23 +86,23 @@ export PROFILE_DIR REPO_PATH
 export MAINTAINER_REPO="$REPO_PATH" MAINTAINER_SLUG="$REPO_SLUG" MAINTAINER_STATE="$STATE_DIR"
 export MAINTAINER_ACCOUNT="$GH_ACCOUNT" PROD_GLOBS="${PROD_GLOBS:-}"
 export CLAIM_LABEL="${CLAIM_LABEL:-}"
-# And the profile name itself. bin/maintainer stopped defaulting to a hardcoded
-# profile in v0.2.0 and now enumerates the deployed ones and refuses when two
-# are present, which is right. But run.sh calls `maintainer start` without
-# saying which profile it is running, so from 07:38 on the day v0.2.0 was
-# deployed EVERY scheduled run died with "2 profiles are deployed; set
-# MAINTAINER_PROFILE". It failed closed and alerted, which is the only reason
-# this is a story about an hour rather than about a week.
-#
-# The test that should have caught it replaces `maintainer` with a stub that
-# ignores its environment, so it measured run.sh talking to a helper that cannot
-# fail this way.
+# Pass the profile to maintainer start even when several profiles are deployed.
 export MAINTAINER_PROFILE="$profile"
 # scripts/ sits under local_root in both layouts: repo/scripts, and $share/scripts
 # once installed. local_root already accounts for the difference.
 [ -d "$local_root/scripts" ] && export MAINTAINER_SCRIPTS="$local_root/scripts"
 
-case " $TASKS " in *" $task "*) ;; *) echo "run.sh: unknown task '$task'" >&2; exit 64 ;; esac; [ "$task" != land ] || [ "$show" = 1 ] || exec "$HELPER" land
+case " $TASKS " in
+    *" $task "*) ;;
+    *) echo "run.sh: unknown task '$task'" >&2; exit 64 ;;
+esac
+# Task names become variable suffixes in MODEL_, SKILL_ and MIN_HOURS_.
+case "$task" in
+    *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]*)
+        echo "run.sh: invalid task '$task', expected [A-Za-z0-9_]+" >&2
+        exit 64 ;;
+esac
+[ "$task" != land ] || [ "$show" = 1 ] || exec "$HELPER" land
 model_var="MODEL_$task"; model="${!model_var:?no model configured for $task}"
 # The helper takes its task list and skill label from the profile rather than
 # from a dict in its own source, so a second repository needs no code change.

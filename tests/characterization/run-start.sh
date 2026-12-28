@@ -114,34 +114,31 @@ case_no_model() {
 # Pins current behaviour: bash names the unexpanded "!model_var", not MODEL_review.
 cz_case "task: a listed task with no MODEL_<task> exits 1 with bash's message" case_no_model
 
-# Pins plan decision F7. A hyphenated task name cannot be a shell variable name,
-# so ${!model_var} fails before the helper, gh or a log is touched. The cursor
-# backend's only allowed task, readonly-review, is therefore unrunnable.
 case_hyphen_task() {
     rz_setup
     rz_wall
     rz_profile_add 'TASKS="review readonly-review"'
     rz_profile_add 'BACKEND=cursor'
     rz_run fx readonly-review
-    cz_expect_rc 1
+    cz_expect_rc 64
     cz_expect_stdout_empty
-    cz_expect_matches stderr "run.sh: line [0-9]+: MODEL_readonly-review: invalid variable name\$"
+    cz_expect_stderr "run.sh: invalid task 'readonly-review', expected [A-Za-z0-9_]+"
     rz_expect_helper
     rz_expect_gh
     rz_expect_b_not_called cursor-agent
     rz_expect_no_logs_dir
 }
-cz_case "task: a hyphenated task name dies on the model lookup, exit 1 (plan decision F7)" case_hyphen_task
+cz_case "task: a hyphenated task name is refused before model lookup, exit 64" case_hyphen_task
 
 case_hyphen_task_preview() {
     rz_setup
     rz_profile_add 'TASKS="review readonly-review"'
     rz_run --show-prompt fx readonly-review
-    cz_expect_rc 1
+    cz_expect_rc 64
     cz_expect_stdout_empty
-    cz_expect_matches stderr "run.sh: line [0-9]+: MODEL_readonly-review: invalid variable name\$"
+    cz_expect_stderr "run.sh: invalid task 'readonly-review', expected [A-Za-z0-9_]+"
 }
-cz_case "task: the preview of a hyphenated task dies the same way (plan decision F7)" case_hyphen_task_preview
+cz_case "task: the preview of a hyphenated task is refused with exit 64" case_hyphen_task_preview
 
 # --- finding the tree -----------------------------------------------------------
 

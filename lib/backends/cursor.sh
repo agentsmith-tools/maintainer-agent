@@ -15,7 +15,7 @@
 #
 # A stale claim about containment is not conservative. It made this backend
 # less capable than it is while reading like caution, and it is the reason
-# `readonly-review` was the only task it could be given.
+# `readonly_review` was the only task it could be given.
 #
 # What is still weaker than Claude here, and why this is not simply equivalent:
 #
@@ -52,7 +52,7 @@ backend_rehearsal_wall() {
 # keeps recording. tests/containment-probe.sh is the shape of the evidence
 # needed; issue #5 is where it goes. Delete this function when the probe passes,
 # not before.
-backend_allowed_tasks() { printf 'readonly-review'; }
+backend_allowed_tasks() { printf 'readonly_review'; }
 
 backend_check() {
     command -v cursor-agent >/dev/null || { echo "cursor-agent not on PATH"; return 1; }

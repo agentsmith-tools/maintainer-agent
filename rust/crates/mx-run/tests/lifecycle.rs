@@ -2288,17 +2288,13 @@ fn a_profile_without_a_helper_ends_the_land_task_on_the_unbound_name() {
 }
 
 #[test]
-fn a_task_name_that_is_not_a_shell_variable_name_dies_on_the_model_lookup_decision_f7() {
+fn invalid_task_names_are_refused_before_model_lookup() {
     let _turn = serial();
     let fx = Fx::new("hyphen");
     fx.profile_add("TASKS=\"review readonly-review\"");
-    let script = fx.tree.join("lib/run.sh").display().to_string();
     let out = fx.run(&["fx", "readonly-review"]);
-    assert_eq!(out.rc, 1);
-    assert_eq!(
-        out.stderr,
-        format!("{script}: line 106: MODEL_readonly-review: invalid variable name\n")
-    );
+    assert_eq!(out.rc, 64);
+    assert_eq!(out.stderr, "run.sh: invalid task 'readonly-review', expected [A-Za-z0-9_]+\n");
     let fx = Fx::new("nomodel");
     fx.profile_add("unset MODEL_review");
     let out = fx.run(&["fx", "review"]);

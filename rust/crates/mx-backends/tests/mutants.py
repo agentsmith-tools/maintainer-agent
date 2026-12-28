@@ -119,7 +119,7 @@ MUTANTS = [
     ("M45", S + "cursor.rs", "const ARGUMENT_LIMIT: u64 = 131_072;", "const ARGUMENT_LIMIT: u64 = 131_071;", "the size limit constant"),
     ("M46", S + "cursor.rs", "while bytes.last() == Some(&b'\\n') {", "if bytes.last() == Some(&b'\\n') {", "only one trailing newline is cut"),
     ("M47", S + "cursor.rs", "bytes.retain(|byte| *byte != 0);", "bytes.retain(|_| true);", "NUL bytes stay in the prompt"),
-    ("M48", S + "cursor.rs", 'Some(&["readonly-review"])', 'Some(&["readonly-review", "review"])', "allowed tasks widened"),
+    ("M48", S + "cursor.rs", 'Some(&["readonly_review"])', 'Some(&["readonly_review", "review"])', "allowed tasks widened"),
     ("M49", S + "cursor.rs", '.map_or_else(|| dir_file(&ctx.profile_dir, "cursor"), PathBuf::from)',
      '.map_or_else(|| dir_file(&ctx.profile_dir, "cursor-rehearsal"), PathBuf::from)', "the live wall is the rehearsal directory"),
     ("M50", S + "cursor.rs", 'let dir = dir_file(&ctx.profile_dir, "cursor-rehearsal");', 'let dir = dir_file(&ctx.profile_dir, "cursor");',

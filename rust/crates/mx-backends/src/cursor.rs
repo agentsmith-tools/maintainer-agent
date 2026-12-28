@@ -48,7 +48,7 @@ impl Backend for Cursor {
     /// Still restricted, and gated on proof (tests/containment-probe.sh, issue
     /// #5): nothing has watched cursor-agent refuse a denied command.
     fn allowed_tasks(&self) -> Option<&'static [&'static str]> {
-        Some(&["readonly-review"])
+        Some(&["readonly_review"])
     }
 
     fn check(&self, ctx: &BackendCtx, host: &dyn Host) -> Result<(), String> {
