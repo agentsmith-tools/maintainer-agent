@@ -443,7 +443,10 @@ impl<'a, 'b> Pass<'a, 'b> {
             return self.exec_land();
         }
         if !self.task.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
-            self.say_err(&format!("run.sh: invalid task '{}', expected [A-Za-z0-9_]+\n", self.task));
+            self.say_err(&format!(
+                "run.sh: invalid task '{}', expected [A-Za-z0-9_]+\n",
+                self.task
+            ));
             return Err(Stop(64));
         }
         let model_var = format!("MODEL_{}", self.task);
