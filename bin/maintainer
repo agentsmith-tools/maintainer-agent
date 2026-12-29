@@ -3239,8 +3239,8 @@ def _lease_actor() -> tuple[str, str]:
 
 
 def _lease_pr(arg: str) -> str:
-    """A pull request number, or refuse: it becomes part of a file name."""
-    if not re.fullmatch(r"[0-9]+", arg or ""):
+    """A pull request number, or refuse: it becomes part of a file name, so 007 is not 7."""
+    if not re.fullmatch(r"[1-9][0-9]*", arg or ""):
         raise SystemExit(f"maintainer lease: {arg!r} is not a pull request number")
     return arg
 

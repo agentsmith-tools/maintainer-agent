@@ -769,15 +769,6 @@ mod tests {
     }
 
     #[test]
-    fn a_receipt_of_007_is_not_the_receipt_of_7() {
-        // The bash compares the receipt's `pr` with the argument as text.
-        let signed = unsigned(7).sign(&key());
-        assert!(
-            Pr::open(number("007")).replay(signed, &PathBuf::from("/s/receipts/007.json")).is_err()
-        );
-    }
-
-    #[test]
     fn only_the_exact_word_off_rehearses() {
         assert_eq!(Posting::from_setting(Some("off")), Posting::Off);
         for setting in [

@@ -160,9 +160,12 @@ say() { printf '  %s\n' "$1"; }
 # doctor already hardens MAINTAINER_PROFILE the same way against the same class
 # of bug; this file did not. GitHub only ever hands out integer PR numbers, so
 # this rejects nothing real.
+#
+# A leading zero is refused too: `gh pr view 007` finds #7, while the lease, the
+# locks and the receipt are named by the text, so 007 walked past a lease on 7.
 pr_or_die() {  # $1 = the pr argument -> echoes it back, or dies
     case "$1" in
-        ''|*[!0-9]*) die "pull request must be a positive integer, not '$1'" ;;
+        ''|*[!0-9]*|0*) die "pull request must be a positive integer, not '$1'" ;;
     esac
     printf '%s' "$1"
 }

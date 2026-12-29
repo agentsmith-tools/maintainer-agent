@@ -618,6 +618,26 @@ for bad in "1;rm -rf x" "../../etc/passwd" "1'\''))__import__('\''os'\'')" "1 2"
         bad "merge accepted a non-integer PR ('$bad') rc=$rc: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-70)"
     fi
 done
+# `gh` reads 007 as 7, but the lease, the locks and the receipt are named by the text,
+# so `verify 007` ran on a pull request another actor held as 7 (#171).
+MAINTAINER_IN_RUN=other-task MAINTAINER_PROFILE=lease python3 "$root/bin/maintainer" lease take 7 >/dev/null 2>&1
+[ -e "$MAINTAINER_STATE/leases/pr-7.json" ] || bad "the lease on 7 was not taken, so the leading-zero cases prove nothing"
+for bad in 007 0; do
+    for verb in merge verify verify-deps; do
+        case "$verb" in
+            merge) rest=() ;;
+            verify) rest=(1234567 t 's/a/b/') ;;
+            verify-deps) rest=(1234567) ;;
+        esac
+        out=$(PATH="$stub_dir:$PATH" bash "$mg" "$verb" "$bad" ${rest[@]+"${rest[@]}"} 2>&1); rc=$?
+        if [ "$rc" != 0 ] && grep -q 'must be a positive integer' <<<"$out"; then
+            ok "$verb refuses the pull request '$bad' while 7 is leased"
+        else
+            bad "$verb accepted the pull request '$bad' while 7 is leased, rc=$rc: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-70)"
+        fi
+    done
+done
+rm -rf "$MAINTAINER_STATE/leases"
 # Empty is rejected by ${1:?} before pr_or_die is reached; still a refusal.
 out=$(PATH="$stub_dir:$PATH" bash "$mg" merge "" 2>&1); rc=$?
 [ "$rc" != 0 ] && ok "merge rejects an empty PR argument" || bad "merge ran with no PR"

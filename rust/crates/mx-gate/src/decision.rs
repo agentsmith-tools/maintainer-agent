@@ -46,8 +46,8 @@ pub enum GateDecision {
     // ----- the command line -----
     /// bash `pr_or_die`: die "pull request must be a positive integer, not '$1'"
     ///
-    /// Zero and a number above `u64::MAX` are refused too (P30-1): the bash
-    /// message says positive, and its check is digits only.
+    /// A number above `u64::MAX` is refused too (P30-1): the bash checks the
+    /// digits and refuses a leading zero, and does not bound the length.
     #[error("pull request must be a positive integer, not '{given}'")]
     InvalidPrNumber { given: String },
 
@@ -1115,12 +1115,6 @@ pub(crate) mod tests {
     fn names_are_joined_by_a_comma_and_a_space() {
         assert_eq!(join_names(&names(&["a"])), "a");
         assert_eq!(join_names(&names(&["a", "b", "c"])), "a, b, c");
-    }
-
-    #[test]
-    fn a_leading_zero_pull_request_keeps_its_text_in_the_message() {
-        let refused = GateDecision::NoReceipt { pr: PrNumber::parse("007").unwrap() };
-        assert!(refused.to_string().contains("#007"));
     }
 
     /// The lines of a sample that are only an interpolated value, which no `die`

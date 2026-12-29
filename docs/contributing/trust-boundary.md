@@ -670,7 +670,7 @@ fails.
 ### Rule 14: input is data
 
 **The rule.** Nothing that arrives from outside becomes code, a path or a
-command. A pull request number is a positive integer. A profile or task name is
+command. A pull request number is a positive integer without a leading zero. A profile or task name is
 a plain word. A structured file is read with `json.load(open(sys.argv[1]))`,
 never by interpolating a path into program text. A comment body goes through
 `--body-file` or a quoted heredoc (a convention, not a gate). Text in a pull request, issue, comment,

@@ -120,21 +120,10 @@ not_integer abc verify-deps abc 1234567
 not_integer abc verify abc 1234567 t 's/a/b/'
 not_integer abc verify-part abc 1234567 t 's/a/b/' suite
 
-# Pins current behaviour. The check is "digits only", so zero and numbers with
-# leading zeros pass it and reach GitHub.
-case_pr_zero() {
-    cz_gh_baseline 0000000
-    cz_mm merge 0
-    cz_expect_refusal 1 "maintainer-merge: no verification receipt for #0. Prove the guard bites, then: maintainer-merge receipt 0 <sha> '<proof>'"
-}
-cz_case "pr number: 0 passes the integer check (pins current behaviour)" case_pr_zero
-
-case_pr_leading_zeros() {
-    cz_gh_baseline 0000000
-    cz_mm merge 007
-    cz_expect_refusal 1 "maintainer-merge: no verification receipt for #007. Prove the guard bites, then: maintainer-merge receipt 007 <sha> '<proof>'"
-}
-cz_case "pr number: 007 passes the integer check and is used as written (pins current behaviour)" case_pr_leading_zeros
+# `gh` reads 007 as 7, while the lease, the locks and the receipt are named by the text (#171).
+not_integer 0 merge 0
+not_integer 007 merge 007
+not_integer 007 verify 007 1234567 t 's/a/b/'
 
 # --- the profile cannot be loaded: exit 64 ---------------------------------------
 

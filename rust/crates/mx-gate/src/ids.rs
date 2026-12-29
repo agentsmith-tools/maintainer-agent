@@ -18,9 +18,10 @@ use thiserror::Error;
 /// [`PrNumber::parse`].
 ///
 /// The type keeps the text the user typed ([`PrNumber::as_arg`]) next to its value
-/// ([`PrNumber::value`]), because the receipt's file name is the text: `007`
-/// names `007.json`, and `receipt_check` compares the receipt's `pr` with that
-/// text. Two numbers are equal when their texts are.
+/// ([`PrNumber::value`]), because the receipt's file name is the text and
+/// `receipt_check` compares the receipt's `pr` with it. A number has one text,
+/// because a leading zero is refused (#171): `gh` reads `007` as 7, while the
+/// lease, the locks and the receipt are named by the text.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PrNumber {
     text: String,
@@ -28,16 +29,16 @@ pub struct PrNumber {
 }
 
 impl PrNumber {
-    /// Checks a pull request argument: ASCII digits only, at least one, a value
-    /// above zero that fits in 64 bits.
+    /// Checks a pull request argument: ASCII digits only, at least one, no
+    /// leading zero, a value above zero that fits in 64 bits.
     ///
-    /// The bash (`case "$1" in ''|*[!0-9]*)`) refuses an empty argument and any
-    /// character but a digit, and says "positive" while accepting `0`. This
-    /// refuses `0` too, and a number of 20 digits or more that overflows
-    /// (decision P30-1): `gh` never hands out either.
+    /// The bash (`case "$1" in ''|*[!0-9]*|0*)`) refuses an empty argument, any
+    /// character but a digit, and a leading zero, `0` included. This also refuses
+    /// a number of 20 digits or more that overflows (decision P30-1): `gh` never
+    /// hands one out.
     pub fn parse(arg: &str) -> Result<Self, GateDecision> {
         let refuse = || GateDecision::InvalidPrNumber { given: arg.to_string() };
-        if arg.is_empty() || !arg.bytes().all(|b| b.is_ascii_digit()) {
+        if arg.is_empty() || arg.starts_with('0') || !arg.bytes().all(|b| b.is_ascii_digit()) {
             return Err(refuse());
         }
         let value = arg.parse::<u64>().ok().and_then(NonZeroU64::new).ok_or_else(refuse)?;
@@ -229,11 +230,15 @@ mod tests {
     }
 
     #[test]
-    fn leading_zeros_keep_their_text_because_the_receipt_file_is_named_by_it() {
-        let pr = PrNumber::parse("007").unwrap();
-        assert_eq!(pr.as_arg(), "007");
-        assert_eq!(pr.value(), 7);
-        assert_ne!(pr, PrNumber::parse("7").unwrap());
+    fn a_leading_zero_is_refused_because_the_lease_is_named_by_the_text() {
+        // #171: a lease on 7 did not hold back `verify 007`.
+        for given in ["007", "07"] {
+            assert_eq!(
+                PrNumber::parse(given),
+                Err(GateDecision::InvalidPrNumber { given: given.to_string() })
+            );
+        }
+        assert_eq!(PrNumber::parse("70").unwrap().value(), 70);
     }
 
     #[test]
@@ -264,7 +269,7 @@ mod tests {
 
     #[test]
     fn zero_is_not_a_pull_request_number() {
-        // P30-1: the bash says "positive" and accepts 0.
+        // P30-1.
         for given in ["0", "00", "000"] {
             assert_eq!(
                 PrNumber::parse(given),

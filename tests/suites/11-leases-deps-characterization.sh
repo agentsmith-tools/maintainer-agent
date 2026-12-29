@@ -107,7 +107,7 @@ out="$(lease_as run take 711 710 --for both)"; rc=$?
 out="$(lease_as me release 710 711)"
 [ ! -e "$lsd/leases/pr-710.json" ] && ok "release takes several" || bad "release 710 711 left 710"
 # Arguments that would become a path, or a TTL nobody can mean.
-for badpr in '../x' 'abc' '12a' ''; do
+for badpr in '../x' 'abc' '12a' '007' '0' ''; do
     before="$(ls -A "$lsd/leases" | wc -l)"
     out="$(lease_as me take "$badpr")"; rc=$?
     [ "$rc" != 0 ] && [ "$(ls -A "$lsd/leases" | wc -l)" = "$before" ] && grep -q 'not a pull request number' <<<"$out" \
