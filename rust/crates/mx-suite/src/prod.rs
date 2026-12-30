@@ -68,10 +68,12 @@ impl ProdGlobs {
     /// matcher cannot decide exactly, a matcher that ran past its step or depth bound, a
     /// `?` or bracket against a path that is not ASCII (bash counts characters in a UTF-8
     /// locale, this counts bytes), and a negation that bash may read differently, all answer
-    /// yes. A pattern also matches when it does so in lower case or in upper case on both sides, because
-    /// a profile can set `nocasematch` and this code cannot see it (P3A-19). A pattern over 512
-    /// bytes or nested over 32 deep answers yes unmatched (P3A-20). Another `shopt` that changes
-    /// `[[ == ]]` is not supported: the profile file is shell and can change anything.
+    /// yes. A pattern also matches when it does so in lower case or in upper case on both sides.
+    /// Because a profile can set `nocasematch` and this code cannot see it (P3A-19), any
+    /// non-ASCII byte in either the pattern or path also answers yes: bash may fold those
+    /// letters according to the active UTF-8 locale. A pattern over 512 bytes or nested over
+    /// 32 deep answers yes unmatched (P3A-20). Another `shopt` that changes `[[ == ]]` is not
+    /// supported: the profile file is shell and can change anything.
     #[must_use]
     pub fn matches(&self, path: &str) -> bool {
         self.0.iter().any(|glob| glob_match(glob.as_bytes(), path.as_bytes()))
@@ -98,9 +100,13 @@ fn glob_match(pattern: &[u8], text: &[u8]) -> bool {
         return true;
     }
     // `[[ == ]]` follows `shopt -s nocasematch`, which a sourced profile.env can set, and the
-    // matcher cannot see it. The answer is yes when the pattern matches as written, or with
-    // both sides in lower case, or both in upper case (P3A-19): a path that differs from a
-    // pattern only in case is called production, never ordinary.
+    // matcher cannot see it. Bash may fold non-ASCII letters according to the UTF-8 locale,
+    // which this byte-based matcher cannot reproduce. If either side contains non-ASCII bytes,
+    // answer yes rather than risk calling a production path ordinary (P3A-19).
+    if !pattern.is_ascii() || !text.is_ascii() {
+        return true;
+    }
+    // For ASCII, check the pattern as written and with both sides folded in each direction.
     exact(pattern, text)
         || exact(&fold(pattern, false), &text.to_ascii_lowercase())
         || exact(&fold(pattern, true), &text.to_ascii_uppercase())
@@ -659,9 +665,14 @@ mod tests {
         assert!(
             matches("[[:alpha:]]", "é") && matches("a?c", "aéc") && matches("src/?.rs", "src/é.rs")
         );
-        // a literal and a star decide exactly on bytes
-        assert!(matches("é*", "ébc") && !matches("é*", "ebc") && matches("*é", "aé"));
-        assert!(!matches("src/*", "lib/é.rs"));
+        // With nocasematch potentially enabled, any non-ASCII byte on either side
+        // must fail closed because bash's locale-aware folding cannot be reproduced here.
+        assert!(
+            matches("é*", "ébc")
+                && matches("é*", "ebc")
+                && matches("*é", "aé")
+                && matches("src/*", "lib/é.rs")
+        );
     }
 
     #[test]
@@ -729,6 +740,17 @@ mod tests {
         assert!(matches("[[:lower:]]", "A"), "only the lower-case variant matches");
         assert!(matches("[[:upper:]]", "a"), "only the upper-case variant matches");
         assert!(!matches("src/*", "lib/x") && !matches("*.rs", "a.md"));
+    }
+
+    #[test]
+    fn a_non_ascii_case_fold_with_nocasematch_answers_production() {
+        // Bash folds these letters under nocasematch in a UTF-8 locale; the byte matcher
+        // cannot know the active locale, so the safe answer is production.
+        assert!(matches("É*", "é/x"));
+        assert!(matches("é*", "É/x"));
+        // An otherwise unrelated non-ASCII path or pattern takes the same conservative path.
+        assert!(matches("src/*", "lib/é.rs"));
+        assert!(matches("É*", "unrelated"));
     }
 
     #[test]
