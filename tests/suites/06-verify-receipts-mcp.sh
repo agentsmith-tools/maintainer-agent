@@ -236,7 +236,8 @@ grep -q 'Container verification' <<<"$iout" \
 # The same read sits on the unattended runner's notification path, which is the
 # worst place for a crash: it fires only when something has already failed.
 if sc_case 2; then
-bare_user="$(grep -rn '[$]USER' "$root/bin" "$root/lib" "$root/scripts" "$root/install.sh" 2>/dev/null \
+# [{]? also catches the braced read, ${USER}, which dies under set -u the same way (#114).
+bare_user="$(grep -rnE '[$][{]?USER\b' "$root/bin" "$root/lib" "$root/scripts" "$root/install.sh" 2>/dev/null \
     | grep -v 'USER:-' || true)"
 [ -z "$bare_user" ] \
     && ok "no shipped script reads USER without a fallback" \
